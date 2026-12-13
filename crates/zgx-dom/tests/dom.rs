@@ -1317,3 +1317,23 @@ fn order_reaches_css() {
     };
     assert_eq!(x(1), x(0) - 20.);
 }
+
+/// `fixed` is CSS's `position: fixed`.
+#[wasm_bindgen_test]
+fn fixed_reaches_css() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column().child(column().w(10.).h(10.).fixed().top(3.).left(4.)),
+    );
+    let view = first(&host);
+    let element = view.children().item(0).unwrap();
+    let position = (web_sys::window().unwrap().get_computed_style(&element))
+        .unwrap()
+        .unwrap()
+        .get_property_value("position")
+        .unwrap();
+    assert_eq!(position, "fixed");
+}

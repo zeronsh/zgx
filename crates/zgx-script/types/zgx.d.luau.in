@@ -2263,6 +2263,9 @@ export type Styles = {
 	-- or its content, padding and border outside (CSS `box-sizing`).
 	box_sizing: ("border-box" | "content-box")?,
 	absolute: boolean?,
+	-- Held at its insets from the window, wherever what holds it scrolls
+	-- (CSS `position: fixed`); laid out as `absolute`, under ancestors' clips.
+	fixed: boolean?,
 	relative: boolean?,
 	top: Length?,
 	left: Length?,
@@ -2577,6 +2580,7 @@ export type StyleProps = {
 	aspect: Reactive<number>?,
 	box_sizing: Reactive<"border-box" | "content-box">?,
 	absolute: Reactive<boolean>?,
+	fixed: Reactive<boolean>?,
 	relative: Reactive<boolean>?,
 	top: Reactive<Length>?,
 	left: Reactive<Length>?,

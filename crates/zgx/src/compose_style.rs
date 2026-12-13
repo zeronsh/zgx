@@ -2227,6 +2227,11 @@ fn apply_rare(
         if order.is_some() || scene.any_order() {
             scene.set_order(node, order);
         }
+        // A style holding none, on a scene holding none, has none to let go.
+        let fixed = cold.is_some_and(|cold| cold.fixed);
+        if fixed || scene.any_fixed() {
+            scene.set_fixed(node, fixed);
+        }
         scene.set_size_calcs(node, cold.and_then(|cold| cold.size_calcs.as_ref()));
         if scene.set_text_balance(node, cold.and_then(|cold| cold.text_balance)) {
             // Lines moved in boxes that did not: what follows their geometry

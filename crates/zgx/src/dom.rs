@@ -2897,6 +2897,9 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if let Some(order) = cold.order {
             let _ = write!(css, "order:{order};");
         }
+        if cold.fixed {
+            css.push_str("position:fixed;");
+        }
         if let Some(template) = &cold.grid_template {
             if let Some(columns) = &template.columns {
                 let _ = write!(css, "grid-template-columns:{};", tracks_css(columns));
