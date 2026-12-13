@@ -365,8 +365,10 @@ pub(crate) fn after_scroll(ui: &Ui, event: &InputEvent, result: &DispatchResult)
     let view = active(ui)
         .filter(|view| view.horizontal == horizontal && view.stretched())
         .or_else(|| {
-            let target = result.target?;
             let scene = ui.scene.borrow();
+            // The scroll's handlers may have removed what it went to (a
+            // list's row scrolled away, a view rebuilt): nothing to stretch.
+            let target = result.target.filter(|target| scene.contains(*target))?;
             let state = ui.elastic_state().borrow();
             std::iter::once(target)
                 .chain(scene.ancestors(target))
