@@ -15093,6 +15093,21 @@ impl GpuRenderer {
             .iter()
             .map(|(_, members)| self.plan_blur(&batch_filters(&draws, regions, members)))
             .collect();
+        // Its blur as the last frame left it in the atlas: drawn back alone,
+        // as `render_flat` and `render_direct` draw it.
+        let mut kept_blur = batches.len() == 1
+            && self.blur_kept(
+                &quads,
+                &draws,
+                bands,
+                batches,
+                plans[0].as_ref(),
+                &stats,
+                catch_up.is_none()
+                    && effect_jobs.is_empty()
+                    && reads.is_empty()
+                    && copies.is_empty(),
+            );
         let atlas_size = self.blur_scratch.as_ref().map(|scratch| {
             let texture = &scratch.atlas[0];
             (texture.width(), texture.height())
@@ -15187,6 +15202,7 @@ impl GpuRenderer {
                 .is_none_or(|a| (a[0].width, a[0].height) != (atlas_width, atlas_height))
         {
             state.blur_atlas = Some(device.blur_atlas(atlas_width, atlas_height)?);
+            kept_blur = false;
         }
         // The halves where a batch reduces a slot by 8, of Direct3D 12's size.
         if let Some((halves_width, halves_height)) = halves_size.filter(|_| {
@@ -15280,6 +15296,8 @@ impl GpuRenderer {
         // at the first draw (a popup's glass) leaves `from` at 0, and its blur
         // drawn back must not be cleared again.
         let mut cleared = false;
+        // Blurs written into the atlas this frame (`blur_kept`).
+        let mut blurs_written = 0;
         for &(at, batch) in cuts.iter().chain(std::iter::once(&(draws.len(), None))) {
             for (index, (region, region_scissor)) in regions.iter().enumerate() {
                 frame.scissor(*region_scissor);
@@ -15313,9 +15331,14 @@ impl GpuRenderer {
                 let records = [&records[0], &records[1]];
                 let backdrop = state.popup_backdrop.as_ref();
                 let halves = state.blur_halves.as_ref();
-                let drawn = frame.blur(target, backdrop, atlas, halves, records, &slots, copies)
-                    && frame.blur_back(target, &atlas[0], records, &plan.draws, plan.mixed);
-                if drawn {
+                let blurred = kept_blur
+                    || frame.blur(target, backdrop, atlas, halves, records, &slots, copies);
+                let drawn =
+                    blurred && frame.blur_back(target, &atlas[0], records, &plan.draws, plan.mixed);
+                blurs_written += u64::from(blurred && !kept_blur);
+                if drawn && kept_blur {
+                    stats.draw_calls += plan.draws.len();
+                } else if drawn {
                     // With the halves pass where a slot reduces by 8.
                     let halved = (slots.iter()).filter(|slot| slot.halves.is_some()).count()
                         * usize::from(halves.is_some());
@@ -15402,6 +15425,7 @@ impl GpuRenderer {
             frame.end();
         }
         drop(views);
+        self.blur_writes += blurs_written;
         let state = self.d3d11.as_mut().expect("checked by the caller");
         state.ring.submitted(&device.context);
         // Layers dropped, or made again at another size, leave their
