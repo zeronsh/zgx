@@ -104,6 +104,29 @@ fn paths_gradients_patterns_retain_pixels_and_restore_damage() {
         assert_eq!(gpu.debug_cache_stats().canvas_raster_bytes, 0);
     }
 }
+/// A translucent pattern blends to the nearest level, as Chrome's GPU blends
+/// in floats: rgba(17, 24, 39, 160) over white is 105.66, 110.05, 119.46,
+/// so 106, 110, 119 (8-bit blending rounds a level up). A pattern, as a
+/// gradient is drawn too (`gradient_tile`): tiny-skia blends a plain color
+/// exactly either way.
+#[test]
+fn a_translucent_fill_blends_to_the_nearest_level() {
+    let mut canvas = Canvas::new();
+    let all = Rect::new(0., 0., 10., 10.);
+    canvas.fill(Path::rectangle(all), Color(255, 255, 255, 255));
+    let ink = Color(17, 24, 39, 160);
+    canvas.fill(
+        Path::rectangle(all),
+        Brush::Slash {
+            background: ink,
+            foreground: ink,
+            spacing: 4.,
+            width: 2.,
+        },
+    );
+    let image = zgx_gpu::canvas::rasterize(&canvas, 10., 10., 1.).unwrap();
+    assert_eq!(&image.pixels()[4 * 55..][..4], [106, 110, 119, 255]);
+}
 #[test]
 fn bounded_raster_rejects_invalid_geometry_and_preserves_alpha() {
     let mut canvas = Canvas::new();
