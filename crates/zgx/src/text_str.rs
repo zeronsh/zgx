@@ -131,17 +131,6 @@ impl TextStr {
     pub fn ptr_eq(&self, other: &Self) -> bool {
         self.words() == other.words()
     }
-
-    /// Whether texts of different words are equal: a short text and a
-    /// pointer's, or two allocations of one text. (Two short texts are
-    /// equal only as words: their unused bytes are zeros.)
-    #[inline(never)]
-    fn eq_by_text(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Repr::Inline { .. }, Repr::Inline { .. }) => false,
-            _ => self.as_str() == other.as_str(),
-        }
-    }
 }
 
 impl Clone for TextStr {
@@ -207,10 +196,11 @@ impl fmt::Display for TextStr {
 }
 
 impl PartialEq for TextStr {
-    /// By words first: one allocation, literal or short text.
+    /// By words first: one allocation, literal or short text; else as
+    /// text (two allocations of one text, or a short text and a pointer's).
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.words() == other.words() || self.eq_by_text(other)
+        self.words() == other.words() || self.as_str() == other.as_str()
     }
 }
 impl Eq for TextStr {}
