@@ -6978,6 +6978,7 @@ macro_rules! text_arm {
                     $this.line_quads(
                         decoration,
                         shaped.rich.as_deref(),
+                        shaped_phase(&shaped),
                         &mut shaped.quads,
                         &mut $stats,
                     )?;
@@ -18545,15 +18546,36 @@ impl GpuRenderer {
     /// The quads of a run's underline or strikethrough, as its `LineStyle`
     /// says: pieces of the fill's own shapes, and for a wave a tile in the
     /// atlas, repeated, tinted as an icon is. Nothing a frame draws differs
-    /// for a solid line, nor any shader for all of them.
+    /// for a solid line, nor any shader for all of them. Each lies `phase`
+    /// of a device pixel on, as its text's glyphs do (`phase_glyphs`): Blink
+    /// draws a line from where its text truly starts, not from that pixel.
     fn line_quads(
         &mut self,
         d: &text::RichDecoration,
         rich: Option<&zgx::rich_text::RichText>,
+        phase: f32,
         out: &mut Vec<TextQuad>,
         stats: &mut GpuStats,
     ) -> Result<(), GpuError> {
         use zgx::rich_text::LineStyle;
+        let moved;
+        let d = match phase == 0. {
+            true => d,
+            false => {
+                // (A piece cut for ink, and the whole line its pattern is
+                // laid along.)
+                let on = phase / self.scale;
+                moved = text::RichDecoration {
+                    bounds: Rect {
+                        x: d.bounds.x + on,
+                        ..d.bounds
+                    },
+                    uncut: d.uncut.map(|[x, width]| [x + on, width]),
+                    ..*d
+                };
+                &moved
+            }
+        };
         let style = rich.map_or(LineStyle::Solid, |rich| d.line_style(rich));
         if style == LineStyle::Solid || d.bounds.width <= 0. {
             out.push(rich_decoration_quad(d));
@@ -18769,9 +18791,13 @@ impl GpuRenderer {
                 let atlas = self.atlas_size as f32;
                 let (tile, tall) = (period / s, rows as f32 / s);
                 let tile_top = (middle - rows as f32 / 2.) / s;
-                let right = b.x + b.width;
+                // Its tiles from the device pixel nearest its start, as
+                // Blink's shader repeats its tile from there: on a pixel's
+                // fraction the tile would be sampled between its texels,
+                // the wave blurred.
+                let (from, right) = ((b.x * s).round() / s, b.x + b.width);
                 for k in 0..LINE_PIECES {
-                    let left = b.x + k as f32 * tile;
+                    let left = from + k as f32 * tile;
                     if left >= right {
                         break;
                     }
@@ -18917,7 +18943,14 @@ impl GpuRenderer {
             {
                 continue;
             }
-            self.line_quads(decoration, shaped.rich.as_deref(), &mut visible, stats)?;
+            let phase = shaped_phase(shaped);
+            self.line_quads(
+                decoration,
+                shaped.rich.as_deref(),
+                phase,
+                &mut visible,
+                stats,
+            )?;
         }
         let mut kept = lines_from;
         for k in lines_from..visible.len() {
@@ -22720,6 +22753,17 @@ fn untile_shadows(quads: &mut [Quad]) {
         if quad.shape[2] > 0. && quad.shape[1] > 0. {
             quad.shape[1] = 0.;
         }
+    }
+}
+/// How far past its origin's device pixel `shaped`'s glyphs are placed
+/// (`phase_glyphs`): none on Windows, where they sit on whole pixels.
+fn shaped_phase(shaped: &Shaped) -> f32 {
+    #[cfg(not(windows))]
+    return shaped.phase;
+    #[cfg(windows)]
+    {
+        let _ = shaped;
+        0.
     }
 }
 fn rich_decoration_quad(d: &text::RichDecoration) -> TextQuad {

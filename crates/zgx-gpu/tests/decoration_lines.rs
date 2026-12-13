@@ -211,6 +211,17 @@ fn an_underline_lights_whole_rows() {
 /// `HHHHHHHH` underlined in `line`, white on black, in Geist 16 at
 /// `scale`: the readback's alpha, and its width.
 fn underlined(line: LineStyle, scale: f32) -> (Vec<u8>, usize) {
+    underlined_at(line, scale, 0., 0..8)
+}
+
+/// `underlined`, its text `left` points in and only its glyphs `lined`
+/// underlined.
+fn underlined_at(
+    line: LineStyle,
+    scale: f32,
+    left: f32,
+    lined: std::ops::Range<usize>,
+) -> (Vec<u8>, usize) {
     let (w, h) = ((120. * scale) as u32, (40. * scale) as u32);
     let mut gpu = GpuRenderer::new(w, h).unwrap();
     gpu.set_scale_factor(scale);
@@ -222,14 +233,18 @@ fn underlined(line: LineStyle, scale: f32) -> (Vec<u8>, usize) {
     gpu.install_text(&mut scene);
     let rich = RichText::new(
         "HHHHHHHH",
-        vec![TextRun {
-            range: 0..8,
-            font: geist(None),
-            font_size: 16.,
-            color: Color(255, 255, 255, 255),
-            underline: Some(Decoration::new(1.).line(line)),
-            ..Default::default()
-        }],
+        [0..lined.start, lined.clone(), lined.end..8]
+            .into_iter()
+            .filter(|range| !range.is_empty())
+            .map(|range| TextRun {
+                underline: (range == lined).then(|| Decoration::new(1.).line(line)),
+                range,
+                font: geist(None),
+                font_size: 16.,
+                color: Color(255, 255, 255, 255),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
     )
     .unwrap();
     scene.append(
@@ -238,8 +253,12 @@ fn underlined(line: LineStyle, scale: f32) -> (Vec<u8>, usize) {
             text: Arc::new(rich),
         },
         Style {
-            width: Some(120.),
+            width: Some(120. - left),
             height: Some(40.),
+            margin: zgx::scene::Insets {
+                left,
+                ..Default::default()
+            },
             ..Default::default()
         },
     );
@@ -705,4 +724,42 @@ fn a_cut_dotted_or_wavy_line_keeps_its_pattern() {
         assert!(left_out > 20, "{style:?}: cut, {left_out} pixels left out");
         assert!(kept > left_out, "{style:?}: {kept} pixels kept");
     }
+}
+/// A wavy line starting part way along its text, at a fraction of a device
+/// pixel, has its tiles on whole pixels, as Chrome's shader repeats its
+/// tile from the pixel nearest the line's start: each column of its wave
+/// one of the wave's own columns, not two blended into a blur.
+#[test]
+fn a_wavy_line_started_within_a_pixel_stays_crisp() {
+    for scale in [1., 1.25, 2.] {
+        let column = |alpha: &[u8], w: usize, x: usize| -> Vec<u8> {
+            (17 * scale as usize..alpha.len() / w)
+                .map(|y| alpha[y * w + x])
+                .collect()
+        };
+        let (whole, w) = underlined(LineStyle::Wavy, scale);
+        let own: Vec<Vec<u8>> = (0..w).map(|x| column(&whole, w, x)).collect();
+        let (started, w) = underlined_at(LineStyle::Wavy, scale, 0., 3..8);
+        let from = (40. * scale) as usize;
+        let blended = (from..from + 40)
+            .filter(|&x| !own.contains(&column(&started, w, x)))
+            .count();
+        assert_eq!(blended, 0, "columns not the wave's own at {scale}x");
+    }
+}
+
+/// A line is drawn from where its text truly starts, as Blink draws it,
+/// not from the device pixel its glyphs' origin lies in: at 1.25x a text
+/// 10.2 points in starts 12.75 pixels in, its underline lit from the 13th
+/// pixel as its glyphs are placed past the 12th.
+#[test]
+fn a_line_starts_where_its_text_does_within_a_pixel() {
+    let scale = 1.25;
+    let (alpha, w) = underlined_at(LineStyle::Solid, scale, 10.2, 0..8);
+    // The underline's row: below the glyphs, the one most lit.
+    let row = (20..alpha.len() / w)
+        .max_by_key(|&y| (0..w).filter(|&x| alpha[y * w + x] > 127).count())
+        .unwrap();
+    let lit = (0..w).find(|&x| alpha[row * w + x] > 127);
+    assert_eq!(lit, Some(13), "the underline's first lit pixel");
 }
