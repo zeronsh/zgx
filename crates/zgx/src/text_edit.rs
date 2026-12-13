@@ -1616,7 +1616,7 @@ impl TextEditor {
         let pos = self.selection.focus;
         let back = |text: &str| {
             if word {
-                text.unicode_word_indices().map(|(i, _)| i).next_back()
+                crate::words::words(text).map(|(i, _)| i).next_back()
             } else {
                 text.grapheme_indices(true).map(|(i, _)| i).next_back()
             }
@@ -1656,7 +1656,7 @@ impl TextEditor {
         let len = self.text.len();
         let on = |text: &str, at: usize| {
             if word {
-                text.unicode_word_indices()
+                crate::words::words(text)
                     .next()
                     .map(|(i, w)| at + i + w.len())
             } else {
@@ -1699,7 +1699,7 @@ impl TextEditor {
             return next.start + rest.len() - rest.trim_start().len();
         }
         let rest = self.text.slice(pos..line.end);
-        rest.unicode_word_indices()
+        crate::words::words(&rest)
             .map(|(at, _)| pos + at)
             .find(|&at| at > pos)
             .unwrap_or(line.end)
@@ -1806,7 +1806,7 @@ impl TextEditor {
         let line = self.text.line_around(focus);
         let (base, text) = (line.start, self.text.slice(line.clone()));
         let places: Vec<usize> = if word {
-            text.unicode_word_indices()
+            crate::words::words(&text)
                 .flat_map(|(at, w)| [base + at, base + at + w.len()])
                 .chain([line.start, line.end])
                 .collect()
