@@ -1253,3 +1253,89 @@ fn a_canvas_past_the_raster_budget_skips_nothing_else() {
         assert!(got.abs_diff(red) <= 2, "frame {frame}: {got} for {red}");
     }
 }
+/// A group is cut at its edge once, over all it draws: where the edge
+/// partly covers a pixel, the pixel's colour is the group's own (a
+/// translucent blue over red) at that coverage, where a clip cuts each fill
+/// and lets the red show through the blue's edge.
+#[test]
+fn a_group_cuts_its_drawing_once() {
+    let edge_colours = |group: bool| {
+        let circle = Path::ellipse(Rect::new(1., 1., 38., 38.)).unwrap();
+        let all = Path::rectangle(Rect::new(0., 0., 40., 40.));
+        let mut canvas = Canvas::new();
+        match group {
+            true => canvas.group(circle, FillRule::Winding),
+            false => canvas.clip(circle, FillRule::Winding),
+        };
+        canvas
+            .fill(all.clone(), Color(255, 0, 0, 255))
+            .fill(all, Color(0, 0, 255, 128))
+            .restore();
+        let image = zgx_gpu::canvas::rasterize(&canvas, 40., 40., 1.).unwrap();
+        let pixels = image.pixels();
+        let inside = &pixels[(20 * 40 + 20) * 4..][..4];
+        assert_eq!(inside[3], 255);
+        let mut worst = 0;
+        let mut edges = 0;
+        for at in 0..40 * 40 {
+            let p = &pixels[at * 4..][..4];
+            if (30..225).contains(&p[3]) {
+                edges += 1;
+                for c in 0..3 {
+                    worst = worst.max((i32::from(p[c]) - i32::from(inside[c])).abs());
+                }
+            }
+        }
+        assert!(edges > 20, "{edges} edge pixels");
+        worst
+    };
+    assert!(edge_colours(true) <= 3, "grouped: {}", edge_colours(true));
+    assert!(edge_colours(false) > 10, "clipped: {}", edge_colours(false));
+}
+
+/// Slash stripes are worked out at each device pixel: every pixel is the
+/// part of it (across the stripes, one device pixel wide) the stripes cover,
+/// at any scale, so each edge ramps over one device pixel, as a drawn edge
+/// does, neither hard (a tile at 1x) nor blurred over several (a tile of
+/// logical pixels scaled up).
+#[test]
+fn slash_stripes_ramp_over_one_device_pixel_at_every_scale() {
+    for (spacing, width) in [(10., 4.), (16., 8.), (7., 2.), (6., 5.)] {
+        let mut canvas = Canvas::new();
+        canvas.fill(
+            Path::rectangle(Rect::new(0., 0., 40., 8.)),
+            Brush::Slash {
+                background: Color(0, 0, 0, 255),
+                foreground: Color(255, 255, 255, 255),
+                spacing,
+                width,
+            },
+        );
+        for scale in [1., 1.25, 1.5, 2., 3.] {
+            let image = zgx_gpu::canvas::rasterize(&canvas, 40., 8., scale).unwrap();
+            // What a pixel's middle row covers: x + y over one device pixel
+            // across the stripes is √2 / scale long.
+            let covered = |sum: f32| {
+                let half = std::f32::consts::SQRT_2 / scale / 2.;
+                let (from, to) = (sum - half, sum + half);
+                let mut inside = 0.;
+                let mut start = (from / spacing).floor() * spacing;
+                while start < to {
+                    inside += (to.min(start + width) - from.max(start)).max(0.);
+                    start += spacing;
+                }
+                inside / (to - from)
+            };
+            let row = (4. * scale) as usize;
+            for x in 0..image.width() as usize {
+                let sum = (x as f32 + 0.5) / scale + (row as f32 + 0.5) / scale;
+                let want = covered(sum) * 255.;
+                let got = f32::from(image.pixels()[4 * (row * image.width() as usize + x)]);
+                assert!(
+                    (got - want).abs() <= 4.,
+                    "spacing {spacing}, width {width} at {scale}x: pixel {x} is {got}, covers {want}"
+                );
+            }
+        }
+    }
+}

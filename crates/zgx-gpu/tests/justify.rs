@@ -24,9 +24,10 @@ fn justified_lines_fill_the_width_but_the_last() {
         ..Default::default()
     };
     let text: Arc<str> = PARAGRAPH.into();
-    let (places, ..) =
-        zgx_gpu::plain_glyph_places(&mut fonts, &mut cache, &text, 13., &font, 190., 100., 1.)
-            .expect("plain text");
+    let (places, ..) = zgx_gpu::plain_glyph_places(
+        &mut fonts, &mut cache, &text, 13., &font, 190., 100., 1., 0.,
+    )
+    .expect("plain text");
     // Each line's glyphs, by their baseline.
     let mut lines: Vec<Vec<f32>> = Vec::new();
     let mut baseline = f32::NAN;
