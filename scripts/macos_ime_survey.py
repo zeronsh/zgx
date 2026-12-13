@@ -125,6 +125,18 @@ def relative(rect, start):
     return [round(rect[0] - start[0]), round(rect[1] - start[1]), round(rect[2]), round(rect[3])]
 
 
+def client_counts(lines):
+    """Each question asked (`CLIENT` lines) and how many times, in order;
+    where an invalidate came from beside it."""
+    counts = {}
+    for line in lines:
+        name = line.split(" ")[0]
+        if name == "invalidate":
+            name = line
+        counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
 def describe(step, start, value_before):
     value = step.get("value", "")
     shown = value
@@ -146,7 +158,8 @@ def describe(step, start, value_before):
         seen[question] = answer
     return (f"shows {shown} sel {step.get('selection')} "
             f"candidates {windows} asked {[(list(q), a) for q, a in seen.items()]}\n"
-            f"      sent {step.get('calls')}")
+            f"      sent {step.get('calls')}\n"
+            f"      client {client_counts(step.get('client', []))}")
 
 
 def compare(reports):

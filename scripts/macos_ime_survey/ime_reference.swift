@@ -38,10 +38,87 @@ final class AskedTextView: NSTextView {
         log("unmark")
         super.unmarkText()
     }
+    // Every question the input method asks the text view (`CLIENT` lines,
+    // as zgx's window writes them under `ZGX_PRESENT_LOG`): only those
+    // asked through the input context, not AppKit's own.
+    func client(_ line: String) {
+        let stack = Thread.callStackSymbols
+        guard stack.contains(where: { $0.contains("NSTextInputContext") || $0.contains("IMK") }) else { return }
+        FileHandle.standardError.write("CLIENT \(line)\n".data(using: .utf8)!)
+    }
+    override func selectedRange() -> NSRange {
+        let r = super.selectedRange()
+        client("selectedRange -> \(r.location) \(r.length)")
+        return r
+    }
+    override func markedRange() -> NSRange {
+        let r = super.markedRange()
+        client("markedRange -> \(r.location) \(r.length)")
+        return r
+    }
+    override func hasMarkedText() -> Bool {
+        let has = super.hasMarkedText()
+        client("hasMarkedText -> \(has)")
+        return has
+    }
+    override func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?)
+        -> NSAttributedString? {
+        let s = super.attributedSubstring(forProposedRange: range, actualRange: actualRange)
+        client("attributedSubstring \(range.location) \(range.length) -> \(String(reflecting: s?.string))")
+        return s
+    }
+    override func characterIndex(for point: NSPoint) -> Int {
+        let i = super.characterIndex(for: point)
+        client("characterIndex -> \(i)")
+        return i
+    }
+    override func validAttributesForMarkedText() -> [NSAttributedString.Key] {
+        client("validAttributesForMarkedText")
+        return super.validAttributesForMarkedText()
+    }
+    override func attributedString() -> NSAttributedString {
+        client("attributedString")
+        return super.attributedString()
+    }
+    override func baselineDeltaForCharacter(at index: Int) -> CGFloat {
+        let d = super.baselineDeltaForCharacter(at: index)
+        client("baselineDelta \(index) -> \(d)")
+        return d
+    }
+    override func windowLevel() -> Int {
+        client("windowLevel")
+        return super.windowLevel()
+    }
+    override func fractionOfDistanceThroughGlyph(for point: NSPoint) -> CGFloat {
+        client("fractionOfDistanceThroughGlyph")
+        return super.fractionOfDistanceThroughGlyph(for: point)
+    }
+    override func drawsVerticallyForCharacter(at index: Int) -> Bool {
+        client("drawsVertically \(index)")
+        return super.drawsVerticallyForCharacter(at: index)
+    }
+    // The input context, telling each time the view says its characters
+    // moved (`invalidateCharacterCoordinates`) and from where in AppKit.
+    lazy var loggingContext: NSTextInputContext = LoggingContext(client: self)
+    override var inputContext: NSTextInputContext? { loggingContext }
     override func insertText(_ string: Any, replacementRange: NSRange) {
         log("insert \(String(reflecting: text(string))) marked \(hasMarkedText()) enabled true "
             + "replacing \(replacementRange.location) \(replacementRange.length)")
         super.insertText(string, replacementRange: replacementRange)
+    }
+}
+
+/// An input context telling each `invalidateCharacterCoordinates` and the
+/// AppKit frames that sent it.
+final class LoggingContext: NSTextInputContext {
+    override func invalidateCharacterCoordinates() {
+        let frames = Thread.callStackSymbols.dropFirst().prefix(6).map { frame -> String in
+            let parts = frame.split(separator: " ", omittingEmptySubsequences: true)
+            let symbol = parts.dropFirst(3).joined(separator: " ")
+            return symbol.components(separatedBy: " + ").first ?? frame
+        }
+        FileHandle.standardError.write("CLIENT invalidate from \(frames.joined(separator: " < "))\n".data(using: .utf8)!)
+        super.invalidateCharacterCoordinates()
     }
 }
 

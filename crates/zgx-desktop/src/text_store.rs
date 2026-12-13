@@ -1,5 +1,6 @@
 //! The document an input method on Windows (the Text Services Framework)
-//! reads and edits through `ITextStoreACP2` (`tsf.rs`): the focused editor's
+//! reads and edits through `ITextStoreACP2` (`tsf.rs`), and one on macOS
+//! through the view's `NSTextInputClient` (`services.rs`): the focused editor's
 //! committed text, with its composition in place of the selection while one
 //! is open, in UTF-16 offsets as Windows counts. Kept apart from the COM
 //! interface so its logic is tested on every platform.
@@ -118,6 +119,19 @@ impl TextStore {
                 len: e.utf16_len(),
             },
         }
+    }
+    /// Where the editor's composition is in the document, while it shows
+    /// one (macOS's `markedRange`).
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn marked(&self) -> Option<Range<usize>> {
+        let parts = self.parts(self.editor.as_ref()?);
+        let preedit = parts.preedit?;
+        Some(parts.before..parts.before + preedit.len())
+    }
+    /// Whether an input method may edit the document: a field not read-only.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn editable(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| !e.is_read_only())
     }
     /// The document's length (`GetEndACP`).
     pub(crate) fn len(&self) -> usize {

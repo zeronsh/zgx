@@ -50,6 +50,26 @@ pub(crate) fn editable_editor(ui: &Ui, native_focused: bool) -> Option<zgx::widg
         .filter(|editor| !editor.is_read_only() && !editor.is_secure())
 }
 
+/// Tell the window's input context its characters moved, as AppKit's text
+/// view does when its selection or marked text changes (`sync_ime_area`):
+/// an input method asks again where they are (`firstRectForCharacterRange:`).
+#[cfg(target_os = "macos")]
+pub(crate) fn invalidate_character_coordinates(window: &winit::window::Window) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: winit's content view, alive while its window is (borrowed
+    // here); winit hands out an AppKit handle only on the main thread.
+    let view = unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+    if let Some(context) = view.inputContext() {
+        context.invalidateCharacterCoordinates();
+    }
+}
+
 /// Where an IMM32 input method's candidates go (winit's cursor area), in
 /// the window's points: the clause it converts; while a composition shows
 /// with none, the composition's start, where a Win32 edit and WPF's text
