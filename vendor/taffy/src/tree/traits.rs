@@ -286,6 +286,11 @@ pub trait LayoutGridContainer: LayoutPartialTree {
     /// Get the child's styles
     fn get_grid_child_style(&self, child_node_id: NodeId) -> Self::GridItemStyle<'_>;
 
+    /// zgx: told each item's grid area as the grid places the item in it,
+    /// the size its percentages count from (`TaffyTree::layout_in_grid`).
+    #[inline(always)]
+    fn set_grid_area(&mut self, _child_node_id: NodeId, _area: Size<f32>) {}
+
     /// Set the node's detailed grid information
     ///
     /// Implementing this method is optional. Doing so allows you to access details about the the grid such as

@@ -14,6 +14,8 @@ style.align             align
 style.area              area
 style.areas             areas
 style.aspect            aspect
+style.auto_cols         auto_cols
+style.auto_rows         auto_rows
 style.backdrop_blur     backdrop_blur
 style.basis             basis
 style.bg                bg
@@ -40,6 +42,7 @@ style.border_over       border_over
 style.border_sides      border_sides
 style.border_style      border_style
 style.bottom            bottom
+style.box_sizing        box_sizing
 style.brightness        brightness
 style.characters        characters
 style.clip_feather      clip_feather
@@ -70,6 +73,7 @@ style.fade_sides        fade_sides
 style.fade_x            fade_x
 style.filter            filter_style
 style.fit               fit
+style.fixed             fixed
 style.flex_wrap         flex_wrap
 style.flow              flow
 style.font              font
@@ -120,6 +124,7 @@ style.mx                mx
 style.my                my
 style.object_position   object_position
 style.opacity           opacity
+style.order             order
 style.origin            origin
 style.outline           outline
 style.outline_color     outline_color
