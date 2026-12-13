@@ -746,10 +746,13 @@ pub type Transport =
 
 /// How a socket opened outside a script connects: `reconnect` its waits
 /// (`[min, max, factor, jitter, attempts]`, ms) or none, as `ui.socket`'s
-/// options.
+/// options. With `url_of`, its URL is what that returns, followed: a state
+/// it reads changing (a room, a token) opens it again at once, as a
+/// function given `ui.socket` does; `url` is then unread.
 #[doc(hidden)]
 pub struct SocketOptions {
     pub url: String,
+    pub url_of: Option<Box<dyn Fn() -> String>>,
     pub protocols: Vec<String>,
     pub reconnect: Option<[f64; 5]>,
     pub max_buffered: f64,
@@ -767,6 +770,8 @@ pub struct OpenSocket {
     pub retry_in: Signal<f64>,
     pub buffered: Signal<f64>,
     _mirror: zgx::reactive::Effect,
+    /// What follows `url_of`.
+    _url: Option<zgx::reactive::Effect>,
 }
 
 impl OpenSocket {
@@ -845,8 +850,28 @@ impl OpenSocket {
                 }
             }
         });
-        let runtime = runtime.clone();
-        runtime.batch(|| conn.connect());
+        // Its URL, keyed by what `url_of` reads: a change opens it again,
+        // its attempts from none.
+        let url = options.url_of.map(|url_of| {
+            runtime.effect_now({
+                let conn = Rc::downgrade(&conn);
+                move || {
+                    let url = url_of();
+                    let Some(conn) = conn.upgrade() else { return };
+                    conn.runtime.untracked(|| {
+                        *conn.url.borrow_mut() = url;
+                        if !conn.closed.get() {
+                            conn.attempt.set(Value::Num(0.));
+                            conn.connect();
+                        }
+                    });
+                }
+            })
+        });
+        if url.is_none() {
+            let runtime = runtime.clone();
+            runtime.batch(|| conn.connect());
+        }
         Self {
             conn,
             status,
@@ -854,6 +879,7 @@ impl OpenSocket {
             retry_in,
             buffered,
             _mirror: mirror,
+            _url: url,
         }
     }
     /// Sends `message` once the connection is open (now, if it is): false
