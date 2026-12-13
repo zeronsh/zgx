@@ -1787,9 +1787,14 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 /// list's, are mostly one) and from the few placed before it (a list whose
 /// rows alternate a title and its detail); two struts of one height putting
 /// a baseline at exactly one place share a pixel.
+///
+/// A canvas's lines (`Baselines::new(true)`) round as a page's but lend no
+/// pixel: Chrome's canvas places `fillText` on the font's own metrics
+/// (`TextMetrics::GetFontBaseline`), not on a line's rounded ones.
 #[doc(hidden)]
 pub struct Baselines {
     kept: Placed,
+    canvas: bool,
 }
 /// What `Baselines` last worked out, for lines of `height` with the baseline
 /// `offset` below their top at `scale`, in a system face or not (`lends`):
@@ -1814,12 +1819,18 @@ thread_local! {
 }
 impl Default for Baselines {
     fn default() -> Self {
-        Self {
-            kept: PLACED.with(|placed| placed[0].get()),
-        }
+        Self::new(false)
     }
 }
 impl Baselines {
+    /// For a text's lines, a canvas's (`canvas`) or a page's.
+    #[inline]
+    pub fn new(canvas: bool) -> Self {
+        Self {
+            kept: PLACED.with(|placed| placed[0].get()),
+            canvas,
+        }
+    }
     /// `run`'s baseline at `scale`, `runs` the iterator it came from.
     #[inline]
     pub fn of<'a>(
@@ -1832,8 +1843,9 @@ impl Baselines {
         let kept = self.kept;
         // A line in a system face (its first glyph's: an empty line as the
         // one before), whose descent rounded down lends the ascent a pixel
-        // (`device_ascent_descent`): Linux alone.
+        // (`device_ascent_descent`): Linux alone, and a page's line alone.
         let lends = cfg!(target_os = "linux")
+            && !self.canvas
             && run.glyphs.first().map_or(kept.lends, |glyph| {
                 glyph
                     .cache_key_flags
@@ -2634,7 +2646,8 @@ mod line_height_tests {
     /// at 13 px (ascent 12.067, descent 3.066) puts its baseline 23 device
     /// pixels below a normal line's top at 2x, not 24. The same face from
     /// bytes (an app's font, as Chrome's web font) doesn't, nor at 12 px
-    /// (its descent 5.66 at 2x, rounding up) or at 1x.
+    /// (its descent 5.66 at 2x, rounding up) or at 1x, nor a canvas's line,
+    /// which Chrome places on the font's own metrics.
     #[test]
     fn a_system_face_descent_rounded_down_lends_the_ascent_a_pixel_on_linux() {
         let path = concat!(
@@ -2666,6 +2679,17 @@ mod line_height_tests {
         assert_eq!(baseline("zgx test system", 12., 2.), 22.);
         assert_eq!(baseline("zgx test system", 13., 1.), 12.);
         assert_eq!(baseline("zgx test app", 13., 1.), 12.);
+        let font = FontStyle {
+            family: zgx::text_layout::FontFamily::Named("zgx test system".into()),
+            ..Default::default()
+        };
+        let shaped = ShapedText::with_font(&mut fonts, "Thirteen", 13., None, &font);
+        let [page, canvas] = [false, true].map(|canvas| {
+            let mut runs = shaped.buffer.layout_runs();
+            let run = runs.next().expect("a line");
+            Baselines::new(canvas).of(&run, &runs, 2.)
+        });
+        assert_eq!((page, canvas), (lent, 24.));
     }
 
     #[test]
@@ -4453,16 +4477,17 @@ fn line_rows(left: f32, width: f32, top: f32, thick: f32, scale: f32) -> Rect {
 /// each laid-out line's glyphs, drawn in the text's colour, where CSS's
 /// `text-decoration: underline` draws it at `scale`: as thick as `auto`
 /// and below each line's baseline as glyphs are drawn on it
-/// (`Baselines`).
+/// (`Baselines`, a canvas's lines' if `canvas`).
 pub fn plain_underlines<'a>(
     mut runs: impl StrutRuns<'a>,
     font_size: f32,
     underline: zgx::text_layout::TextUnderline,
     scale: f32,
+    canvas: bool,
 ) -> Vec<RichDecoration> {
     let thick = line_thickness(None, font_size, scale);
     let below = underline_below(underline.offset(), thick, scale);
-    let mut baselines = Baselines::default();
+    let mut baselines = Baselines::new(canvas);
     let mut out = Vec::new();
     while let Some(line) = runs.next() {
         let baseline = baselines.of(&line, &runs, scale);
