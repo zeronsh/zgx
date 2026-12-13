@@ -6229,7 +6229,18 @@ mod atspi_tests {
         assert_eq!(selected(&adapter), ["Row 1"]);
         // The first row reads "1 of 10" (before, "2 of 10": AccessKit counts
         // from zero, and was given ARIA's count from one).
-        let first = find(&adapter, "Row 1").attributes().unwrap();
+        let mut nodes = Vec::new();
+        walk(
+            &adapter,
+            adapter.platform_node(adapter.root_id()),
+            &mut nodes,
+        );
+        let first = nodes
+            .iter()
+            .find(|n| n.role().unwrap() == AtspiRole::ListItem && n.name().unwrap() == "Row 1")
+            .expect("the first row")
+            .attributes()
+            .unwrap();
         assert_eq!(
             (first["posinset"].as_str(), first["setsize"].as_str()),
             ("1", "10")
