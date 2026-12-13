@@ -1277,8 +1277,9 @@ pub fn color_filter_shader() -> Arc<FillShader> {
 /// The fill shader `Styled::bg_radial` shares: `params[0]` its centre, as
 /// fractions of the box, its size against CSS's default ellipse reaching the
 /// farthest corner, and where its middle stop lies; `params[1..4]` its three
-/// colours, mixed premultiplied as CSS's are. One for a thread: its pipeline
-/// is made once.
+/// colours, mixed premultiplied as CSS's are, and dithered as Chrome's are
+/// (`zgx_dither`, the GPU renderer's). One for a thread: its pipeline is
+/// made once.
 pub fn radial_shader() -> Arc<FillShader> {
     thread_local! {
         static SHADER: Arc<FillShader> = FillShader::new(
@@ -1295,7 +1296,8 @@ pub fn radial_shader() -> Arc<FillShader> {
         mix(a, b, t / max(g.w, 0.00001)),
         t < g.w,
     );
-    return vec4(m.rgb / max(m.a, 0.00001), m.a);
+    let d = zgx_dither(m);
+    return vec4(d.rgb / max(d.a, 0.00001), d.a);
 }",
             None,
         );
