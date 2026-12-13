@@ -23,8 +23,10 @@ The types: `Color` is `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, `"rgb(…)"`, `"rgba
 | `min_w`, `max_w`, `min_h`, `max_h` | `Length` | | also [size math](#size-math) and [content sizes](#content-sizes) |
 | `w_full`, `h_full` | `boolean` | `false` | `w = "100%"`, `h = "100%"` |
 | `aspect` | `number` | | width over height; supplies the missing side |
+| `box_sizing` | `"border-box" \| "content-box"` | `"border-box"` | what `w`, `h` and their limits measure: the whole box, or the content alone with padding and border outside (CSS `box-sizing`); percentages measure the whole box either way |
 | `absolute` | `boolean` | `false` | out of the flow, placed by insets (see [Position](#position)) |
 | `relative` | `boolean` | `false` | a containing block for absolute descendants |
+| `fixed` | `boolean` | `false` | held at its insets from the window wherever what holds it scrolls (CSS `position: fixed`): laid out as `absolute`, then moved there; without insets on an axis it stays where that puts it; percentages of `w` and `h` are still its parent's, and ancestors' clips still clip it |
 | `top`, `left`, `right`, `bottom` | `Length` | | insets of an absolute node |
 | `inset_start`, `inset_end` | `Length` | | its inset from the start or end of a line (CSS's `inset-inline-start`/`-end`): `left` and `right` left to right, `right` and `left` with `dir = "rtl"` |
 | `dir` | `"ltr" \| "rtl"` | its parent's (`"ltr"` at the root) | which way lines run in it and what it holds (HTML's `dir`): `"rtl"` runs rows from the right, starts a column's children and text at the right, and turns the `ps`/`pe`, `ms`/`me`, `inset_start`/`inset_end` edges round; `pl`, `ml` and `left` stay on the left A function or state follows: [text from people](#which-way-text-from-people-runs), which may run either way |
@@ -46,6 +48,7 @@ The types: `Color` is `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, `"rgb(…)"`, `"rgba
 | --- | --- | --- | --- |
 | `direction` | `"row" \| "row_reverse" \| "column" \| "column_reverse"` | `column` (`row` in a row) | |
 | `grow` | `number` | `0` | share of the free space along the parent's axis |
+| `order` | `number` | `0` | where it is laid out among its flex or grid siblings, lower first, equal ones in document order (CSS `order`); it still paints, takes focus and is read in document order |
 | `shrink` | `number` | `1` | share of an overflow given up; `0` means it never shrinks. It shrinks no further than its content needs unless `min_w`/`min_h` say otherwise |
 | `basis` | `Length` or `"content"` | its size | its size along the parent's axis before growing or shrinking (CSS `flex-basis`); `"content"` starts from its content's size, not its `w` or `h` |
 | `flex_wrap`, `wrap_reverse` | `boolean` | `false` | wrap children onto lines |
@@ -55,6 +58,7 @@ The types: `Color` is `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, `"rgb(…)"`, `"rgba
 | `content` | `"start" \| "center" \| "end" \| "stretch" \| "between" \| "around" \| "evenly"` | `"start"` | wrapped lines |
 | `grid` | `boolean` | `false` | lay children out in a grid |
 | `cols`, `rows` | `number \| string` | | a number of equal tracks, or a track list as CSS's `grid-template-columns` writes it (see [Grid tracks](#grid-tracks)) |
+| `auto_cols`, `auto_rows` | `number \| string` | `"auto"` | the sizes of the tracks past `cols`' and `rows`', which items placed beyond them make (CSS's `grid-auto-columns` and `grid-auto-rows`): points, or sizes as a track list writes them (`"40"`, `"min-content 1fr"`, no `repeat` or names), each new track the next. A grid with no `rows` has only auto rows |
 | `display` | `"contents"` | | its children lay out in its place, as its parent's own (CSS `display: contents`): grid cells, row items ([display contents](#display-contents)) |
 | `col_start`, `row_start` | `number` | the next free cell | one-based grid lines; negative count from the end |
 | `areas` | `{ string }` | | named cells, a string a row ([grid tracks](#grid-tracks)) |

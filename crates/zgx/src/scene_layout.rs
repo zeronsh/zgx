@@ -29,6 +29,9 @@ pub(super) struct AdvancedLayoutCache {
     /// (`min-content` and the like, or a basis of its content): what the
     /// container measures first, or apart (`compute_retained_sized`).
     content_sized: bool,
+    /// Whether its children are laid out in another order than `order`'s
+    /// (CSS `order`, `order_children`).
+    reordered: bool,
 }
 /// What a child's leaf style was mapped from: its style and the style of
 /// the node it lays out as (`laid_out_as`), each by node and count of
@@ -58,6 +61,7 @@ impl AdvancedLayoutCache {
             order: Vec::new(),
             bases: (None, None),
             content_sized: false,
+            reordered: false,
         }
     }
 }
@@ -230,6 +234,22 @@ fn grid_template(output: &mut t::Style, template: &crate::grid_tracks::GridTempl
             })
             .collect();
     }
+    // Their sizes alone: CSS takes no repeat or names there.
+    let sizes = |tracks: &crate::grid_tracks::GridTracks| {
+        let mut sizes = Vec::new();
+        for track in self::tracks(tracks) {
+            if let t::GridTemplateComponent::Single(size) = track {
+                sizes.push(size);
+            }
+        }
+        sizes
+    };
+    if let Some(columns) = &template.auto_columns {
+        output.grid_auto_columns = sizes(columns);
+    }
+    if let Some(rows) = &template.auto_rows {
+        output.grid_auto_rows = sizes(rows);
+    }
     if let Some(flow) = template.flow {
         output.grid_auto_flow = match flow {
             GridFlow::Row => t::GridAutoFlow::Row,
@@ -255,6 +275,9 @@ fn grid_lines(lines: &crate::grid_tracks::GridLines) -> t::Line<t::GridPlacement
         end: edge(&lines.end),
     }
 }
+// Inline, as it was before `measure_advanced` grew: out of line, its call
+// cost each child mapped more than it saved.
+#[inline(always)]
 fn style(style: &Style, layout: Layout, leaf: bool) -> t::Style {
     let options = style.layout_options.as_deref().copied().unwrap_or_default();
     style_with(style, options, layout, leaf)
@@ -455,6 +478,19 @@ fn stacked_style(mut mapped: t::Style) -> t::Style {
     mapped.justify_self = mapped.align_self.take();
     mapped
 }
+/// What of a containing block `basis` wide an absolute box's horizontal
+/// insets and margins leave it (an `auto` one takes nothing).
+fn absolute_room(mapped: &t::Style, basis: f32) -> f32 {
+    let taken =
+        |side: t::LengthPercentageAuto| side.resolve_to_option(basis, |_, _| 0.).unwrap_or(0.);
+    let sides = [
+        mapped.inset.left,
+        mapped.inset.right,
+        mapped.margin.left,
+        mapped.margin.right,
+    ];
+    (basis - sides.into_iter().map(taken).sum::<f32>()).max(0.)
+}
 /// Taffy's overflow for a node that clips, or not: clipping on either axis
 /// makes it a scroll container, whose automatic minimum is 0.
 fn overflow(clips: bool) -> taffy::geometry::Point<taffy::style::Overflow> {
@@ -653,6 +689,38 @@ impl Scene {
             }
         };
         !own && !super::clips(style)
+    }
+    /// Lay `cache`'s children (`ids`, keyed `children`) out in the order
+    /// their `order`s give (CSS `order`), equal ones in document order; in
+    /// document order again once none sets one.
+    #[cold]
+    #[inline(never)]
+    fn order_children(
+        &self,
+        cache: &mut AdvancedLayoutCache,
+        ids: &[NodeId],
+        children: &[t::NodeId],
+    ) {
+        let order = |id: &NodeId| self.order_of(*id);
+        let reorders = ids.iter().any(|id| order(id) != 0);
+        if !reorders && !cache.reordered {
+            return;
+        }
+        let mut keyed: Vec<_> = ids
+            .iter()
+            .map(order)
+            .zip(children.iter().copied())
+            .collect();
+        // Stable: equal orders keep document order.
+        keyed.sort_by_key(|(order, _)| *order);
+        let laid: Vec<_> = keyed.into_iter().map(|(_, key)| key).collect();
+        if cache.tree.children(cache.root).ok().as_deref() != Some(&laid[..]) {
+            cache
+                .tree
+                .set_children(cache.root, &laid)
+                .expect("retained children");
+        }
+        cache.reordered = reorders;
     }
     /// Where the root's in-flow children end along its main axis (`down`:
     /// a column's), with their margins and its padding: its size when
@@ -1012,42 +1080,31 @@ impl Scene {
         // Heights by what the box holds are its height at its width:
         // `auto`, as CSS lays most boxes out.
         let widths = self.content_widths(id);
+        // `fit-content` fits an absolute box in the room its insets and
+        // margins leave in its containing block (CSS 2 §10.3.7), not in
+        // all of it.
+        let room = match mapped.position {
+            t::Position::Absolute => bases.0.map(|basis| absolute_room(mapped, basis)),
+            t::Position::Relative => bases.0,
+        };
         let set = |dimension: &mut t::Dimension,
                    size: &Option<std::sync::Arc<crate::size_calc::SizeCalc>>,
-                   basis,
+                   (basis, room),
                    content| {
             if let Some(size) = size {
                 *dimension = size
-                    .resolve_in(basis, content)
+                    .resolve_in(basis, room, content)
                     .map_or(t::Dimension::auto(), t::Dimension::length);
             }
         };
-        set(&mut mapped.size.width, &sizes.width, bases.0, widths);
-        set(&mut mapped.size.height, &sizes.height, bases.1, None);
-        set(
-            &mut mapped.min_size.width,
-            &sizes.min_width,
-            bases.0,
-            widths,
-        );
-        set(
-            &mut mapped.max_size.width,
-            &sizes.max_width,
-            bases.0,
-            widths,
-        );
-        set(
-            &mut mapped.min_size.height,
-            &sizes.min_height,
-            bases.1,
-            None,
-        );
-        set(
-            &mut mapped.max_size.height,
-            &sizes.max_height,
-            bases.1,
-            None,
-        );
+        let across = (bases.0, room);
+        let down = (bases.1, bases.1);
+        set(&mut mapped.size.width, &sizes.width, across, widths);
+        set(&mut mapped.size.height, &sizes.height, down, None);
+        set(&mut mapped.min_size.width, &sizes.min_width, across, widths);
+        set(&mut mapped.max_size.width, &sizes.max_width, across, widths);
+        set(&mut mapped.min_size.height, &sizes.min_height, down, None);
+        set(&mut mapped.max_size.height, &sizes.max_height, down, None);
         true
     }
     /// Whether `id`'s parent (past `contents` ones) lays it out in a flex
@@ -1120,11 +1177,23 @@ impl Scene {
                 !options.is_empty()
             })
     }
+    /// Whether one of `children` has an `order` (`set_order`), which lays
+    /// them out in a flex or grid as their options do
+    /// (`child_takes_advanced_layout`): asked once per container, in a scene
+    /// where a node was given one (`ever_ordered`).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn any_ordered(&self, mut children: impl Iterator<Item = NodeId>) -> bool {
+        children.any(|child| self.order_of(child) != 0)
+    }
     pub(super) fn uses_advanced_layout(&self, id: NodeId) -> bool {
         // By reference: most nodes have no options, and a copy is ~170 bytes.
         let node = self.node(id);
+        // An ordered child asked first, in a scene with one: the scene is
+        // then not needed past the children's loop.
         Self::own_options_take_advanced_layout(node)
             || node.style.align == Align::Baseline
+            || (self.ever_ordered() && self.any_ordered(self.children_raw(node).iter().copied()))
             || self
                 .children_raw(node)
                 .iter()
@@ -1206,6 +1275,9 @@ impl Scene {
                 cache.tree.remove(key).expect("owned retained layout child");
             }
         }
+        // Whether a child mapped again (restyled or new): what an `order`
+        // set or changed comes with (`order_children`).
+        let mut restyled = false;
         let children: Vec<_> = ids
             .iter()
             .map(|child| {
@@ -1244,6 +1316,7 @@ impl Scene {
                     // Mapped from the same styles: the leaf's style as it is.
                     if *last != stamp {
                         *last = stamp;
+                        restyled = true;
                         let mapped = map(self);
                         if cache.tree.style(key).expect("retained style") != &mapped {
                             cache
@@ -1260,6 +1333,7 @@ impl Scene {
                     }
                     key
                 } else {
+                    restyled = true;
                     let key = cache
                         .tree
                         .new_leaf_with_context(map(self), *child)
@@ -1278,6 +1352,13 @@ impl Scene {
                 .set_children(root, &children)
                 .expect("retained children");
             cache.order.clone_from(&ids);
+            restyled = true;
+        }
+        // A child's `order`, set or changed, comes with a restyle; while any
+        // node has one, every change of children or styles sorts them again,
+        // and once one was laid out of order, until they're back in order.
+        if restyled && (cache.reordered || self.any_order()) {
+            self.order_children(&mut cache, &ids, &children);
         }
         let mut mapping_options = root_options;
         mapping_options.padding = Default::default();
@@ -1396,6 +1477,7 @@ impl Scene {
                 .flex_direction,
             t::FlexDirection::Row | t::FlexDirection::RowReverse
         );
+        let grid = root_options.display == Some(ViewDisplay::Grid);
         let flex = root_options.display.unwrap_or_default() == ViewDisplay::Flex
             && root_options.wrap.is_none();
         for pass in 0..2 {
@@ -1482,42 +1564,57 @@ impl Scene {
             - root_layout.border.top
             - root_layout.border.bottom)
             .max(0.);
-        let positions = ids
-            .into_iter()
-            .zip(children)
-            .map(|(child, key)| {
-                let child_layout = *cache.tree.layout(key).expect("computed child");
-                let child_constraints = Constraints {
-                    width: Some(child_layout.size.width),
-                    height: Some(child_layout.size.height),
-                    percent_width: Some(inner_width),
-                    percent_height: Some(inner_height),
-                    force_width: Some(child_layout.size.width),
-                    force_height: Some(child_layout.size.height),
-                };
-                if self
-                    .node(child)
-                    .style
-                    .layout_options
-                    .as_deref()
-                    .is_some_and(|options| options.display == Some(ViewDisplay::None))
-                {
-                    self.measure_hidden(child, child_constraints);
-                } else {
-                    self.measure(child, child_constraints);
-                }
-                (
-                    child,
-                    Rect::new(
-                        child_layout.location.x,
-                        child_layout.location.y,
-                        child_layout.size.width,
-                        child_layout.size.height,
-                    ),
-                    child_constraints,
-                )
-            })
-            .collect();
+        let mut place = |child: NodeId, child_layout: t::Layout, percent: (f32, f32)| {
+            let child_constraints = Constraints {
+                width: Some(child_layout.size.width),
+                height: Some(child_layout.size.height),
+                percent_width: Some(percent.0),
+                percent_height: Some(percent.1),
+                force_width: Some(child_layout.size.width),
+                force_height: Some(child_layout.size.height),
+            };
+            if self
+                .node(child)
+                .style
+                .layout_options
+                .as_deref()
+                .is_some_and(|options| options.display == Some(ViewDisplay::None))
+            {
+                self.measure_hidden(child, child_constraints);
+            } else {
+                self.measure(child, child_constraints);
+            }
+            (
+                child,
+                Rect::new(
+                    child_layout.location.x,
+                    child_layout.location.y,
+                    child_layout.size.width,
+                    child_layout.size.height,
+                ),
+                child_constraints,
+            )
+        };
+        let positions = match grid {
+            // A grid item's percentages count from its area, as taffy
+            // placed it in it.
+            true => ids
+                .into_iter()
+                .zip(children)
+                .map(|(child, key)| {
+                    let (child_layout, area) = cache.tree.layout_in_grid(key);
+                    place(child, *child_layout, (area.width, area.height))
+                })
+                .collect(),
+            false => ids
+                .into_iter()
+                .zip(children)
+                .map(|(child, key)| {
+                    let child_layout = *cache.tree.layout(key).expect("computed child");
+                    place(child, child_layout, (inner_width, inner_height))
+                })
+                .collect(),
+        };
         let size = (root_layout.size.width, root_layout.size.height);
         self.store_measurement(id, constraints, size, positions);
         self.node_mut(id).advanced_layout = Some(cache);

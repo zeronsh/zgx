@@ -2028,6 +2028,10 @@ fn primitive(
             if let Some(description) = a.description {
                 attrs.push(("aria-description", description));
             }
+            // The views it controls by their ids, which are the DOM's.
+            if let Some(controls) = &a.controls {
+                attrs.push(("aria-controls", controls.join(" ")));
+            }
             if a.hidden {
                 attrs.push(("aria-hidden", "true".into()));
             }
@@ -2886,6 +2890,9 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         );
     }
     if let Some(cold) = &r.cold {
+        if cold.box_sizing == Some(crate::layout::BoxSizing::ContentBox) {
+            css.push_str("box-sizing:content-box;");
+        }
         if let Some(clip) = cold.clip_path() {
             let _ = write!(css, "clip-path:{};", clip.css());
         }
@@ -2898,12 +2905,24 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if let Some(top) = cold.sticky_top {
             let _ = write!(css, "position:sticky;top:{}px;", num(top));
         }
+        if let Some(order) = cold.order {
+            let _ = write!(css, "order:{order};");
+        }
+        if cold.fixed {
+            css.push_str("position:fixed;");
+        }
         if let Some(template) = &cold.grid_template {
             if let Some(columns) = &template.columns {
                 let _ = write!(css, "grid-template-columns:{};", tracks_css(columns));
             }
             if let Some(rows) = &template.rows {
                 let _ = write!(css, "grid-template-rows:{};", tracks_css(rows));
+            }
+            if let Some(columns) = &template.auto_columns {
+                let _ = write!(css, "grid-auto-columns:{};", tracks_css(columns));
+            }
+            if let Some(rows) = &template.auto_rows {
+                let _ = write!(css, "grid-auto-rows:{};", tracks_css(rows));
             }
         }
         if cold.text_balance == Some(true) {

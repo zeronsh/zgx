@@ -2633,8 +2633,8 @@ props! {
     // Size and position.
     "w" => W: Len, "h" => H: Len, "size" => Size: Pair,
     "min_w" => MinW: Len, "max_w" => MaxW: Len, "min_h" => MinH: Len, "max_h" => MaxH: Len,
-    "w_full" => WFull: Bool, "h_full" => HFull: Bool, "aspect" => Aspect: Num,
-    "absolute" => Absolute: Bool, "relative" => Relative: Bool,
+    "w_full" => WFull: Bool, "h_full" => HFull: Bool, "aspect" => Aspect: Num, "box_sizing" => BoxSizing: Str,
+    "absolute" => Absolute: Bool, "relative" => Relative: Bool, "fixed" => Fixed: Bool,
     "top" => Top: Len, "left" => Left: Len, "right" => Right: Len, "bottom" => Bottom: Len,
     "inset_start" => InsetStart: Len, "inset_end" => InsetEnd: Len,
     // Spacing.
@@ -2649,7 +2649,7 @@ props! {
     "dir" => Dir: Str,
     "direction" => Direction: Str, "grow" => Grow: Num, "shrink" => Shrink: Num, "basis" => Basis: Len,
     "flex_wrap" => FlexWrap: Bool, "wrap_reverse" => WrapReverse: Bool,
-    "items" => Items: Str, "justify" => Justify: Str, "self" => AlignSelf: Str, "content" => AlignContent: Str,
+    "items" => Items: Str, "justify" => Justify: Str, "self" => AlignSelf: Str, "content" => AlignContent: Str, "order" => Order: Num,
     "grid" => Grid: Bool, "cols" => Cols: Tracks, "rows" => Rows: Tracks,
     "col_start" => ColStart: Num, "row_start" => RowStart: Num, "col_span" => ColSpan: Num, "row_span" => RowSpan: Num,
     "col_span_full" => ColSpanFull: Bool, "row_span_full" => RowSpanFull: Bool,
@@ -2692,6 +2692,7 @@ props! {
     "outline_inner" => OutlineInner: Num, "outline_inner_color" => OutlineInnerColor: Color,
     "fade_insets" => FadeInsets: Pair, "fade_insets_x" => FadeInsetsX: Pair,
     "clip_inset_percent" => ClipInsetPercent: Corners,
+    "auto_cols" => AutoCols: Tracks, "auto_rows" => AutoRows: Tracks,
     // Transforms: after layout, about `origin` (fractions of the node).
     // Together, so that `is_transform` is one range.
     "x" => X: Num, "y" => Y: Num,

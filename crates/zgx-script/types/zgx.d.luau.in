@@ -2259,7 +2259,13 @@ export type Styles = {
 	w_full: boolean?,
 	h_full: boolean?,
 	aspect: number?,
+	-- What `w`, `h` and their limits measure: the whole box (the default),
+	-- or its content, padding and border outside (CSS `box-sizing`).
+	box_sizing: ("border-box" | "content-box")?,
 	absolute: boolean?,
+	-- Held at its insets from the window, wherever what holds it scrolls
+	-- (CSS `position: fixed`); laid out as `absolute`, under ancestors' clips.
+	fixed: boolean?,
 	relative: boolean?,
 	top: Length?,
 	left: Length?,
@@ -2302,6 +2308,9 @@ export type Styles = {
 	dir: ("ltr" | "rtl")?,
 	grow: number?,
 	shrink: number?,
+	-- Where it is laid out among its flex or grid siblings, lower first (CSS
+	-- `order`); it paints and takes focus in document order.
+	order: number?,
 	-- Its size along the parent's axis before growing or shrinking (CSS
 	-- `flex-basis`); "content" starts from its content's size, not `w`/`h`.
 	basis: Length?,
@@ -2320,6 +2329,11 @@ export type Styles = {
 	-- "repeat(auto-fill, minmax(240, 1fr))". A bare number is points.
 	cols: (number | string)?,
 	rows: (number | string)?,
+	-- The sizes of the tracks past `cols`' and `rows`' (CSS's
+	-- `grid-auto-columns` and `grid-auto-rows`): points, or sizes as a track
+	-- list writes them ("40", "min-content 1fr"), each new track the next.
+	auto_cols: (number | string)?,
+	auto_rows: (number | string)?,
 	-- Named areas, a string a row (`grid-template-areas`): { "head head",
 	-- "side main" }; items place themselves with `area`.
 	areas: ({ string } | string)?,
@@ -2566,7 +2580,9 @@ export type StyleProps = {
 	w_full: Reactive<boolean>?,
 	h_full: Reactive<boolean>?,
 	aspect: Reactive<number>?,
+	box_sizing: Reactive<"border-box" | "content-box">?,
 	absolute: Reactive<boolean>?,
+	fixed: Reactive<boolean>?,
 	relative: Reactive<boolean>?,
 	top: Reactive<Length>?,
 	left: Reactive<Length>?,
@@ -2600,6 +2616,7 @@ export type StyleProps = {
 	direction: Reactive<Direction>?,
 	dir: Reactive<"ltr" | "rtl">?,
 	grow: Reactive<number>?,
+	order: Reactive<number>?,
 	shrink: Reactive<number>?,
 	basis: Reactive<Length>?,
 	flex_wrap: Reactive<boolean>?,
@@ -2612,6 +2629,8 @@ export type StyleProps = {
 	display: Reactive<string>?,
 	cols: Reactive<number | string>?,
 	rows: Reactive<number | string>?,
+	auto_cols: Reactive<number | string>?,
+	auto_rows: Reactive<number | string>?,
 	areas: Reactive<{ string } | string>?,
 	flow: Reactive<string>?,
 	area: Reactive<string>?,

@@ -667,6 +667,14 @@ row_start_followed :: #force_inline proc(s: Num) -> Group {return followed(.Row_
 row_start :: proc {row_start_num, row_start_token, row_start_followed}
 
 @(private = "file")
+order_num :: #force_inline proc(v: f32) -> Prop {return num(.Order, v)}
+@(private = "file")
+order_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Order, t.id)}
+@(private = "file")
+order_followed :: #force_inline proc(s: Num) -> Group {return followed(.Order, TAG_STATE_NUM, rawptr(s))}
+order :: proc {order_num, order_token, order_followed}
+
+@(private = "file")
 col_span_num :: #force_inline proc(v: f32) -> Prop {return num(.Col_Span, v)}
 @(private = "file")
 col_span_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Col_Span, t.id)}
@@ -981,6 +989,22 @@ rows_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Rows, v)}
 rows_followed :: #force_inline proc(s: Num) -> Group {return followed(.Rows, TAG_STATE_NUM, rawptr(s))}
 rows :: proc {rows_num, rows_text, rows_followed}
 
+@(private = "file")
+auto_cols_num :: #force_inline proc(v: f32) -> Prop {return num(.Auto_Cols, v)}
+@(private = "file")
+auto_cols_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Auto_Cols, v)}
+@(private = "file")
+auto_cols_followed :: #force_inline proc(s: Num) -> Group {return followed(.Auto_Cols, TAG_STATE_NUM, rawptr(s))}
+auto_cols :: proc {auto_cols_num, auto_cols_text, auto_cols_followed}
+
+@(private = "file")
+auto_rows_num :: #force_inline proc(v: f32) -> Prop {return num(.Auto_Rows, v)}
+@(private = "file")
+auto_rows_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Auto_Rows, v)}
+@(private = "file")
+auto_rows_followed :: #force_inline proc(s: Num) -> Group {return followed(.Auto_Rows, TAG_STATE_NUM, rawptr(s))}
+auto_rows :: proc {auto_rows_num, auto_rows_text, auto_rows_followed}
+
 border_dash :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Border_Dash, a, b)}
 
 fade :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade, a, b)}
@@ -1122,6 +1146,12 @@ border_style_followed :: #force_inline proc(s: Str) -> Group {return followed(.B
 border_style :: proc {border_style_text, border_style_followed}
 
 @(private = "file")
+box_sizing_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Box_Sizing, v)}
+@(private = "file")
+box_sizing_followed :: #force_inline proc(s: Str) -> Group {return followed(.Box_Sizing, TAG_STATE_STR, rawptr(s))}
+box_sizing :: proc {box_sizing_text, box_sizing_followed}
+
+@(private = "file")
 corner_curve_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Corner_Curve, v)}
 @(private = "file")
 corner_curve_followed :: #force_inline proc(s: Str) -> Group {return followed(.Corner_Curve, TAG_STATE_STR, rawptr(s))}
@@ -1249,6 +1279,12 @@ relative_on :: #force_inline proc(on := true) -> Prop {return flag(.Relative, on
 @(private = "file")
 relative_followed :: #force_inline proc(s: Bool) -> Group {return followed(.Relative, TAG_STATE_BOOL, rawptr(s))}
 relative :: proc {relative_on, relative_followed}
+
+@(private = "file")
+fixed_on :: #force_inline proc(on := true) -> Prop {return flag(.Fixed, on)}
+@(private = "file")
+fixed_followed :: #force_inline proc(s: Bool) -> Group {return followed(.Fixed, TAG_STATE_BOOL, rawptr(s))}
+fixed :: proc {fixed_on, fixed_followed}
 
 @(private = "file")
 flex_wrap_on :: #force_inline proc(on := true) -> Prop {return flag(.Flex_Wrap, on)}

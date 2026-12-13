@@ -551,6 +551,37 @@ fn a_tree_items_level_reaches_aria_level_and_follows() {
     assert!(moved.is_connected(), "the same element, not a new one");
 }
 
+/// What a tab controls (`View::controls`) reaches `aria-controls`, by the
+/// ids its panels have as DOM ids.
+#[wasm_bindgen_test]
+fn a_tab_controls_its_panel_by_id() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(
+                button()
+                    .role(zgx::semantics::Role::Tab)
+                    .controls(["panel-one", "panel-two"])
+                    .child(text("One")),
+            )
+            .child(
+                column()
+                    .id("panel-one")
+                    .role(zgx::semantics::Role::TabPanel)
+                    .child(text("First page")),
+            ),
+    );
+    let tab = host.query_selector("[role=tab]").unwrap().unwrap();
+    assert_eq!(
+        tab.get_attribute("aria-controls").as_deref(),
+        Some("panel-one panel-two")
+    );
+    assert!(host.query_selector("#panel-one").unwrap().is_some());
+}
+
 #[wasm_bindgen_test]
 fn clocks_and_tracing_read_the_browser_clock() {
     // std's clock panics in a browser; zgx's reads `performance.now()`.
@@ -1213,6 +1244,98 @@ fn a_views_id_and_classes_are_the_elements_own() {
     );
     mounted.unmount();
     host.remove();
+}
+
+/// A grid's auto tracks are CSS's `grid-auto-rows` and `grid-auto-columns`.
+#[wasm_bindgen_test]
+fn grid_auto_tracks_reach_css() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .grid()
+            .grid_auto_rows("30px min-content".parse().unwrap())
+            .grid_auto_columns("40px".parse().unwrap())
+            .child(text("a")),
+    );
+    let style = (web_sys::window().unwrap().get_computed_style(&first(&host)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        style.get_property_value("grid-auto-rows").unwrap(),
+        "30px min-content"
+    );
+    assert_eq!(
+        style.get_property_value("grid-auto-columns").unwrap(),
+        "40px"
+    );
+}
+
+/// `box_sizing` is CSS's; zgx's own default is `border-box`.
+#[wasm_bindgen_test]
+fn box_sizing_reaches_css() {
+    use zgx::layout::BoxSizing;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(column().w(100.).p(10.).box_sizing(BoxSizing::ContentBox))
+            .child(column().w(100.).p(10.)),
+    );
+    let view = first(&host);
+    let width = |at: u32| {
+        let element = view.children().item(at).unwrap();
+        element.get_bounding_client_rect().width()
+    };
+    assert_eq!(width(0), 120.);
+    assert_eq!(width(1), 100.);
+}
+
+/// `order` is CSS's.
+#[wasm_bindgen_test]
+fn order_reaches_css() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row()
+            .child(column().w(10.).h(10.))
+            .child(column().w(20.).h(10.).order(-1)),
+    );
+    let view = first(&host);
+    let x = |at: u32| {
+        view.children()
+            .item(at)
+            .unwrap()
+            .get_bounding_client_rect()
+            .x()
+    };
+    assert_eq!(x(1), x(0) - 20.);
+}
+
+/// `fixed` is CSS's `position: fixed`.
+#[wasm_bindgen_test]
+fn fixed_reaches_css() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column().child(column().w(10.).h(10.).fixed().top(3.).left(4.)),
+    );
+    let view = first(&host);
+    let element = view.children().item(0).unwrap();
+    let position = (web_sys::window().unwrap().get_computed_style(&element))
+        .unwrap()
+        .unwrap()
+        .get_property_value("position")
+        .unwrap();
+    assert_eq!(position, "fixed");
 }
 
 /// A basis of `content` is CSS's `flex-basis: content`.
