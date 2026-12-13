@@ -60,7 +60,11 @@ fn only_anywhere_lowers_min_content_below_the_word() {
         Some(OverflowWrap::Normal),
     ] {
         let (b, t) = laid(min_content(wrap));
-        assert_eq!(b.width, line.width, "{wrap:?}: its word");
+        // Within a layout unit (Chrome's 1/64 px): measured as min-content,
+        // a word's fractional advances may round apart from its line's
+        // (by 1/128 px on Linux).
+        let apart = (b.width - line.width).abs();
+        assert!(apart < 1. / 64., "{wrap:?}: its word, {b:?} {line:?}");
         assert_eq!(t.height, line.height, "{wrap:?}: on one line");
     }
     let (b, t) = laid(min_content(Some(OverflowWrap::Anywhere)));
