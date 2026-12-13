@@ -3927,10 +3927,9 @@ pub struct Scene {
     overflow_fades: Vec<(NodeId, [f32; 4])>,
     /// Nodes the platform paints (native views): their box is their ink.
     platform_nodes: Vec<NodeId>,
-    /// A canvas's lines (`mark_canvas_line`), and how many there may be
-    /// before the removed are dropped.
-    canvas_lines: std::collections::HashSet<NodeId, std::hash::BuildHasherDefault<NodeHasher>>,
-    canvas_lines_room: usize,
+    /// The boxes holding a canvas's lines (`mark_canvas_lines`), by slot:
+    /// each one's generation and one, 0 for none.
+    canvas_groups: Vec<u32>,
     /// Nodes isolated (`Isolation::Isolated`): layers, with any of which
     /// the invalidation walks mark their ancestors. Groups have their list.
     isolation_count: usize,
@@ -4366,8 +4365,7 @@ impl Scene {
             plain_walks_run: std::cell::Cell::new(0),
             overflow_fades: Vec::new(),
             platform_nodes: Vec::new(),
-            canvas_lines: Default::default(),
-            canvas_lines_room: 0,
+            canvas_groups: Vec::new(),
             pending_moves: Vec::new(),
             scroll_exact: Vec::new(),
             moved_between: [(
@@ -4717,29 +4715,34 @@ impl Scene {
     pub fn is_platform_painted(&self, id: NodeId) -> bool {
         self.platform_nodes.contains(&id)
     }
-    /// Mark `id`, a text node, a canvas's line (`Canvas::text`): drawn as
-    /// Chrome's canvas places `fillText`, on its font's own metrics, not as
-    /// a line of a page (`is_canvas_line`). The lines of removed nodes are
-    /// dropped as the set doubles.
+    /// Mark `group` as the box holding a canvas's lines (`Canvas::text`),
+    /// each in it or in a box of its own there (a line a clip cuts): drawn
+    /// as Chrome's canvas places `fillText`, on their font's own metrics,
+    /// not as lines of a page (`is_canvas_line`). One mark a canvas, kept by
+    /// slot with its generation: a node that takes the slot later isn't one.
     #[cold]
     #[inline(never)]
-    pub(crate) fn mark_canvas_line(&mut self, id: NodeId) {
-        if self.canvas_lines.len() >= self.canvas_lines_room {
-            let slots = &self.slots;
-            self.canvas_lines.retain(|node| {
-                slots
-                    .get(node.index as usize)
-                    .is_some_and(|s| s.generation == node.generation && s.node.is_some())
-            });
-            self.canvas_lines_room = (self.canvas_lines.len() * 2).max(64);
+    pub(crate) fn mark_canvas_lines(&mut self, group: NodeId) {
+        let slot = group.index as usize;
+        if self.canvas_groups.len() <= slot {
+            self.canvas_groups.resize(slot + 1, 0);
         }
-        self.canvas_lines.insert(id);
+        self.canvas_groups[slot] = group.generation.wrapping_add(1);
     }
-    /// Whether `id` is a canvas's line (`mark_canvas_line`).
+    /// Whether `id` is a canvas's line (`mark_canvas_lines`): its box, or
+    /// its box's, holds a canvas's lines.
     #[doc(hidden)]
     #[inline]
     pub fn is_canvas_line(&self, id: NodeId) -> bool {
-        !self.canvas_lines.is_empty() && self.canvas_lines.contains(&id)
+        if self.canvas_groups.is_empty() {
+            return false;
+        }
+        let holds = |node: NodeId| {
+            self.canvas_groups.get(node.index as usize) == Some(&node.generation.wrapping_add(1))
+        };
+        self.node(id)
+            .parent
+            .is_some_and(|parent| holds(parent) || self.node(parent).parent.is_some_and(holds))
     }
     /// Whether `id` is still in the scene.
     pub fn contains(&self, id: NodeId) -> bool {
@@ -4758,7 +4761,7 @@ impl Scene {
     /// a report asks.
     #[cold]
     pub fn memory(&self, report: &mut crate::memory::Report) {
-        use crate::memory::{map_bytes, set_bytes, vec_bytes};
+        use crate::memory::{map_bytes, vec_bytes};
         report.add("scene", "nodes mounted", Some(self.len()), None);
         report.add("scene", "nodes dying", Some(self.dead), None);
         let slots = self.slots.capacity() * size_of::<Slot>();
@@ -4834,7 +4837,7 @@ impl Scene {
             + vec_bytes(&self.blur_nodes)
             + vec_bytes(&self.overflow_fades)
             + vec_bytes(&self.platform_nodes)
-            + set_bytes(&self.canvas_lines)
+            + vec_bytes(&self.canvas_groups)
             + vec_bytes(&self.scratch)
             + vec_bytes(&self.layout_roots)
             + vec_bytes(&self.held_alone)
