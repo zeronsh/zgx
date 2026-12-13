@@ -292,6 +292,8 @@ SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # job names, and those they name, is that job's).
     (("linux-probes", "macos-metal"), ["scripts/component_host_smoke.py"]),
     (("linux-probes", "windows"), ["scripts/windows_webview_smoke.py"]),
+    # What a window shows to captures, on the raster and the GPU.
+    (("windows",), ["scripts/windows_capture_probe.py"]),
     (LINUX + ("windows",), ["scripts/windows_input.py", "scripts/windows_guard.py", "scripts/trust_servers.py"]),
     # The native probes: Linux's (linux-lint tests their list's core counts).
     (("linux-lint", "linux-probes"), ["scripts/linux_smokes.py", "scripts/platform_smoke.py"]),
