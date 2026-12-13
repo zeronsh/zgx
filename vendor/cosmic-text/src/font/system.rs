@@ -1621,7 +1621,9 @@ fn space_kerned(db: &fontdb::Database, id: fontdb::ID) -> Arc<[u16]> {
     #[cfg(feature = "std")]
     if let Some(face) = db.face(id) {
         if let fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) = &face.source {
-            type Files = std::collections::HashMap<(std::path::PathBuf, u32), Arc<[u16]>>;
+            // FxHash, not std's: each `RandomState` made takes the thread's
+            // next keys, and every map made after it would hash otherwise.
+            type Files = HashMap<(std::path::PathBuf, u32), Arc<[u16]>>;
             static FILES: std::sync::Mutex<Option<Files>> = std::sync::Mutex::new(None);
             let key = (path.clone(), face.index);
             if let Some(glyphs) = FILES.lock().ok().and_then(|files| files.as_ref()?.get(&key).cloned()) {
