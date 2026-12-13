@@ -269,6 +269,13 @@ impl<T> Row<T> {
         self.inner.len()
     }
 
+    /// zgx: how many cells, from the first, may hold something: every one
+    /// past them is a blank (`reset` takes them to be, and leaves them).
+    #[inline]
+    pub fn occupied(&self) -> usize {
+        min(self.occ, self.inner.len())
+    }
+
     #[inline]
     pub fn last(&self) -> Option<&T> {
         self.inner.last()
