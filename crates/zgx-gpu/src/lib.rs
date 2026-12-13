@@ -18577,6 +18577,9 @@ impl GpuRenderer {
             }
         };
         let style = rich.map_or(LineStyle::Solid, |rich| d.line_style(rich));
+        if style == LineStyle::Solid && d.bounds.width > 0. {
+            return self.solid_line(d, out, stats);
+        }
         if style == LineStyle::Solid || d.bounds.width <= 0. {
             out.push(rich_decoration_quad(d));
             return Ok(());
@@ -18620,6 +18623,110 @@ impl GpuRenderer {
             return Ok(());
         }
         self.line_pattern(d, style, out, stats)
+    }
+    /// `line_quads` of a solid line: its whole device pixels, and a pixel
+    /// at either end it covers in part at that share, as Skia covers an
+    /// antialiased rect (Blink's `DrawRect` of a line, its rows whole
+    /// already, its ends where its text puts them). A plain text's quads
+    /// take its one colour, so an end pixel's share is sampled from a ramp
+    /// in the atlas (`COVER_CELL`), tinted as a wave's tile is. A piece cut
+    /// for glyphs' ink (`text::skip_ink`) keeps its cut ends hard, on whole
+    /// pixels, as Blink clips them out. Out of line: only a text whose
+    /// quads are made again comes here.
+    #[cold]
+    #[inline(never)]
+    fn solid_line(
+        &mut self,
+        d: &text::RichDecoration,
+        out: &mut Vec<TextQuad>,
+        stats: &mut GpuStats,
+    ) -> Result<(), GpuError> {
+        let s = self.scale;
+        let b = d.bounds;
+        let (mut left, mut right) = (b.x * s, (b.x + b.width) * s);
+        if let Some([x, width]) = d.uncut {
+            if (left - x * s).abs() > 1e-3 {
+                left = left.round();
+            }
+            if (right - (x + width) * s).abs() > 1e-3 {
+                right = right.round();
+            }
+        }
+        // An end within a 64th of a pixel lies on it.
+        let whole = |v: f32| match (v - v.round()).abs() < 1. / 64. {
+            true => v.round(),
+            false => v,
+        };
+        let (left, right) = (whole(left), whole(right));
+        if left.fract() == 0. && right.fract() == 0. {
+            out.push(rich_decoration_quad(&text::RichDecoration {
+                bounds: Rect {
+                    x: left / s,
+                    width: (right - left) / s,
+                    ..b
+                },
+                ..*d
+            }));
+            return Ok(());
+        }
+        let key = WAVE_CELL | 2 << 40;
+        let (cx, cy) = match self.image_cells.get(&key) {
+            Some(&(x, y, _, _)) => (x, y),
+            None => {
+                let cell = self.atlas_cell(COVER_STEPS + 1, 1, |rgba| {
+                    // Texel k covers k steps, a texel of gutter either side.
+                    for (k, texel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let step = (k % (COVER_STEPS as usize + 3)).saturating_sub(1);
+                        let share = (step as f32 / COVER_STEPS as f32).min(1.);
+                        texel.fill((share * 255.).round() as u8);
+                    }
+                })?;
+                self.image_cells
+                    .insert(key, (cell.0, cell.1, COVER_STEPS + 1, 1));
+                stats.glyph_uploads += 1;
+                cell
+            }
+        };
+        let atlas = self.atlas_size as f32;
+        let color = rgba(d.color, 1.);
+        let (top, tall) = (b.y, b.height);
+        // A pixel `at` covered `share`: its texel's middle, sampled alone.
+        let mut pixel = |at: f32, share: f32| {
+            let step = (share * COVER_STEPS as f32).round();
+            out.push(TextQuad {
+                rect: [at / s, top, 1. / s, tall],
+                color,
+                uv: [
+                    (cx as f32 + step + 0.5) / atlas,
+                    (cy as f32 + 0.5) / atlas,
+                    0.,
+                    0.,
+                ],
+                paint: [0., 2., 0., 0.],
+            });
+        };
+        let (inner, outer) = (left.ceil(), right.floor());
+        if outer < inner {
+            pixel(outer, right - left);
+            return Ok(());
+        }
+        if left < inner {
+            pixel(inner - 1., inner - left);
+        }
+        if right > outer {
+            pixel(outer, right - outer);
+        }
+        if outer > inner {
+            out.push(rich_decoration_quad(&text::RichDecoration {
+                bounds: Rect {
+                    x: inner / s,
+                    width: (outer - inner) / s,
+                    ..b
+                },
+                ..*d
+            }));
+        }
+        Ok(())
     }
     /// `line_quads` of a dotted, dashed, double or wavy line, whole.
     fn line_pattern(
@@ -22708,8 +22815,12 @@ fn push_image_slices(
 const LINE_PIECES: usize = 4096;
 /// Where wave tiles sit among `image_cells`, whose ids count up from 1: this
 /// bit and the wave's thickness in sixteenths of a pixel (with `1 << 40`, a
-/// dotted line's round dot that thick).
+/// dotted line's round dot that thick; `2 << 40` alone, a solid line's end
+/// pixels' cover, `solid_line`).
 const WAVE_CELL: u64 = 1 << 63;
+/// The steps of a solid line's end pixel's cover (`solid_line`): a 64th of
+/// a pixel, finer than a byte of alpha shows at a line's usual colours.
+const COVER_STEPS: u32 = 64;
 /// Points along one period of Blink's wave (`WavyCenterlinePath`), `period`
 /// long and down `reach` and up again at its control points: from its middle
 /// down, then up, back to its middle.

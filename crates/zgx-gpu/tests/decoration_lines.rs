@@ -763,3 +763,52 @@ fn a_line_starts_where_its_text_does_within_a_pixel() {
     let lit = (0..w).find(|&x| alpha[row * w + x] > 127);
     assert_eq!(lit, Some(13), "the underline's first lit pixel");
 }
+
+/// A plain text's underline starting within a pixel covers that pixel in
+/// part, as Chrome's antialiased rect does: 10.2 points in at 1x, its first
+/// pixel 0.8 covered, the next wholly; before, a plain text's one colour lit
+/// it wholly or not at all.
+#[test]
+fn a_plain_underline_starting_within_a_pixel_covers_it_in_part() {
+    let mut gpu = GpuRenderer::new(120, 40).unwrap();
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let mut scene = Scene::new(120., 40.);
+    gpu.install_text(&mut scene);
+    let node = scene.append(
+        scene.root(),
+        NodeKind::Text {
+            text: "HHHHHHHH".into(),
+            font_size: 16.,
+            color: Color(255, 255, 255, 255),
+        },
+        Style {
+            width: Some(100.),
+            margin: zgx::scene::Insets {
+                left: 10.2,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    scene.set_font(
+        node,
+        FontStyle {
+            underline: Some(TextUnderline::new(None)),
+            ..geist(None)
+        },
+    );
+    let d = scene.flush().damage;
+    gpu.render(&scene, &d).unwrap();
+    let pixels = gpu.readback().unwrap();
+    let alpha = |x: usize, y: usize| pixels[(y * 120 + x) * 4 + 3];
+    // Geist's 16 px underline is row 17 (`plain_underlines_sit_where_chrome_draws_them`).
+    let row: Vec<u8> = (9..13).map(|x| alpha(x, 17)).collect();
+    assert_eq!(row[0], 0, "nothing before the line: {row:?}");
+    assert!(
+        (194..=214).contains(&row[1]),
+        "its first pixel 0.8 covered: {row:?}"
+    );
+    assert_eq!(row[2..], [255, 255], "then whole: {row:?}");
+}
