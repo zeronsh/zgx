@@ -579,6 +579,18 @@ no face of its own takes its scripts' fallback from `first_fallback` only
 when the platform has no face for its characters, which go by characters,
 not scripts.
 
+Before the platform's own pick, `platform_face` tries the language's
+standard fonts (the `standard` given with it; Chrome's per-script
+`webkit.webprefs.fonts.standard.<script>`): Hiragino Kaku Gothic ProN for
+Japanese, Apple SD Gothic Neo for Korean, PingFang for Chinese. The language
+is the text's own where it says one (`FontFeatures::said_language`, `_han`
+from `lang` and not from a line's hint, which marks its guess `_hhn`,
+`HAN_HINTED`), else the font system's. `shape_run` notes it for each run
+beyond ASCII (`ShapeBuffer::said`), and the platform's picks are kept by it:
+a `lang="ja"` line in an English app is wholly Hiragino, as in Chrome,
+where its kanji took PingFang and its kana Core Text's own pick. Han
+saying no language takes Core Text's pick as before.
+
 A face with a `trak` table (and `STAT`, no `sbix`) is tracked: the table
 applies at the optical size (pixels) as harfrust's point size
 (`Font::new_at`), as Chrome's advances include it, HarfBuzz applying it
@@ -618,10 +630,36 @@ make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
 plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
 held 9 KB. `FontSystem::shape_plans_made` counts them for a test.
 
+## A common family at its nearest weight (zgx-cosmic-text 0.19.20)
+
+`Fallback::common_at_any_weight`: a fallback whose common families are a
+priority order (zgx-text's `SystemFallback`, fontconfig's `sans-serif`
+sort on Linux) has each family taken at its nearest weight when it lacks
+the weight asked for, before the next family is looked at. fontconfig, and
+Chrome's fallback on Linux through it, rank family before weight: a regular
+CJK character falls back to WenQuanYi Zen Hei, whose one face is medium,
+ahead of Droid Sans Fallback's regular. By default (`false`) a common
+family is taken only at the weight asked for, as before.
+
+## COLRv1 colour glyphs (`colr-v1`)
+
+With the `colr-v1` feature, a glyph of a colour font with a COLRv1 paint
+graph is painted from it (`colr_v1.rs`): skrifa walks the graph, tiny-skia
+paints it (linear, radial and sweep gradients, transforms, glyph and box
+clips, layers composited by their blend modes), unhinted, in the first
+palette, as Chrome paints it with Skia. swash draws only COLRv0, so Segoe
+UI Emoji (COLRv1 with flat v0 layers beside it for older renderers) came
+out flat where Chrome draws its gradients. A glyph without a v1 graph, or
+whose graph fails, is swash's as before. Both `swash_image` and
+`swash_image_transformed` take it, fake italic slant included. The 0.11
+tiny-skia dev-dependency, unused, is dropped for the 0.12 one zgx-gpu
+already has.
+
 ## A slanted glyph, unhinted (zgx-cosmic-text 0.20.1)
 
 A glyph slanted for italic asked of a face without one (`FAKE_ITALIC`) is
-drawn from its unhinted outline (`hinted_glyph`), as Skia hints no glyph
+drawn from its unhinted outline (`hinted_glyph`; under a transform too,
+`swash_image_transformed`), as Skia hints no glyph
 that isn't axis aligned (its FreeType typeface's `onFilterRec`: fake
 italic's skew counts). Hinted then slanted, DejaVu Sans's x-height at 15 px
 snapped to 9 whole rows; Chrome's is 8.2, its top row part covered.

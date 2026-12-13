@@ -109,6 +109,11 @@ impl Font {
         self.data.data.data()
     }
 
+    /// zgx: its index in its file's collection (0 for a single font).
+    pub(crate) fn index(&self) -> u32 {
+        self.data.index
+    }
+
     pub fn shaper(&self) -> &harfrust::Shaper<'_> {
         self.harfrust.borrow_dependent()
     }

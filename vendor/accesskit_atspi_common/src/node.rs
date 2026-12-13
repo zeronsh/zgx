@@ -574,10 +574,14 @@ impl NodeWrapper<'_> {
         if index != 0 {
             return String::new();
         }
-        String::from(if self.0.is_clickable(&filter) {
-            "click"
-        } else {
+        // zgx patch: a text field's one action is "activate" (Return in
+        // it), as a GtkEntry's is.
+        String::from(if !self.0.is_clickable(&filter) {
             ""
+        } else if self.0.is_text_input() {
+            "activate"
+        } else {
+            "click"
         })
     }
 
@@ -1032,6 +1036,20 @@ impl PlatformNode {
                 .collect();
             if !controls.is_empty() {
                 relations.insert(RelationType::ControllerFor, controls);
+            }
+            // zgx patch: and the other way, as GTK gives both (a notebook's
+            // page is controlled by its tab).
+            let mut controllers: Vec<_> = node
+                .controlled_by()
+                .filter(|controller| filter(controller) == FilterResult::Include)
+                .map(|controller| controller.id())
+                .collect();
+            if !controllers.is_empty() {
+                controllers.sort();
+                relations.insert(
+                    RelationType::ControlledBy,
+                    controllers.into_iter().map(&f).collect(),
+                );
             }
             // zgx patch: a radio button is a member of its group, the radio
             // buttons beside it, itself among them, as GTK 3's are
