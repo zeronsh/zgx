@@ -15,8 +15,8 @@ const LATIN: &str = "The quick brown fox jumps over the lazy dog. Pack my box wi
 const CJK: &str = "你好世界我们的生活中有很多美好的东西学习工作朋友家人时间快乐幸福健康天气今天明天昨天\
 東京大阪日本語の文章を書くことは難しいですが楽しいです漢字平仮名片仮名";
 
-/// A page at 2x: a light band and a dark one, each six texts of Latin and
-/// CJK at six sizes from 12 to 24 points. The dark band's texts, for its ink to animate.
+/// A page at 2x: a light band and a dark one, each seven texts of Latin and
+/// CJK at seven sizes from 12 to 24 points. The dark band's texts, for its ink to animate.
 fn page(scene: &mut Scene, width: f32, height: f32) -> Vec<NodeId> {
     scene.set_kind(scene.root(), NodeKind::Container(Layout::Column));
     let mut dark = Vec::new();
@@ -37,7 +37,10 @@ fn page(scene: &mut Scene, width: f32, height: f32) -> Vec<NodeId> {
             },
         );
         scene.set_kind(parent, NodeKind::Container(Layout::Column));
-        for (row, size) in [12f32, 13., 14., 16., 18., 24.].into_iter().enumerate() {
+        for (row, size) in [12f32, 13., 14., 16., 18., 20., 24.]
+            .into_iter()
+            .enumerate()
+        {
             let first = if (band + row) % 2 == 0 { LATIN } else { CJK };
             let node = scene.append(
                 parent,

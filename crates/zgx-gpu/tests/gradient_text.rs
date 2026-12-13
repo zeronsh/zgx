@@ -37,6 +37,11 @@ fn red_to_blue() -> Gradient {
 
 /// A black panel with one line of white `MMMMMMMM`, its gradient `fill`.
 fn mount(gpu: &mut GpuRenderer, fill: Option<Gradient>) -> (Ui, NodeId) {
+    mount_at(gpu, fill, 10.)
+}
+
+/// `mount`, its line `top` points down the panel.
+fn mount_at(gpu: &mut GpuRenderer, fill: Option<Gradient>, top: f32) -> (Ui, NodeId) {
     let mut ui = Ui::new(WIDTH as f32, HEIGHT as f32);
     gpu.install_text(&mut ui.scene.borrow_mut());
     ui.refresh_text_geometry();
@@ -49,6 +54,7 @@ fn mount(gpu: &mut GpuRenderer, fill: Option<Gradient>) -> (Ui, NodeId) {
         column()
             .size(WIDTH as f32, HEIGHT as f32)
             .p(10.)
+            .pt(top)
             .bg(rgb(0x000000))
             .text_color(rgb(0xffffff))
             .text_size(40.)
@@ -192,6 +198,61 @@ fn gradient_text_is_as_sharp_as_plain_text_at_any_scale() {
     assert_eq!(differ, 0, "the same pixels as plain text's, of {lit}");
 }
 
+/// At a fractional scale, its box between device pixels (10 points is
+/// 12.5 pixels at 1.25x, 62 is 77.5), its glyphs sit on the window's pixels
+/// as plain text's do, baseline and all: Chrome's `background-clip: text`
+/// draws them where it draws plain text. Its layer's own pixels are not
+/// the window's, and its corner, 1.2 points into its layer at 62, is
+/// snapped in the window's, where 77.5 rounds up.
+#[test]
+fn gradient_text_lands_on_the_pixels_plain_text_does_at_a_fractional_scale() {
+    let _gpu = gpu_fixture();
+    for (scale, top) in [1.25f32, 1.5, 1.75]
+        .into_iter()
+        .flat_map(|scale| [(scale, 10.), (scale, 62.)])
+    {
+        let (w, h) = (
+            (WIDTH as f32 * scale).round() as u32,
+            (HEIGHT as f32 * scale).round() as u32,
+        );
+        let coverage = |fill: Option<Gradient>| {
+            let mut gpu = GpuRenderer::new(w, h).unwrap();
+            gpu.set_scale_factor(scale);
+            let (ui, _) = mount_at(&mut gpu, fill, top);
+            // As a window's host does: boxes on whole device pixels.
+            ui.scene.borrow_mut().set_pixel_scale(scale);
+            ui.prepare_frame();
+            let damage = ui.scene.borrow_mut().flush().damage;
+            gpu.render(&ui.scene.borrow(), &damage).unwrap();
+            let pixels = gpu.readback().unwrap();
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[0].max(p[1]).max(p[2]) > 0)
+                .collect::<Vec<bool>>()
+        };
+        let (plain, filled) = (coverage(None), coverage(Some(red_to_blue())));
+        let rows = |lit: &[bool]| {
+            (0..h)
+                .filter(|y| {
+                    lit[(y * w) as usize..((y + 1) * w) as usize]
+                        .iter()
+                        .any(|l| *l)
+                })
+                .collect::<Vec<u32>>()
+        };
+        let differ = plain.iter().zip(&filled).filter(|(a, b)| a != b).count();
+        assert_eq!(
+            differ,
+            0,
+            "at {scale}x, {top} down: rows {:?} plain, {:?} filled",
+            rows(&plain),
+            rows(&filled)
+        );
+    }
+}
+
 /// Text that changes in a box of the same size keeps its gradient's image:
 /// nothing uploaded again but its glyphs.
 #[test]
@@ -265,4 +326,79 @@ fn a_boxed_text_fills_its_glyphs() {
     assert_eq!(white, 0, "no white glyphs");
     assert!(red > 100 && blue > 100, "red {red}, blue {blue}");
     assert!(green > 1000, "its background behind: {green}");
+}
+
+/// Its gradient dithered as Chrome's `background-clip: text`, which draws
+/// it into a layer of the box's: in phase with its box, not the window, so
+/// moved by whole pixels its pixels move with it, the pattern too.
+#[test]
+fn gradient_texts_dither_moves_with_its_box() {
+    let _gpu = gpu_fixture();
+    // A level apart: every pixel within its glyphs one or the other.
+    let stop = |offset, color| GradientStop { offset, color };
+    let fill = Gradient::Linear {
+        angle: 0.,
+        stops: vec![
+            stop(0., Color(200, 0, 0, 255)),
+            stop(1., Color(201, 0, 0, 255)),
+        ]
+        .into(),
+    };
+    let frame = |top: f32| {
+        let mut gpu = GpuRenderer::new(WIDTH, HEIGHT).unwrap();
+        let (ui, _) = mount_at(&mut gpu, Some(fill.clone()), top);
+        render(&ui, &mut gpu)
+    };
+    let (here, moved) = (frame(10.), frame(13.));
+    let (mut levels, mut lit) = ([0usize; 2], 0);
+    for y in 0..HEIGHT - 3 {
+        for x in 0..WIDTH {
+            let p = at(&here, WIDTH, x, y);
+            assert_eq!(p, at(&moved, WIDTH, x, y + 3), "at ({x}, {y})");
+            match p {
+                [200, 0, 0] => levels[0] += 1,
+                [201, 0, 0] => levels[1] += 1,
+                _ => {}
+            }
+            lit += usize::from(p[0] > 0);
+        }
+    }
+    assert!(lit > 1000, "{lit}");
+    // Dithered: both levels, all along it.
+    assert!(levels.iter().all(|n| *n > lit / 8), "{levels:?} of {lit}");
+}
+
+/// At 1.25x, moved a point (1.25 pixels) by what holds it, its layer
+/// draws again: on the pixels a fresh frame puts it (its corner on the
+/// pixel plain text's would be, `gradient_text_lands_on_the_pixels_plain_text_does_at_a_fractional_scale`),
+/// not its old raster slid between them. Moved four points (five pixels),
+/// it is the same raster, moved.
+#[test]
+fn gradient_text_moved_off_its_pixels_draws_as_a_fresh_frame() {
+    let _gpu = gpu_fixture();
+    let scale = 1.25;
+    let (width, height) = (WIDTH * 5 / 4, HEIGHT * 5 / 4);
+    let mut gpu = GpuRenderer::new(width, height).unwrap();
+    gpu.set_scale_factor(scale);
+    let (ui, node) = mount(&mut gpu, Some(red_to_blue()));
+    render(&ui, &mut gpu);
+    // Its panel's translation moves it, its layer as it was drawn.
+    let panel = ui.scene.borrow().parent(node).unwrap();
+    for (by, repaints) in [(1., 1), (5., 0), (6., 1)] {
+        ui.scene
+            .borrow_mut()
+            .set_transform(panel, zgx::scene::Transform { x: by, y: by });
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        let scene = ui.scene.borrow();
+        let stats = gpu.render(&scene, &damage).unwrap();
+        assert_eq!(stats.layer_repaints, repaints, "moved by {by}");
+        let mut fresh = GpuRenderer::new_with_context(width, height, &gpu.context()).unwrap();
+        fresh.set_scale_factor(scale);
+        fresh.render(&scene, &[scene.bounds(scene.root())]).unwrap();
+        assert!(
+            gpu.readback().unwrap() == fresh.readback().unwrap(),
+            "moved by {by}: as a fresh frame"
+        );
+    }
 }
