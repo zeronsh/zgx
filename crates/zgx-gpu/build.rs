@@ -41,10 +41,12 @@ fn main() {
     parsed();
 }
 
-/// draw.wgsl, and the image effects' module (draw.wgsl then
-/// image_effects.wgsl, `image_effect_source`), parsed by naga as wgpu would
-/// at an app's start and written to `OUT_DIR` (`parsed_module` reads them):
-/// about 7 million instructions every app's renderer spent at its start.
+/// draw.wgsl, the image effects' module (draw.wgsl then
+/// image_effects.wgsl, `image_effect_source`) and the polyline strokes'
+/// two (`polyline_source`), parsed by naga as wgpu would at an app's start
+/// and written to `OUT_DIR` (`parsed_module` reads them): about 7 million
+/// instructions every app's renderer spent at its start, and the polylines'
+/// half a millisecond (M5) at its first canvas stroke, 25 µs read back.
 /// One naga can't parse is written empty, and parsed at start as before
 /// (where its error shows).
 fn parsed() {
@@ -61,7 +63,20 @@ fn parsed() {
     let draw = text("draw.wgsl");
     let shared = &draw[..wgsl::shared_len(&draw)];
     let effects = format!("{shared}\n{}", text("image_effects.wgsl"));
-    for (name, source) in [("draw", draw), ("image_effects", effects)] {
+    let (strokes, area) = (text("polyline.wgsl"), text("area.wgsl"));
+    let branch = wgsl::AREA_BRANCH.as_bytes();
+    let mut typed = vec![0; wgsl::typed(branch, 0, branch.len(), &mut [], 0)];
+    wgsl::typed(branch, 0, branch.len(), &mut typed, 0);
+    let branch = String::from_utf8(typed).expect("WGSL is UTF-8");
+    let polyline = wgsl::polyline_of(shared, &strokes, None, &branch);
+    let polyline_areas = wgsl::polyline_of(shared, &strokes, Some(&area), &branch);
+    let modules = [
+        ("draw", draw),
+        ("image_effects", effects),
+        ("polyline", polyline),
+        ("polyline_areas", polyline_areas),
+    ];
+    for (name, source) in modules {
         let bytes = naga::front::wgsl::parse_str(&source)
             .ok()
             .and_then(|module| bincode::serialize(&module).ok())

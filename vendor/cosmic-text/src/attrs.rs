@@ -202,6 +202,12 @@ impl FontFeatures {
     /// it, as `HYPHENS`.
     pub const WHITE_SPACE: FeatureTag = FeatureTag::new(b"_wsc");
 
+    /// zgx: `HAN` taken from a line's kana or hangul or the app's language
+    /// (`ShapeLine::build`'s hint), not said by the text itself: only a
+    /// text's own `lang` picks its script's standard font
+    /// (`said_language`). As `HAN`, no font has it.
+    pub const HAN_HINTED: FeatureTag = FeatureTag::new(b"_hhn");
+
     pub const fn new() -> Self {
         Self {
             features: Vec::new(),
@@ -220,9 +226,10 @@ impl FontFeatures {
     /// zgx: what these say of a paragraph, in one byte
     /// (`ShapeBuffer::own`): 1 if it runs right to left (`RTL`), and how it
     /// keeps its spaces (`WHITE_SPACE`) above it, 0 for neither. zgx gives
-    /// its features sorted (only `HAN` may come after, added late), so its
-    /// own tags lie together before the lowercase ones: the first tag past
-    /// `_` ends the search, the first of most text with features.
+    /// its features sorted (only `HAN` and `HAN_HINTED` may come after,
+    /// added late), so its own tags lie together before the lowercase
+    /// ones: the first tag past `_` ends the search, the first of most text
+    /// with features.
     pub fn paragraph(&self) -> u8 {
         let mut own = 0;
         for feature in &self.features {
@@ -236,6 +243,16 @@ impl FontFeatures {
             }
         }
         own
+    }
+
+    /// zgx: the language these say their text is in, as `HAN` gives it,
+    /// where the text says it (`lang`) rather than a hint (`HAN_HINTED`):
+    /// 0 for none.
+    pub fn said_language(&self) -> u32 {
+        match (self.features.iter()).any(|feature| feature.tag == Self::HAN_HINTED) {
+            true => 0,
+            false => self.han(),
+        }
     }
 
     /// zgx: whether these ask for hyphenation (`HYPHENS`).

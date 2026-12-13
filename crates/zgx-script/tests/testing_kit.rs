@@ -58,7 +58,10 @@ fn keys_reach_what_has_focus() {
 
 #[test]
 fn frames_with_nothing_changing_run_no_script() {
-    let app = app();
+    let mut app = app();
+    // `load_user` answers after 3 ms, in real time, and its answer runs the
+    // script once: settled first, or a slow machine's frames meet it.
+    assert!(app.wait_until(|app| app.text("user") == "Ada"));
     let calls = app.calls();
     app.frames(30);
     assert_eq!(app.calls(), calls);
