@@ -98,6 +98,46 @@ fn a_views_context_menu_opens_at_the_pointer() {
     host.remove();
 }
 
+/// The menu is told the keys held as it was asked for.
+#[wasm_bindgen_test]
+fn a_context_menu_is_told_the_keys_held() {
+    let runtime = Runtime::new();
+    let held: Rc<RefCell<Vec<zgx::input::Modifiers>>> = Rc::default();
+    let seen = held.clone();
+    let host = host();
+    let mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column().child(
+            column()
+                .id("target")
+                .w(200.)
+                .h(60.)
+                .context_menu(move |at| {
+                    seen.borrow_mut().push(at.modifiers);
+                    vec![menu_item("Copy")]
+                })
+                .child(text("Right-click me")),
+        ),
+    );
+    let target = find(&host, "[id=target]");
+    let init = web_sys::MouseEventInit::new();
+    init.set_bubbles(true);
+    init.set_cancelable(true);
+    init.set_button(2);
+    init.set_alt_key(true);
+    init.set_shift_key(true);
+    let event = web_sys::MouseEvent::new_with_mouse_event_init_dict("contextmenu", &init).unwrap();
+    target.dispatch_event(&event).unwrap();
+    let keys = held.borrow()[0];
+    assert!(
+        keys.alt && keys.shift && !keys.control && !keys.meta,
+        "{keys:?}"
+    );
+    mounted.unmount();
+    host.remove();
+}
+
 #[wasm_bindgen_test]
 fn no_entries_leave_the_browsers_menu() {
     let runtime = Runtime::new();

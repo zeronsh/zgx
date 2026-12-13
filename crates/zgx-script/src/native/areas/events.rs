@@ -886,7 +886,7 @@ pub(crate) fn kind_of(name: &str) -> Option<u32> {
     })
 }
 
-fn flags_of(m: Modifiers) -> u32 {
+pub(super) fn flags_of(m: Modifiers) -> u32 {
     let mut flags = 0;
     for (on, bit) in [
         (m.shift, held::SHIFT),

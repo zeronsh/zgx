@@ -121,3 +121,61 @@ fn shift_f10_and_the_menu_key_open_it_under_what_has_focus() {
     press(&mut ui, Key::ContextMenu, false);
     assert!(view.find("rename").is_some(), "and from the Menu key");
 }
+
+/// The menu is told the keys held: a secondary click's, and Shift+F10's.
+#[test]
+fn a_context_menu_is_told_the_keys_held() {
+    use zgx::input::{Key, Modifiers};
+    let mut ui = Ui::new(400., 300.);
+    let heard = Rc::new(RefCell::new(Vec::<Modifiers>::new()));
+    let log = heard.clone();
+    let view = ui.mount(
+        button()
+            .child(text("Target"))
+            .id("target")
+            .size(100., 100.)
+            .context_menu(move |e| {
+                log.borrow_mut().push(e.modifiers);
+                vec![menu_item("Item").id("item")]
+            }),
+    );
+    ui.prepare_frame();
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    let button = PointerButton::Secondary;
+    let (x, y) = (30., 40.);
+    ui.input
+        .dispatch_with_modifiers(&ui.scene, InputEvent::PointerDown { x, y, button }, alt);
+    ui.input
+        .dispatch_with_modifiers(&ui.scene, InputEvent::PointerUp { x, y, button }, alt);
+    ui.prepare_frame();
+    assert!(view.find("item").is_some());
+    assert_eq!(*heard.borrow(), vec![alt]);
+    ui.input.dispatch(
+        &ui.scene,
+        InputEvent::KeyDown {
+            key: Key::Escape,
+            modifiers: Modifiers::default(),
+            repeat: false,
+        },
+    );
+    ui.prepare_frame();
+    let target = view.find("target").unwrap();
+    ui.input.focus(&ui.scene, Some(target));
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    ui.input.dispatch(
+        &ui.scene,
+        InputEvent::KeyDown {
+            key: Key::Function(10),
+            modifiers: shift,
+            repeat: false,
+        },
+    );
+    ui.prepare_frame();
+    assert_eq!(heard.borrow().last(), Some(&shift));
+}
