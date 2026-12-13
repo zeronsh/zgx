@@ -34,6 +34,37 @@ pub unsafe extern "C" fn zgx_clipboard_read(
     true
 }
 
+/// Files lent to the caller for the call (`count` at `files`).
+pub type FileListFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    files: *const zgx_script::native::areas::platform::RawFile,
+    count: usize,
+);
+
+/// The files on the clipboard (copied in a file manager), lent to `f`
+/// for the call, as a script's `on_paste` hears them (`files`). False, and
+/// `f` not called, when it holds none.
+///
+/// # Safety
+/// `f` may be called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_clipboard_files(
+    f: FileListFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    let paths = platform().map_or_else(Vec::new, |p| p.0.clipboard_files());
+    if paths.is_empty() {
+        return false;
+    }
+    zgx_script::native::areas::platform::lend_files(&paths, |files| {
+        // SAFETY: the caller's.
+        unsafe { f(data, user, files.as_ptr(), files.len()) }
+    });
+    true
+}
+
 /// Puts `len` bytes of text on the clipboard; whether it took them.
 ///
 /// # Safety

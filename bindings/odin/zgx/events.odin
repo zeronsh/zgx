@@ -377,12 +377,36 @@ zoomable :: proc(zoom: Num) -> Prop {return {prop = in_events(EXTRA_ZOOMABLE), t
 // click: `text` the clipboard's (`has_text` false where it holds none, as
 // with an image), lent for the call. True takes it: nothing goes in (a
 // composer making a pasted picture an attachment).
-on_paste :: proc {on_paste_plain, on_paste_data}
+on_paste :: proc {on_paste_plain, on_paste_data, on_paste_event, on_paste_event_data}
 on_paste_plain :: proc(f: proc(text: string, has_text: bool) -> bool) -> Prop {
 	return drag_prop(in_events(EXTRA_ON_PASTE), rawptr(call_paste), rawptr(f))
 }
 on_paste_data :: proc(f: proc(text: string, has_text: bool, data: ^$T) -> bool, data: ^T) -> Prop {
 	return drag_prop(in_events(EXTRA_ON_PASTE), rawptr(call_paste_data), rawptr(f), data)
+}
+// A paste as Luau's `on_paste` hears it: the clipboard's text (`has_text`
+// false where it holds none, as with a picture) and the files on it (a
+// file manager's copy), read only for a handler taking a `Paste`.
+Paste :: struct {
+	text:     string,
+	has_text: bool,
+	files:    []File,
+}
+on_paste_event :: proc(f: proc(e: Paste) -> bool) -> Prop {
+	return drag_prop(in_events(EXTRA_ON_PASTE), rawptr(call_paste_event), rawptr(f))
+}
+on_paste_event_data :: proc(f: proc(e: Paste, data: ^$T) -> bool, data: ^T) -> Prop {
+	return drag_prop(in_events(EXTRA_ON_PASTE), rawptr(call_paste_event_data), rawptr(f), data)
+}
+@(private)
+call_paste_event :: proc "c" (data, _: rawptr, text: [^]u8, n: uint, has_text: bool) -> bool {
+	context = handler_context
+	return (cast(proc(_: Paste) -> bool)data)({string(text[:n]), has_text, clipboard_files(context.temp_allocator)})
+}
+@(private)
+call_paste_event_data :: proc "c" (data, user: rawptr, text: [^]u8, n: uint, has_text: bool) -> bool {
+	context = handler_context
+	return (cast(proc(_: Paste, _: rawptr) -> bool)data)({string(text[:n]), has_text, clipboard_files(context.temp_allocator)}, user)
 }
 @(private)
 call_paste :: proc "c" (data, _: rawptr, text: [^]u8, n: uint, has_text: bool) -> bool {
