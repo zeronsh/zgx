@@ -271,6 +271,7 @@ foreign lib {
 	zgx_headless_copy :: proc(headless: Raw_Headless, text: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_headless_save_into :: proc(headless: Raw_Headless, dir: Raw_Str) ---
 	zgx_headless_clipboard_files :: proc(headless: Raw_Headless, paths: [^]Raw_Str, count: uint) ---
+	zgx_headless_drop_files :: proc(headless: Raw_Headless, text: [^]u8, len: uint, paths: [^]Raw_Str, count: uint) -> bool ---
 	zgx_headless_download :: proc(f: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_headless_sockets :: proc(headless: Raw_Headless, echo: bool) ---
 	zgx_headless_key :: proc(headless: Raw_Headless, name: [^]u8, len: uint, held: u32) -> bool ---

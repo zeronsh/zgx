@@ -193,6 +193,10 @@ void zgx_socket_release(zgx_socket *socket);
 void zgx_headless_save_into(zgx_headless *headless, zgx_str dir);
 /* The clipboard holds `count` files at `paths`, as a file manager's copy. */
 void zgx_headless_clipboard_files(zgx_headless *headless, const zgx_str *paths, size_t count);
+/* Headless tests: drops the files at `paths` on the middle of the text
+ * showing exactly `text`, as a file manager's drag does; false if no text
+ * shows it. */
+bool zgx_headless_drop_files(zgx_headless *headless, const uint8_t *text, size_t len, const zgx_str *paths, size_t count);
 void *zgx_headless_download(zgx_text_fn f, void *data, void *user);
 /* Sockets opened from now on reach a peer echoing each message (the text
  * "end" ends the connection, "fail" fails it), not the network; false: the

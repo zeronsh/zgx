@@ -57,6 +57,11 @@ Raw_File :: struct {
 }
 @(private)
 Raw_Files_Fn :: #type proc "c" (data: rawptr, user: rawptr, files: [^]Raw_File, count: uint)
+// A file as zgx lends it, its strings lent with it.
+@(private)
+file_of :: proc(r: Raw_File) -> File {
+	return {string(r.path.at[:r.path.len]), string(r.name.at[:r.name.len]), i64(r.size), string(r.media_type.at[:r.media_type.len])}
+}
 @(private)
 Files_Into :: struct {
 	files:     []File,
@@ -68,13 +73,11 @@ files_into :: proc "c" (data: rawptr, _: rawptr, files: [^]Raw_File, count: uint
 	into := cast(^Files_Into)data
 	into.files = make([]File, count, into.allocator)
 	for &f, i in into.files {
-		r := files[i]
-		f = {
-			path       = strings.clone(string(r.path.at[:r.path.len]), into.allocator),
-			name       = strings.clone(string(r.name.at[:r.name.len]), into.allocator),
-			size       = i64(r.size),
-			media_type = strings.clone(string(r.media_type.at[:r.media_type.len]), into.allocator),
-		}
+		lent := file_of(files[i])
+		f = lent
+		f.path = strings.clone(lent.path, into.allocator)
+		f.name = strings.clone(lent.name, into.allocator)
+		f.media_type = strings.clone(lent.media_type, into.allocator)
 	}
 }
 // The files on the clipboard (a file manager's copy), made with

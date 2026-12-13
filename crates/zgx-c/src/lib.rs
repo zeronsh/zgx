@@ -1293,6 +1293,46 @@ pub unsafe extern "C" fn zgx_headless_clipboard_files(
     }
 }
 
+/// Drops the files at `paths` (`count`) on the middle of the text showing
+/// exactly `text`, as a file manager's drag does, then lays out. False if
+/// no text shows it.
+///
+/// # Safety
+/// As `zgx_headless_has_text`; `paths` is `count` of them, lent for the
+/// call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_drop_files(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+    paths: *const platform::RawStr,
+    count: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(on)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
+        return false;
+    };
+    let Some((x, y)) = middle_of(headless, on) else {
+        return false;
+    };
+    let paths = match count {
+        0 => &[][..],
+        // SAFETY: the caller's.
+        n => unsafe { std::slice::from_raw_parts(paths, n) },
+    };
+    // SAFETY: the caller's.
+    let paths: Vec<std::path::PathBuf> = (paths.iter())
+        .filter_map(|p| unsafe { text(p.at, p.len) }.map(std::path::PathBuf::from))
+        .collect();
+    headless.ui.dispatch(zgx::input::InputEvent::FilesDrop {
+        x,
+        y,
+        paths: paths.into(),
+    });
+    headless.settle();
+    true
+}
+
 /// A download as a page starts one (for `zgx_web_download_save` or
 /// `zgx_web_download_cancel`): once answered, `f` (with `data` and `user`)
 /// hears where it was saved, or "" if cancelled.
