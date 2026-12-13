@@ -8216,16 +8216,11 @@ fn a_fields_line_is_its_texts_at_a_device_scale() {
     // 31 at 1.5x, 36 at 1.75x and 41 at 2x (the field's was 21 points at
     // each), centred in the field's 34 points from 11 down.
     for before in [true, false] {
-        for (scale, top, height) in [
-            (1., 17.5, 21.),
-            (1.25, 22., 26.),
-            (1.5, 26.5, 31.),
-            (1.75, 31., 36.),
-            (2., 35.5, 41.),
-        ] {
-            let (at, tall, text) = caret(scale, before);
+        for (scale, height) in [(1., 21.), (1.25, 26.), (1.5, 31.), (1.75, 36.), (2., 41.)] {
+            let (_, tall, text) = caret(scale, before);
             let case = format!("{scale}x, scale before mount {before}");
-            assert!((at - top).abs() < 1e-3, "caret top {at}, {case}");
+            // Where the caret is drawn, its rect on device pixels as Blink
+            // snaps it, is `caret_place.rs`'s, against Chrome's rows.
             assert!((tall - height).abs() < 1e-3, "caret height {tall}, {case}");
             assert!((text - height).abs() < 1e-3, "text height {text}, {case}");
         }
