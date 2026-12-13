@@ -77,6 +77,9 @@ pub(super) struct Words {
     pub words: Vec<(usize, Arc<Shape>)>,
     pub font_size: f32,
     align: Option<Align>,
+    /// Whether its runs differ in size or line height, so each line is
+    /// CSS's line box (`css_line_box`): `crate::text::mixes_inline_boxes`.
+    css: bool,
     /// Its words' glyphs, all told (`bytes`).
     glyphs: usize,
     /// Laid out at this wrap width (`lay_out`), into `lines`.
@@ -359,6 +362,7 @@ impl WordCache {
                     words: Vec::new(),
                     font_size: size,
                     align: None,
+                    css: false,
                     glyphs: 0,
                     laid: None,
                     lines: Vec::new(),
@@ -426,8 +430,13 @@ impl WordCache {
             kept.words.push((start, shape));
         }
         let align = crate::text::alignment(base);
+        let css = runs.first().is_some_and(|first| {
+            runs[1..]
+                .iter()
+                .any(|run| run.size != first.size || run.font.line_height != first.font.line_height)
+        });
         if let Some(stream) = &mut kept.stream {
-            let same = resumed && kept.font_size == size;
+            let same = resumed && kept.font_size == size && kept.css == css;
             // Its lines kept only where laid out as it would lay them out,
             // and its measures where they were in this size: from the
             // fewer of the words they still hold, a chunk since not laid out
@@ -454,9 +463,48 @@ impl WordCache {
         }
         kept.font_size = size;
         kept.align = align;
+        kept.css = css;
         kept.laid = None;
         Some((kept, taken))
     }
+}
+
+/// CSS's line box for `line`, its words `start` to `end` of `words`, as
+/// cosmic-text's `inline_line_box` takes it for text holding no box: each
+/// glyph's run reaches its ascent and descent, each with half its line
+/// height's leading, above and below the shared baseline, and the line as
+/// far as any does. Apart from the loop placing glyphs: few texts mix sizes.
+#[cold]
+#[inline(never)]
+fn css_line_box(
+    words: &[(usize, Arc<Shape>)],
+    start: At,
+    end: At,
+    font_size: f32,
+    line: &mut LayoutLine,
+) {
+    let (mut above, mut below) = (0.0f32, 0.0f32);
+    let last = end.0 + usize::from(end.1 != 0);
+    for (i, (_, word)) in words.iter().enumerate().take(last).skip(start.0) {
+        let all = &word.glyphs[..];
+        let included = match (i == start.0, i == end.0) {
+            (false, false) => all,
+            (true, false) => &all[start.1..],
+            (false, true) => &all[..end.1],
+            (true, true) => &all[start.1..end.1],
+        };
+        for glyph in included {
+            let size = glyph.metrics_opt.map_or(font_size, |m| m.font_size);
+            let (a, d) = (glyph.ascent * size, glyph.descent * size);
+            let line_height = glyph.metrics_opt.map_or(a + d, |m| m.line_height);
+            let half = (line_height - a - d) / 2.0;
+            above = above.max(a + half);
+            below = below.max(d + half);
+        }
+    }
+    line.max_ascent = above;
+    line.max_descent = below;
+    line.line_height_opt = Some(above + below);
 }
 
 /// A word list not used after all (a text that doesn't qualify), kept for
@@ -518,6 +566,25 @@ impl Line {
 }
 
 impl Words {
+    /// Whether its lines are CSS's line boxes (its runs differ in size or
+    /// line height): measured laid out (`css_size`), not by arithmetic.
+    pub fn css(&self) -> bool {
+        self.css
+    }
+    /// Its size laid out at wrap width `width` (`css`): its widest line, and
+    /// its lines' heights added, as `LayoutRunIter` stacks them. A stream's
+    /// lines its new words don't change are kept (`lay_out`).
+    #[cold]
+    #[inline(never)]
+    pub fn css_size(&mut self, width: Option<f32>, line_height: f32) -> (f32, f32) {
+        self.lay_out(width);
+        self.lines.iter().fold((0_f32, 0_f32), |(w, h), line| {
+            (
+                w.max(line.w),
+                h + line.line_height_opt.unwrap_or(line_height),
+            )
+        })
+    }
     /// The word of these, `text`'s (or a text `text` starts with), from
     /// which a text continuing `text` is read again: the last after spaces
     /// that follow a letter or digit. Before it, its words, and where its
@@ -945,6 +1012,10 @@ impl Words {
             line.w = w;
             line.max_ascent = max_ascent;
             line.max_descent = max_descent;
+            line.css_box = self.css;
+            if self.css {
+                css_line_box(&self.words, start, end, font_size, line);
+            }
         }
         if made == 0 {
             // No visual line: one empty, as `layout_to_buffer` gives.
