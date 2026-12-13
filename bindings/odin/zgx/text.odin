@@ -164,18 +164,41 @@ font_name :: proc(family: string) -> Prop {return Prop(string_prop(EXTRA_FONT_NA
 // The text in it, and in all it holds, selectable as a page's (false keeps
 // a part out of a selection).
 selectable :: proc(on := true) -> Prop {return area_flag(EXTRA_SELECTABLE, on)}
-// The highlight behind its selected text, in place of the theme's.
+// The highlight behind its selected text, in place of the theme's: an
+// `Int` state's (`0xRRGGBBAA`) is followed, below 0 the theme's.
 selection_color :: proc(c: union {
 		Rgba,
 		Color_Token,
 		Token,
-	}) -> Prop {return color_prop(EXTRA_SELECTION_COLOR, c)}
-// Its selected text's colour, in place of the theme's.
+		Int,
+	}) -> Prop {return selection_color_prop(EXTRA_SELECTION_COLOR, c)}
+// Its selected text's colour, in place of the theme's: as
+// `selection_color`.
 selected_text_color :: proc(c: union {
 		Rgba,
 		Color_Token,
 		Token,
-	}) -> Prop {return color_prop(EXTRA_SELECTED_TEXT_COLOR, c)}
+		Int,
+	}) -> Prop {return selection_color_prop(EXTRA_SELECTED_TEXT_COLOR, c)}
+@(private)
+selection_color_prop :: proc(prop: u16, c: union {
+		Rgba,
+		Color_Token,
+		Token,
+		Int,
+	}) -> Prop {
+	switch v in c {
+	case Rgba:
+		return {prop = prop, tag = TAG_COLOR, word = v.rgba}
+	case Color_Token:
+		return {prop = prop, tag = TAG_TOKEN, word = u32(v)}
+	case Token:
+		return {prop = prop, tag = TAG_TOKEN, word = v.id}
+	case Int:
+		return {prop = prop, tag = TAG_STATE_INT, a = u64(uintptr(v))}
+	}
+	return {prop = prop}
+}
 // Its selection highlight's corner radius, in points.
 selection_radius :: proc(points: f32) -> Prop {return area_num(EXTRA_SELECTION_RADIUS, points)}
 
