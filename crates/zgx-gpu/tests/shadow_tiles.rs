@@ -94,6 +94,37 @@ fn a_blur_animated_frame_by_frame_takes_a_quarter_of_the_atlas_at_most() {
     assert_eq!(gpu.debug_shadow_tiles().0, tiles + 1);
 }
 
+/// A still page with more large shadows than a frame's credit of new tiles
+/// has them all over the frames after: each frame refusing one asks for
+/// another (`images_decoded`, as a host's wake answers), drawn whole, which
+/// makes those its last refused,
+/// until none is left on the erfc's cover; and the atlas never grows.
+#[test]
+fn still_shadows_past_a_frames_credit_have_their_tiles_the_frames_after() {
+    let mut scene = Scene::new(900., 400.);
+    let mut gpu = GpuRenderer::new(900, 400).expect("a GPU adapter");
+    // Eight blurs, each its own 64-texel tile (131 × 131 with its gutter):
+    // three to a frame's credit (259 × 259).
+    let blurs: Vec<f32> = (0..8).map(|i| 30. + i as f32).collect();
+    boxes(&mut scene, &blurs);
+    draw(&mut scene, &mut gpu);
+    let first = gpu.debug_shadow_tiles().0;
+    assert!(
+        first < 8,
+        "{first} tiles: the first frame's credit held them all"
+    );
+    let mut frames = 0;
+    while gpu.images_decoded() {
+        frames += 1;
+        assert!(frames <= 4, "still asking after {frames} frames");
+        gpu.render(&scene, &[Rect::new(0., 0., 900., 400.)])
+            .unwrap();
+    }
+    assert_eq!(gpu.debug_shadow_tiles().0, 8, "after {frames} frames");
+    assert!(frames >= 2, "{frames} frames");
+    assert!(!gpu.atlas_grown());
+}
+
 #[test]
 fn shadow_tiles_never_grow_the_atlas() {
     let mut scene = Scene::new(900., 700.);

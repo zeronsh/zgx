@@ -82,8 +82,12 @@ odin run bindings/odin/examples/tasks \
 ```
 
 Odin's own tests drive an app headless, with no window: `ui.headless`,
-`ui.mount`, then `ui.click`, `ui.type_text`, `ui.press_key`, `ui.has_text`
-and `ui.bounds` (`bindings/odin/tests`, run with `odin test`).
+`ui.mount`, then `ui.click`, `ui.type_text`, `ui.press_key`, `ui.drag_to`,
+`ui.drag_out` (let go outside the window: a tab torn off), `ui.has_text`
+and `ui.bounds` (`bindings/odin/tests`, run with `odin test`). What needs a
+running app (windows opened and closed, a page's and a session's events)
+is `bindings/odin/tests/app`, a program of its own that `run.sh` builds
+and runs offscreen.
 
 ## The library
 
@@ -161,12 +165,24 @@ What's the same:
   `ui.effect`, `ui.batch`, `ui.after`, `ui.every`. A state given to an
   element *is* its binding: `ui.text({"Clicked ", count, " times"})`
   updates as `count` changes, with no proc run, as a Luau template does.
+- **What a build owns.** `ui.use_state`, `ui.use_effect`, `ui.use_computed`
+  and `ui.use_new(T)` (a `T` on the heap) made in a component's build, a
+  row's, or what `show`, `switch_view` and `tabs` build, are that
+  instance's, as Luau's `ui.use_state` is: each row's own, and let go as
+  what the build made goes (an effect stops, memory is freed). A row
+  scrolled out of a list and back is made anew. `ui.state`, `ui.effect`
+  and `ui.computed` are the app's wherever they are made, until
+  `ui.release_state`, `ui.release_effect` or `ui.release_computed`.
 - **Lists.** `ui.list({count = n, row = row_proc, key = key_proc})` is
   Luau's virtual list: rows are made as they come into view, keyed rows
   keep their elements as their items move. `ui.each` builds every row, for
   short lists.
 - **Handlers** are Odin procs, with a value or a pointer to pass them
-  (`ui.on_click(add_one, count)`, `ui.on_click(open, &item)`).
+  (`ui.on_click(add_one, count)`, `ui.on_click(open, &item)`). A
+  component's procs (a tree's, a data grid's, a calendar's, a time field's
+  or a command palette's) and what `show`, `switch_view`, `disclosure` and
+  `accordion` build run with `context.user_ptr` set to the `data` it was
+  given, so two trees or grids can share their procs.
 - **Overlays, text, media, sound, 3D, video, windows**: the same elements
   and props (`ui.modal`, `ui.menu`, `ui.tooltip`, `ui.rich`,
   `ui.markdown_view`, `ui.t`, `ui.canvas`, `ui.scene3d`, `ui.window`, …).

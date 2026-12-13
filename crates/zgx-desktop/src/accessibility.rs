@@ -3026,6 +3026,42 @@ mod controls_tests {
         assert!(one.is_empty(), "panel one has gone: {one:?}");
         assert_eq!(two, vec![panel_two.unwrap()]);
     }
+
+    /// A scroll view's children go in its content, under its viewport;
+    /// what it controls is still the view's own.
+    #[test]
+    fn a_scroll_view_controls_as_itself() {
+        let mut ui = Ui::new(400., 200.);
+        let offset = ui.signal(0.);
+        let view = ui.mount(
+            column()
+                .size(300., 160.)
+                .child(
+                    scroll(offset)
+                        .id("list")
+                        .role(Role::List)
+                        .h(60.)
+                        .controls(["detail"])
+                        .child(text("Row")),
+                )
+                .child(
+                    column()
+                        .id("detail")
+                        .role(Role::Group)
+                        .h(40.)
+                        .child("Detail"),
+                ),
+        );
+        ui.prepare_frame();
+        let (list, detail) = (view.find("list").unwrap(), view.find("detail").unwrap());
+        assert_eq!(ui.semantics.borrow().controls(list), vec![detail]);
+        let content = ui
+            .scene
+            .borrow()
+            .children(ui.scene.borrow().children(list)[0])[0];
+        assert!(ui.scene.borrow().is_scroll_content(content));
+        assert!(ui.semantics.borrow().controls(content).is_empty());
+    }
 }
 
 #[cfg(test)]
