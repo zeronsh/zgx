@@ -385,8 +385,10 @@ bounds :: proc {
 	headless_bounds,
 	ref_bounds,
 }
-// Focuses the element (scrolled into view); whether it took focus.
-focus_ref :: proc(r: Ref) -> bool {return zgx_ref_focus(rawptr(r))}
+// Focuses the element, scrolled into view in the scroll views and lists
+// holding it (`scroll = false`: left where it is, the web's
+// `preventScroll`); whether it took focus.
+focus_ref :: proc(r: Ref, scroll := true) -> bool {return zgx_ref_focus(rawptr(r), scroll)}
 // `focus(r)` focuses an element; `focus({...})` styles it while focused.
 focus :: proc {
 	focus_style,
@@ -410,9 +412,11 @@ Row_Align :: enum u32 {
 	Nearest,
 }
 // Scrolls what holds the element until it shows, eased unless the system
-// reduces motion; whether anything holds it.
-scroll_into_view :: proc(r: Ref, block := Row_Align.Start, across := Row_Align.Nearest) -> bool {
-	return zgx_ref_scroll_into_view(rawptr(r), u32(block), u32(across))
+// reduces motion (`animate` says otherwise: false at once, true eased);
+// whether anything holds it.
+scroll_into_view :: proc(r: Ref, block := Row_Align.Start, across := Row_Align.Nearest, animate: Maybe(bool) = nil) -> bool {
+	eased, said := animate.?
+	return zgx_ref_scroll_into_view(rawptr(r), u32(block), u32(across), -1 if !said else (1 if eased else 0))
 }
 // Scrolls the element (a list) to row `index`; whether it is a list.
 scroll_to_row :: proc(r: Ref, index: int, align := Row_Align.Nearest) -> bool {
@@ -526,6 +530,8 @@ scroll_info :: proc(r: Ref) -> (info: Scroll_Info, ok: bool) {
 // An input's text measured as if laid out `width` points wide, whatever
 // its own size: its widest line, its width unwrapped, its height wrapped
 // and a line's, without borders or padding; `revision` its text's.
+// An editor's text measured at a width: always exact (laid out, not
+// estimated), as Luau's `exact` says.
 Text_Metrics :: struct {
 	width, unwrapped_width, wrapped_height, line_height: f32,
 	revision:                                           u64,

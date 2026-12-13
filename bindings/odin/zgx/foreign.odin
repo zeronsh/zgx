@@ -314,10 +314,10 @@ foreign lib {
 	zgx_ref_count :: proc(ref: rawptr) -> u32 ---
 	zgx_ref_bounds :: proc(ref: rawptr, out: ^[4]f32) -> bool ---
 	zgx_ref_hold_out :: proc(ref: rawptr) -> bool ---
-	zgx_ref_focus :: proc(ref: rawptr) -> bool ---
+	zgx_ref_focus :: proc(ref: rawptr, scroll: bool) -> bool ---
 	zgx_ref_blur :: proc(ref: rawptr) ---
 	zgx_ref_select_all :: proc(ref: rawptr) -> bool ---
-	zgx_ref_scroll_into_view :: proc(ref: rawptr, block: u32, across: u32) -> bool ---
+	zgx_ref_scroll_into_view :: proc(ref: rawptr, block: u32, across: u32, animate: i32) -> bool ---
 	zgx_ref_scroll_to_row :: proc(ref: rawptr, index: u64, align: u32) -> bool ---
 	zgx_ref_lock_pointer :: proc(ref: rawptr) -> bool ---
 	zgx_ref_unlock_pointer :: proc(ref: rawptr) ---

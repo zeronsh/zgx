@@ -500,3 +500,30 @@ an_unsized_scroll_is_as_large_as_what_it_holds :: proc(t: ^testing.T) {
 	r, _ = ui.bounds(page)
 	testing.expectf(t, r[2] == 220 && r[3] == 100, "page %v", r)
 }
+
+// Focus left where it is (`scroll = false`), and a scroll into view at
+// once (`animate = false`) or eased (`true`), as Luau's element methods'
+// options say.
+@(test)
+focus_and_scroll_into_view_take_their_options :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	near, far := ui.ref(), ui.ref()
+	defer {ui.release_ref(near); ui.release_ref(far)}
+	ui.mount(h, ui.scroll({ui.w(200), ui.h(100), ui.div({ui.h(400)}), ui.input({ui.state(""), ui.ref(near), ui.label("Near")}), ui.div({ui.h(400)}), ui.input({ui.state(""), ui.ref(far), ui.label("Far")}), ui.div({ui.h(400)})}))
+	y :: proc(r: ui.Ref) -> f32 {b, _ := ui.bounds(r); return b[1]}
+	was := y(near)
+	testing.expect(t, ui.focus(near, scroll = false))
+	ui.wait(h, 500)
+	testing.expect_value(t, y(near), was)
+	// At once: there by the next layout.
+	testing.expect(t, ui.scroll_into_view(near, animate = false))
+	ui.wait(h, 0)
+	testing.expect_value(t, y(near), 0)
+	// Eased: on its way, then there.
+	testing.expect(t, ui.scroll_into_view(far, animate = true))
+	ui.wait(h, 0)
+	testing.expectf(t, y(far) > 0, "not there at once, got %v", y(far))
+	ui.wait(h, 1000)
+	testing.expect_value(t, y(far), 0)
+}
