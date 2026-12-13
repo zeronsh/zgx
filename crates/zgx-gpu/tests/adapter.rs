@@ -1,12 +1,13 @@
 //! Windows: the shared device is on the adapter DXGI ranks first for low
-//! power, the one wgpu would rank first, found without opening a device on
+//! power (for high performance, where only that one drives a display), the one wgpu would rank first, found without opening a device on
 //! the others; a GPU always before software (WARP). With the repository's
 //! wgpu-hal, which exposes it (`zgx_wgpu_hal_patched`, see build.rs).
 use windows::Win32::Graphics::Dxgi::*;
 
 /// DXGI's first adapter for `preference`, a GPU before software: its name,
-/// vendor and device ids, and whether it is software.
-fn first(preference: DXGI_GPU_PREFERENCE) -> (String, u32, u32, bool) {
+/// vendor and device ids, whether it is software, and whether a display
+/// hangs off it.
+fn first(preference: DXGI_GPU_PREFERENCE) -> (String, u32, u32, bool, bool) {
     // SAFETY: DXGI calls on objects made here, writing locals (as below).
     let factory: IDXGIFactory6 =
         unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }.unwrap();
@@ -24,14 +25,16 @@ fn first(preference: DXGI_GPU_PREFERENCE) -> (String, u32, u32, bool) {
             let software = DXGI_ADAPTER_FLAG(desc.Flags as i32)
                 .contains(DXGI_ADAPTER_FLAG_SOFTWARE)
                 || (desc.VendorId == 0x1414 && name.contains("Basic Render Driver"));
-            Some((name, desc.VendorId, desc.DeviceId, software))
+            // SAFETY: as above.
+            let displays = unsafe { adapter.EnumOutputs(0) }.is_ok();
+            Some((name, desc.VendorId, desc.DeviceId, software, displays))
         })
         .collect();
     adapters.sort_by_key(|adapter| adapter.3);
     adapters.remove(0)
 }
 
-fn assert_on(info: &wgpu::AdapterInfo, expected: (String, u32, u32, bool)) {
+fn assert_on(info: &wgpu::AdapterInfo, expected: (String, u32, u32, bool, bool)) {
     // Software only where there is no GPU.
     assert_eq!(info.device_type == wgpu::DeviceType::Cpu, expected.3);
     if !expected.3 {
@@ -48,12 +51,14 @@ fn forced() -> bool {
 }
 
 #[test]
-fn the_device_is_on_dxgis_first_gpu_for_low_power() {
+fn the_device_is_on_dxgis_first_gpu_for_low_power_unless_only_the_other_drives_a_display() {
     let info = zgx_gpu::GpuRenderer::new(8, 8).unwrap().adapter_info();
     if info.backend != wgpu::Backend::Dx12 || forced() {
         return;
     }
-    assert_on(&info, first(DXGI_GPU_PREFERENCE_MINIMUM_POWER));
+    let low = first(DXGI_GPU_PREFERENCE_MINIMUM_POWER);
+    let high = first(DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE);
+    assert_on(&info, if high.4 && !low.4 { high } else { low });
 }
 
 /// `WGPU_FORCE_FALLBACK_ADAPTER=1` puts the device on WARP even beside a

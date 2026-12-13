@@ -55,8 +55,7 @@ use windows::{
                     DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_TYPELESS,
                     DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_SAMPLE_DESC,
                 },
-                CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
-                IDXGIAdapter, IDXGIFactory6,
+                CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory6,
             },
         },
     },
@@ -1005,8 +1004,8 @@ impl Device {
     }
 }
 
-/// The adapter DXGI lists first for low power, as the Direct3D 12 path
-/// takes it (`crate::POWER`, `preferred_dx12_adapter`); WARP where the
+/// The adapter DXGI lists first for the preference the Direct3D 12 path has
+/// (windows_gpu.rs, `preferred_dx12_adapter`); WARP where the
 /// software adapter is asked for (`crate::fallback_adapter_forced`).
 fn first_adapter() -> Option<IDXGIAdapter> {
     adapter_for(crate::fallback_adapter_forced())
@@ -1019,7 +1018,7 @@ fn adapter_for(software: bool) -> Option<IDXGIAdapter> {
             return factory.EnumWarpAdapter().ok();
         }
         factory
-            .EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER)
+            .EnumAdapterByGpuPreference(0, crate::windows_gpu::dxgi_preference())
             .ok()
     }
 }

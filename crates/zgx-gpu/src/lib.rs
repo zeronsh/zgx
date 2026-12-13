@@ -48,6 +48,8 @@ mod passes;
 #[cfg(d3d11)]
 mod view_host;
 mod warm;
+#[cfg(windows)]
+mod windows_gpu;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use zgx_text::{core_text_glyph, read_faces_whole};
@@ -5063,8 +5065,14 @@ fn quad_rect(quad: &Quad) -> Rect {
 }
 /// The GPU an interface draws on: the integrated one of a machine with two,
 /// which keeps a laptop's discrete GPU asleep. On Linux, where the display
-/// server says which GPU it composites with, that one (display_gpu.rs).
-const POWER: wgpu::PowerPreference = wgpu::PowerPreference::LowPower;
+/// server says which GPU it composites with, that one (display_gpu.rs); on
+/// Windows, the other where only it drives a display (windows_gpu.rs).
+#[cfg(not(windows))]
+fn power_preference() -> wgpu::PowerPreference {
+    wgpu::PowerPreference::LowPower
+}
+#[cfg(windows)]
+use windows_gpu::power_preference;
 /// `WGPU_FORCE_FALLBACK_ADAPTER=1` (wgpu's own name): the software adapter
 /// even where there is a GPU (WARP on Windows, for both Direct3D 12 and
 /// 11), as a machine without one draws: to run CI's software lines, or
@@ -5130,7 +5138,7 @@ fn only_software(adapters: impl IntoIterator<Item = (u32, u32, u32)>) -> bool {
 fn no_hardware_adapter() -> bool {
     false
 }
-/// The adapter DXGI ranks first for `POWER`, a GPU before software, with a
+/// The adapter DXGI ranks first for `power_preference`, a GPU before software, with a
 /// device opened on it alone (none when Direct3D 12 isn't the instance's
 /// backend). wgpu's
 /// `request_adapter` opens a Direct3D 12 device on every adapter to rank them,
@@ -5147,7 +5155,7 @@ fn preferred_dx12_adapter(instance: &wgpu::Instance) -> Option<wgpu::Adapter> {
     // SAFETY: the hal instance is only read (DXGI's adapters listed, one
     // exposed), never destroyed or changed.
     let hal = unsafe { instance.as_hal::<wgpu::hal::api::Dx12>() }?;
-    let exposed = hal.expose_preferred_adapter(POWER)?;
+    let exposed = hal.expose_preferred_adapter(power_preference())?;
     // SAFETY: the adapter was exposed from this instance's own hal instance.
     Some(unsafe { instance.create_adapter_from_hal(exposed) })
 }
@@ -5652,7 +5660,7 @@ impl GpuContext {
                 Some(adapter) => Ok(adapter),
                 None => {
                     pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                        power_preference: POWER,
+                        power_preference: power_preference(),
                         compatible_surface: surface.as_ref(),
                         force_fallback_adapter: fallback && !noop,
                     }))
