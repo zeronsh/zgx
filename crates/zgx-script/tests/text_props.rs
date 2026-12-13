@@ -379,3 +379,29 @@ fn a_texts_lang_is_inherited_follows_state_and_a_span_says_its_own() {
     h.frames(1);
     assert_eq!(han(&mut h, "followed"), 6);
 }
+
+/// Where a word too wide for its line breaks (`overflow_wrap`): between
+/// characters unless set, never, or anywhere; inherited.
+#[test]
+fn overflow_wrap_sets_and_inherits() {
+    use zgx::text_layout::OverflowWrap;
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.text { id = "plain", "plain" },
+            ui.text { id = "normal", overflow_wrap = "normal", "normal" },
+            ui.column { overflow_wrap = "anywhere", ui.text { id = "inside", "inside" } },
+            ui.text { id = "css", overflow_wrap = "break-word", "css" },
+        }"##,
+    );
+    h.frames(1);
+    let wrap = |h: &mut Harness, id: &str| {
+        let node = h.find(id).unwrap();
+        let scene = h.ui.scene.borrow();
+        scene.font(scene.children(node)[0]).overflow_wrap
+    };
+    assert_eq!(wrap(&mut h, "plain"), OverflowWrap::BreakWord);
+    assert_eq!(wrap(&mut h, "normal"), OverflowWrap::Normal);
+    assert_eq!(wrap(&mut h, "inside"), OverflowWrap::Anywhere);
+    assert_eq!(wrap(&mut h, "css"), OverflowWrap::BreakWord);
+    assert_eq!(h.error(), None);
+}
