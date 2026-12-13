@@ -2009,7 +2009,10 @@ fn gradient_tile(
                     ((p.x - from.x) * along.0 + (p.y - from.y) * along.1) / span
                 }
                 Gradient::Radial(_) => (p.x * p.x + p.y * p.y).sqrt(),
-                Gradient::Conic(_) => (p.y.atan2(p.x) / std::f32::consts::TAU).rem_euclid(1.),
+                Gradient::Conic(_) => match seam(p) {
+                    true => 1.,
+                    false => (p.y.atan2(p.x) / std::f32::consts::TAU).rem_euclid(1.),
+                },
             };
             let [r, g, b, a] = dithered(&colors, offset, (ox + dx, oy + dy));
             pixels[(y * tw + x) as usize] = sk::PremultipliedColorU8::from_rgba(r, g, b, a)
@@ -2017,6 +2020,11 @@ fn gradient_tile(
         }
     }
     Ok(Some(((x0, y0), tile)))
+}
+/// Whether `at` lies on a sweep's seam, its start's ray, within what
+/// mapping it there rounds by: it takes the sweep's end, as Chrome's does.
+fn seam(at: sk::Point) -> bool {
+    at.x > 0. && at.y.abs() <= at.x * 1e-5
 }
 /// The colour at `offset` along a gradient's ramp (`ramp`), dithered at
 /// device pixel `at` (`dither`) and rounded: premultiplied RGBA, as Skia's
