@@ -21,6 +21,9 @@ struct Entry {
     decoration: Option<zgx::scene::QuadStyle>,
     /// What `decoration`'s corners were drawn on.
     curve: zgx::decoration::CornerCurve,
+    /// The box as laid out its backgrounds' boxes were laid from
+    /// (`Scene::background_laid_out`).
+    laid_out: Option<zgx::scene::Rect>,
     width: f32,
     height: f32,
     scale: f32,
@@ -1025,9 +1028,10 @@ impl CanvasCache {
     }
     /// `get_decoration`, its corners on `curve` if given (for frames of
     /// scenes with continuous corners; `forget_curved` drops what it drew on
-    /// another curve, for `get_decoration` once none are left), and a layer
+    /// another curve, for `get_decoration` once none are left), a layer
     /// laid over the window or its scroll content laid over `scene`'s
-    /// (`attached_area`).
+    /// (`attached_area`), and its backgrounds' boxes laid from the box as
+    /// `scene` laid it out (`Scene::background_laid_out`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_decoration_on(
         &mut self,
@@ -1040,9 +1044,12 @@ impl CanvasCache {
         scene: Option<&Scene>,
     ) -> Result<Raster, GpuError> {
         self.clock = self.clock.wrapping_add(1);
+        // Its backgrounds' boxes laid from the box as laid out.
+        let laid_out = scene.and_then(|scene| scene.background_laid_out(node));
         if let Some(entry) = self.entries.get_mut(&node)
             && entry.decoration.as_ref() == Some(style)
             && curve.is_none_or(|curve| entry.curve == curve)
+            && entry.laid_out == laid_out
             && entry.width == width
             && entry.height == height
             && entry.scale == scale
@@ -1054,13 +1061,14 @@ impl CanvasCache {
         let attached = attached_area(scene, node, style);
         let curve = curve.unwrap_or_default();
         let canvas = Arc::new(crate::decoration::canvas_on(
-            style, curve, width, height, scale, attached,
+            style, curve, width, height, scale, attached, laid_out,
         )?);
         let image = self.get(node, &canvas, width, height, scale)?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
             entry.curve = curve;
             entry.attached = attached;
+            entry.laid_out = laid_out;
         }
         match attached {
             Some(area) => self.attached.insert(node, area),
@@ -1629,6 +1637,7 @@ impl CanvasCache {
                 canvas: Arc::downgrade(canvas),
                 decoration: None,
                 curve: Default::default(),
+                laid_out: None,
                 width,
                 height,
                 scale,
