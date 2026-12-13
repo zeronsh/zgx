@@ -6081,6 +6081,13 @@ pub struct GpuRenderer {
     /// A frame went without a kept file's pixels, decoding, or a shader
     /// fill's pipeline, compiling (`take_images_awaited`).
     images_awaited: bool,
+    /// Whether frames draw with the copy of `render_flat_taking` that
+    /// dithers gradients (`dither_ramp`): once the renderer draws one
+    /// (`node_ramps`), until it draws none (`dithers_changed`).
+    dithers: bool,
+    /// An offscreen frame drew a gradient first, undithered: drawn again
+    /// with the copy that dithers it before `render` returns.
+    dither_began: bool,
     /// The layer `paint_layer` just drew went without something
     /// (`LayerCache::incomplete`).
     layer_incomplete: bool,
@@ -7501,6 +7508,8 @@ impl GpuRenderer {
             tile_atlas: None,
             tile_runs: Vec::new(),
             images_awaited: false,
+            dithers: false,
+            dither_began: false,
             layer_incomplete: false,
             layer_glyph_too_large: (0., false),
             redrawing_shifted: false,
@@ -8589,6 +8598,9 @@ impl GpuRenderer {
                 }
             }
         };
+        if self.dither_began {
+            return self.render_dithered(scene, damage);
+        }
         if self.views.is_some() {
             self.settle_planes(scene);
         }
@@ -10354,6 +10366,35 @@ impl GpuRenderer {
         }
         Some(Shading::Continuous)
     }
+    /// The renderer came to draw gradients (`node_ramps`), or draws none now:
+    /// frames take the copy of `render_flat_taking` that dithers them, or
+    /// the others. The frame that drew one first drew it undithered: drawn
+    /// all again, a window's as the host's next frame (`images_awaited`),
+    /// an offscreen one's before `render` returns (`dither_began`).
+    #[cold]
+    #[inline(never)]
+    fn dithers_changed(&mut self) {
+        self.dithers = !self.dithers;
+        if !self.dithers {
+            return;
+        }
+        match self.waits_for_shaders() {
+            true => self.dither_began = true,
+            false => {
+                self.images_awaited = true;
+                zgx::image::wake_waiting();
+            }
+        }
+    }
+    /// `render`'s frame again, all of it, with gradients dithered
+    /// (`dither_began`).
+    #[cold]
+    #[inline(never)]
+    fn render_dithered(&mut self, scene: &Scene, damage: &[Rect]) -> Result<GpuStats, GpuError> {
+        self.dither_began = false;
+        self.repaint_all();
+        self.render(scene, damage)
+    }
     /// The scene's boxes came to have continuous corners, or have none left:
     /// then rasters drawn on them go (a frame without any reads the cache as
     /// though every raster were circular).
@@ -10608,6 +10649,48 @@ impl GpuRenderer {
         self.start_fill(shader);
         self.prepare_fill(shader)
     }
+    /// A gradient along one axis (`axis_gradient`), its ramp's quad last in
+    /// `quads`, as a quad of the built-in linear fill (`linear_shader`) and
+    /// its shading: its colour worked out per pixel and dithered as Skia's
+    /// (`zgx_dither`), as Chrome draws it, where a ramp's texels round it a
+    /// level off every other pixel. `None`, the ramp drawing it, where the
+    /// fill can't take it (more than three stops, inset shadows, which draw
+    /// with another pipeline) or isn't compiled yet. Out of line, and reached
+    /// only from such a gradient's box: `render_flat_taking`'s own code is as
+    /// it was.
+    #[cold]
+    #[inline(never)]
+    fn dither_ramp(
+        &mut self,
+        clips: &mut Vec<Region>,
+        quads: &mut [Quad],
+        style: &zgx::scene::QuadStyle,
+        bounds: Rect,
+    ) -> Option<Shading> {
+        let detail = style.decoration.as_deref()?;
+        if detail
+            .inset_shadows
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
+        {
+            return None;
+        }
+        let params = axis_fill_params(style, bounds)?;
+        let shader = linear_shader();
+        if !self.prepare_fill(&shader) {
+            return None;
+        }
+        let ramp = quads.last_mut()?;
+        let uniforms = Region::uniforms(zgx::decoration::ShaderUniforms { time: 0., params });
+        let record = region_index(clips, Some(uniforms));
+        *ramp = Quad {
+            uv: [0.; 4],
+            options: [ramp.options[0], 0., 0., 1.],
+            mask: [0., record, 0., 0.],
+            ..*ramp
+        };
+        Some(Shading::Fill(shader.id()))
+    }
     /// Start compiling `shader`'s fill off the frame, if not yet.
     #[cold]
     fn start_fill(&mut self, shader: &Arc<zgx::decoration::FillShader>) {
@@ -10619,7 +10702,8 @@ impl GpuRenderer {
         let backend = self.info.backend;
         // An app's own shader (not the built-in radial one): on Direct3D 12
         // with FXC its fragment stage compiles in a process of its own.
-        let apps = shader.source() != zgx::decoration::radial_shader().source();
+        let apps = shader.source() != zgx::decoration::radial_shader().source()
+            && shader.source() != linear_shader().source();
         let slot = compile::start(self.waits_for_shaders(), move || {
             Self::app_built(
                 &device,
@@ -11892,20 +11976,32 @@ impl GpuRenderer {
         }
         // And a renderer holding no text (an effects scene) with the copy
         // drawing text out of its loop (`text_item`).
-        let result =
-            match (
-                curves || scene.has_corner_radii() || self.turned,
-                !self.shapes.is_empty(),
-            ) {
-                (false, true) => self
-                    .render_flat_taking::<MODE, false, true>(scene, items, damage, merged, record),
-                (true, true) => self
-                    .render_flat_taking::<MODE, true, true>(scene, items, damage, merged, record),
-                (false, false) => self
-                    .render_flat_taking::<MODE, false, false>(scene, items, damage, merged, record),
-                (true, false) => self
-                    .render_flat_taking::<MODE, true, false>(scene, items, damage, merged, record),
-            };
+        // A renderer drawing gradients (`node_ramps`) with the copy that
+        // dithers them (`dither_ramp`), the one asking each box everything:
+        // the others have no such code.
+        let result = match (
+            self.dithers,
+            curves || scene.has_corner_radii() || self.turned,
+            !self.shapes.is_empty(),
+        ) {
+            (true, _, _) => self
+                .render_flat_taking::<MODE, true, true, true>(scene, items, damage, merged, record),
+            (false, false, true) => self.render_flat_taking::<MODE, false, true, false>(
+                scene, items, damage, merged, record,
+            ),
+            (false, true, true) => self.render_flat_taking::<MODE, true, true, false>(
+                scene, items, damage, merged, record,
+            ),
+            (false, false, false) => self.render_flat_taking::<MODE, false, false, false>(
+                scene, items, damage, merged, record,
+            ),
+            (false, true, false) => self.render_flat_taking::<MODE, true, false, false>(
+                scene, items, damage, merged, record,
+            ),
+        };
+        if self.node_ramps.is_empty() == self.dithers {
+            self.dithers_changed();
+        }
         if result.is_err() {
             self.forget_slots(&planned);
         }
@@ -12158,7 +12254,12 @@ impl GpuRenderer {
         (*quads_out, *stats_out) = (quads, stats);
         Ok(Some((glyphs_alone, shadow_quads, gradient_text)))
     }
-    fn render_flat_taking<const MODE: u8, const CURVES: bool, const TEXT: bool>(
+    fn render_flat_taking<
+        const MODE: u8,
+        const CURVES: bool,
+        const TEXT: bool,
+        const DITHER: bool,
+    >(
         &mut self,
         scene: &Scene,
         items: Vec<zgx::scene::PaintItem<'_>>,
@@ -13095,6 +13196,13 @@ impl GpuRenderer {
                                     ),
                                     mask: NO_MASK,
                                 });
+                                // Dithered as Chrome's, worked out per pixel
+                                // (a fill), where it can be (`dither_ramp`),
+                                // by the copy for renderers drawing gradients.
+                                if DITHER {
+                                    fill_shading =
+                                        self.dither_ramp(&mut clips, &mut quads, style, bounds);
+                                }
                                 polylines |= push_insets(
                                     &mut quads,
                                     &mut points,
@@ -22227,18 +22335,28 @@ pub(crate) fn single_use_module(
 /// A shader fill's module: the quad shader (draw.wgsl), the `FillInput` its
 /// `fill` takes, the user's source and the fragment entry `zgx_fill`, which
 /// shades a quad carrying uniforms (`mask.y`: their record in the region
-/// table, plus one) with `fill`'s colour and the rest as `shade` does.
+/// table, plus one) with `fill`'s colour and the rest as `shade` does (a box
+/// shadow's, its sigma in `shape.z`, holds its spread in `mask.y`).
+/// A fill calling `zgx_dither` is given it (`ZGX_DITHER`): the built-in
+/// gradients' (`zgx::decoration::radial_shader`, `linear_shader`).
 pub(crate) fn fill_source(user: &str) -> String {
     fill_source_of(DRAW_SHARED, user)
 }
 /// [`fill_source`], `draw` the quad shader or what stands for it
 /// (`shader_check`).
 pub(crate) fn fill_source_of(draw: &str, user: &str) -> String {
+    // Skia's dither only in the fills that call it, the built-in gradients':
+    // every other fill's module is parsed as it was, each token naga's time.
+    let (dither, pixel) = match user.contains("zgx_dither(") {
+        true => (ZGX_DITHER, "\n zgx_pixel=vec2<u32>(input.position.xy);"),
+        false => ("", ""),
+    };
     format!(
-        "{}\nstruct FillInput {{ p:vec2<f32>, size:vec2<f32>, time:f32, scale:f32, params:array<vec4<f32>,4> }}\n{user}\n{}",
+        "{}\nstruct FillInput {{ p:vec2<f32>, size:vec2<f32>, time:f32, scale:f32, params:array<vec4<f32>,4> }}\n{dither}{user}\n{}{pixel}{}",
         draw,
         "@fragment fn zgx_fill(input:Out)->@location(0) vec4<f32> {
- if input.mask.y<.5 {return shade(input);}
+ if input.mask.y<.5||input.shape.z>0. {return shade(input);}",
+        "
  let u=regions[u32(input.mask.y)-1u]; var v=input;
  let point=select(v.position.xy/viewport.z,v.point,v.options.z>0.5);
  let c=fill(FillInput(point-v.fade.xy,v.fade.zw,u.round0.x,viewport.z,array<vec4<f32>,4>(u.radii0,u.round1,u.radii1,u.fade_box)));
@@ -22247,6 +22365,17 @@ pub(crate) fn fill_source_of(draw: &str, user: &str) -> String {
 }"
     )
 }
+/// `zgx_dither`, which a fill calling it is given (`fill_source_of`): a
+/// premultiplied colour dithered at the pixel being filled as Skia dithers
+/// gradients (`canvas::dither`).
+const ZGX_DITHER: &str = "var<private> zgx_pixel:vec2<u32>;
+fn zgx_dither(c:vec4<f32>)->vec4<f32> {
+ let x=zgx_pixel.x&7u; let y=zgx_pixel.y&7u;
+ let m=((y&1u)<<5u)|((x&1u)<<4u)|((y&2u)<<2u)|((x&2u)<<1u)|((y&4u)>>1u)|((x&4u)>>2u);
+ let d=(floor((f32(m)/64.+1./128.)*255.+.5)/255.-.5)/255.;
+ return vec4(clamp(c.rgb+d,vec3(0.),vec3(c.a)),c.a);
+}
+";
 /// Where a layer shader's `zgx_sample` reads: the texture coordinates at
 /// the top-left of `node` (its box) and per point from there, for the
 /// composite quad `(rect, uv)` drawing the layer's texture (its uv the
@@ -22562,8 +22691,86 @@ fn axis_gradient(style: &zgx::scene::QuadStyle, bounds: Rect) -> Option<(RampKey
         .collect();
     Some((RampKey { vertical, stops }, uv))
 }
+/// The built-in fill a gradient along one axis draws with (`axis_fill`):
+/// `params[0]` where offset 0 lies along its axis and how far on 1 lies, in
+/// points from the box's top left, whether that axis runs down, and where its
+/// middle stop lies; `params[1..4]` its three colours, mixed premultiplied
+/// and dithered (`zgx_dither`) as Chrome's are. One for a thread: its
+/// pipeline is made once.
+fn linear_shader() -> Arc<zgx::decoration::FillShader> {
+    thread_local! {
+        static SHADER: Arc<zgx::decoration::FillShader> = zgx::decoration::FillShader::new(
+            "fn fill(input: FillInput) -> vec4<f32> {
+    let g = input.params[0];
+    let t = clamp((select(input.p.x, input.p.y, g.z > 0.5) - g.x) / g.y, 0.0, 1.0);
+    let a = vec4(input.params[1].rgb * input.params[1].a, input.params[1].a);
+    let b = vec4(input.params[2].rgb * input.params[2].a, input.params[2].a);
+    let c = vec4(input.params[3].rgb * input.params[3].a, input.params[3].a);
+    let m = select(
+        mix(b, c, (t - g.w) / max(1.0 - g.w, 0.00001)),
+        mix(a, b, t / max(g.w, 0.00001)),
+        t < g.w,
+    );
+    let d = zgx_dither(m);
+    return vec4(d.rgb / max(d.a, 0.00001), d.a);
+}",
+            None,
+        );
+    }
+    SHADER.with(Arc::clone)
+}
+/// `linear_shader`'s parameters for `style`'s gradient along one axis of
+/// `bounds` (`axis_gradient`): its line from its first stop to its last, so
+/// the colour holds past each as CSS pads it, and its two or three stops.
+fn axis_fill_params(style: &zgx::scene::QuadStyle, bounds: Rect) -> Option<[[f32; 4]; 4]> {
+    use zgx::{canvas::Point, decoration::Background};
+    let (w, h) = (bounds.width, bounds.height);
+    let (start, end, stops) = match style.decoration.as_deref()?.background.as_ref()? {
+        Background::Linear { angle, stops } => {
+            // As `axis_gradient` places them.
+            let (sin, cos) = angle.sin_cos();
+            let half = (w * cos.abs() + h * sin.abs()) * 0.5;
+            (
+                Point::new(w * 0.5 - cos * half, h * 0.5 - sin * half),
+                Point::new(w * 0.5 + cos * half, h * 0.5 + sin * half),
+                stops,
+            )
+        }
+        Background::Brush(zgx::canvas::Brush::Linear { start, end, stops }) => {
+            (*start, *end, stops)
+        }
+        _ => return None,
+    };
+    let vertical = (start.x - end.x).abs() <= 1e-3;
+    let (from, to) = match vertical {
+        true => (start.y, end.y),
+        false => (start.x, end.x),
+    };
+    let (first, middle, last) = match &stops[..] {
+        [a, b] => (a, a, b),
+        [a, b, c] => (a, b, c),
+        _ => return None,
+    };
+    let reach = last.offset - first.offset;
+    if reach.is_nan() || reach <= 1e-4 {
+        return None;
+    }
+    let span = to - from;
+    let color = |c: zgx::scene::Color| [c.0, c.1, c.2, c.3].map(|v| f32::from(v) / 255.);
+    Some([
+        [
+            from + first.offset * span,
+            reach * span,
+            if vertical { 1. } else { 0. },
+            (middle.offset - first.offset) / reach,
+        ],
+        color(first.color),
+        color(middle.color),
+        color(last.color),
+    ])
+}
 /// A ramp's texels: the stops interpolated with premultiplied alpha (as
-/// CSS gradients are, and rasters, see `canvas::premultiplied_stops`),
+/// CSS gradients are, and rasters, see `canvas::ramp`),
 /// padded with the end colours.
 fn ramp_image(key: &RampKey) -> Result<zgx::image::ImageData, GpuError> {
     let stops: Vec<(f32, [f32; 4])> = key
