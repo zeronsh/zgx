@@ -1,0 +1,46 @@
+name: Chrome parity (Windows)
+# Manual only: zgx's GPU renderer (offscreen, on the runner's WARP) against
+# Chrome for Testing's headless shell on Windows, as scripts/parity/run.py
+# compares them on macOS and Linux (docs/validation.md, "Chrome parity"), at
+# 1x, 1.5x and 2x. The tables and every scene's pictures are the run's
+# `chrome-parity-windows` artifact. Not a check: nothing fails on a gap.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  # Chrome's DOM dumps hold every script's text: read as UTF-8, not cp1252.
+  PYTHONUTF8: "1"
+  # The Chrome the Mac reference was taken with.
+  CHROME_VERSION: "157.0.8103.78"
+jobs:
+  parity:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: false
+      - run: cargo build -p zgx-gpu --example chrome_parity --locked
+      - name: Chrome for Testing's headless shell
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\chrome-headless-shell.zip"
+          Invoke-WebRequest "https://storage.googleapis.com/chrome-for-testing-public/$env:CHROME_VERSION/win64/chrome-headless-shell-win64.zip" -OutFile $zip
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\cft"
+          & "$env:RUNNER_TEMP\cft\chrome-headless-shell-win64\chrome-headless-shell.exe" --version
+      - name: Parity at 1x, 1.5x and 2x
+        shell: pwsh
+        run: |
+          python scripts/parity/run.py --chrome "$env:RUNNER_TEMP\cft\chrome-headless-shell-win64\chrome-headless-shell.exe" --out "$env:RUNNER_TEMP\parity" --scales 1,1.5,2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chrome-parity-windows
+          path: ${{ runner.temp }}/parity
+          retention-days: 14

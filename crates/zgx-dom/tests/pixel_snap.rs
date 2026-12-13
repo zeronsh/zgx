@@ -15,7 +15,7 @@ fn document() -> web_sys::Document {
 /// The element with view id `id`: across, as its computed transform moves it.
 fn moved_x(host: &web_sys::Element, id: &str) -> f64 {
     let element = host
-        .query_selector(&format!("[data-id=\"{id}\"]"))
+        .query_selector(&format!("[id=\"{id}\"]"))
         .unwrap()
         .unwrap_or_else(|| panic!("no {id}"));
     let transform = web_sys::window()

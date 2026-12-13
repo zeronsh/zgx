@@ -6,6 +6,8 @@ pub(crate) mod build;
 pub(crate) mod draggable;
 pub(crate) mod ease;
 pub(crate) mod engine;
+pub(crate) mod param;
+pub(crate) mod script;
 pub(crate) mod scroll;
 pub(crate) mod stagger;
 pub(crate) mod svg;

@@ -44,6 +44,74 @@ fn horizontal_scroll_follows_intrinsic_extent_padding_and_resize() {
         Some(ScrollAxis::Horizontal)
     );
 }
+fn bounds(ui: &Ui, view: &zgx::compose::ViewHandle, id: &str) -> zgx::scene::Rect {
+    ui.scene.borrow().bounds(view.find(id).unwrap())
+}
+#[test]
+fn what_grows_fills_a_scroll_view_its_content_does_not() {
+    // Across: 120 less 30, 25.5 and two gaps of 4 leaves 56.5 to grow into.
+    let mut ui = Ui::new(600., 400.);
+    let view = ui.mount(
+        scroll_x(ui.signal(0.))
+            .w(120.)
+            .h(20.)
+            .gap(4.)
+            .child(div().w(30.).shrink_0())
+            .child(div().id("grows").grow().flex_basis(0.).shrink_0())
+            .child(div().id("last").w(25.5).shrink_0()),
+    );
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "grows").width, 56.5);
+    assert_eq!(bounds(&ui, &view, "last").x, 94.5);
+    // Down: a footer's auto margin sends it to the bottom, and what grows
+    // takes what is left; once the content is longer, it scrolls instead.
+    let mut ui = Ui::new(600., 400.);
+    let tall = ui.signal(30.);
+    let read = tall.clone();
+    let offset = ui.signal(0.);
+    let view = ui.mount(
+        scroll(offset.clone())
+            .w(100.)
+            .h(120.)
+            .child(div().id("grows").grow().min_h(10.))
+            .child(
+                div()
+                    .shrink_0()
+                    .reactive_style(move || Styles::new().h(read.get())),
+            )
+            .child(div().id("footer").h(20.).mt_auto().shrink_0()),
+    );
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "grows").height, 70.);
+    assert_eq!(bounds(&ui, &view, "footer").y, 100.);
+    tall.set(150.);
+    ui.prepare_frame();
+    offset.set(f32::INFINITY);
+    assert_eq!(bounds(&ui, &view, "grows").height, 10.);
+    assert_eq!(offset.get(), 60.);
+}
+#[test]
+fn what_grows_in_a_stretched_scroll_view_follows_it_as_it_narrows() {
+    let mut ui = Ui::new(600., 400.);
+    let width = ui.signal(300.);
+    let read = width.clone();
+    let view = ui.mount(
+        div()
+            .items_stretch()
+            .reactive_style(move || Styles::new().w(read.get()))
+            .child(
+                scroll_x(ui.signal(0.))
+                    .h(20.)
+                    .child(div().w(40.).shrink_0())
+                    .child(div().id("grows").grow().shrink_0()),
+            ),
+    );
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "grows").width, 260.);
+    width.set(150.);
+    ui.prepare_frame();
+    assert_eq!(bounds(&ui, &view, "grows").width, 110.);
+}
 #[test]
 fn mixed_axis_wheels_route_to_the_matching_viewport() {
     let mut ui = Ui::new(600., 400.);

@@ -8,6 +8,8 @@ mod composition;
 mod composition_checkbox;
 #[path = "../composition_initial_failure.rs"]
 mod composition_initial_failure;
+#[path = "../composition_portable.rs"]
+mod composition_portable;
 #[path = "../composition_progress.rs"]
 mod composition_progress;
 #[path = "../composition_slider.rs"]

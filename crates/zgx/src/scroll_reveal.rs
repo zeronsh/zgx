@@ -247,7 +247,8 @@ pub(crate) fn next_step(ui: &Ui) -> Option<Instant> {
 pub(crate) fn advance(ui: &Ui, now: Instant) -> bool {
     let due = {
         let state = ui.scroll_reveal_state().borrow();
-        state.next.is_some_and(|next| next <= now)
+        let jitter = ui.refresh_interval() / 4;
+        state.next.is_some_and(|next| next <= now + jitter)
     };
     if !due {
         return false;

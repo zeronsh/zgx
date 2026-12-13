@@ -211,7 +211,11 @@ class Session:
         return lambda x, y: image.getpixel((self.origin[0] + x, self.origin[1] + y))
 
     def clipboard(self, text=None):
-        """Another client's view of the clipboard: read it, or copy `text`."""
+        """Another client's view of the clipboard: read it, or copy `text`
+        and wait until it is there. xclip and wl-copy return before the
+        daemon each forks has taken the selection (xclip's 16 ms later on an
+        idle machine): one taking it late took it back from a copy the page
+        made meanwhile, and the probe read its own text."""
         if self.wayland:
             command = ["wl-copy"] if text is not None else ["wl-paste", "--no-newline"]
             env = self.wayland
@@ -219,7 +223,9 @@ class Session:
             command = ["xclip", "-selection", "clipboard"] + (["-i"] if text is not None else ["-o"])
             env = self.env
         found = subprocess.run(command, env=env, input=text, capture_output=text is None, text=True, timeout=5)
-        return found.stdout if text is None else None
+        if text is None:
+            return found.stdout
+        self.wait(lambda: self.clipboard() == text, f"the clipboard never held {text!r}")
 
     def lines(self, prefix):
         log = self.stderr if prefix.startswith("WEB_") else self.log
@@ -724,17 +730,25 @@ def page_checks(session, ime, transparent=False, unaccelerated=False):
     # A server whose certificate isn't trusted: the app hears it, told it
     # can't proceed (WebKitGTK could only trust it for the session), and
     # proceeding still leaves the load failed: no page from it.
+    # Five times: WebKit connects ahead of each load the app makes, and a
+    # certificate refused on that connection cancelled the load instead
+    # ("Operation was cancelled", no certificate error) for 9% of loads on a
+    # loaded runner until zgx loaded it again.
     tls_server = TRUST[0][0]
-    connections, pressed = len(tls_server.connections), time.strftime("%H:%M:%S")
-    session.key("ctrl+t")
-    try:
-        session.wait(lambda: any(line.startswith("127.0.0.1 can_proceed=false") for line in session.lines("CERT ")),
-                     "the certificate error never reached the app")
-    except AssertionError as error:
-        # Whether WebKit reached the server, and how the load ended if it did.
-        seen = tls_server.connections[connections:] or ["no connection"]
-        raise AssertionError(f"{error}; after Ctrl+T at {pressed} the server saw {seen}; the app's failed loads: "
-                             f"{session.lines('FAILED ') or 'none'}") from None
+    for attempt in range(5):
+        certs, failed = session.lines("CERT "), len(session.lines("FAILED "))
+        connections, pressed = len(tls_server.connections), time.strftime("%H:%M:%S")
+        session.key("ctrl+t")
+        try:
+            session.wait(lambda: any(line.startswith("127.0.0.1 can_proceed=false")
+                                     for line in session.lines("CERT ")[len(certs):]),
+                         "the certificate error never reached the app")
+            session.wait(lambda: len(session.lines("FAILED ")) > failed, "the load never failed")
+        except AssertionError as error:
+            # Whether WebKit reached the server, and how the load ended if it did.
+            seen = tls_server.connections[connections:] or ["no connection"]
+            raise AssertionError(f"{error} (load {attempt + 1}); after Ctrl+T at {pressed} the server saw {seen}; "
+                                 f"the app's failed loads: {session.lines('FAILED ')[failed:] or 'none'}") from None
     time.sleep(2)
     if any("tls" in message for message, _, _ in session.messages()):
         raise AssertionError("a page loaded past a certificate the app couldn't proceed past")

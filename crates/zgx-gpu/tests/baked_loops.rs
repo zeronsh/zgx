@@ -990,6 +990,57 @@ fn a_failed_frame_hides_the_layers() {
     assert_eq!(window.gpu.debug_loop_disagreements(), 0, "nothing to say");
 }
 
+/// Scrolling never stalls a refresh re-baking a sprite sheet when a loop's
+/// sub-pixel fraction shifts or its look changes; once scrolling settles, the
+/// updated look bakes normally.
+#[cfg(target_os = "macos")]
+fn scrolling_never_rebakes_stale_or_shifted_loop_sheets() {
+    let mut window = Window::plain(40., 40.);
+    let first = window.gpu.debug_loop_sheets();
+    assert_eq!(first.len(), 1, "baked while idle");
+
+    window.gpu.set_scrolling(true);
+    // A sub-pixel shift that leaves the node stationary on the next frame
+    // would mark the cached sheet stale at rest, but during scroll we keep
+    // reusing the cached sheet instead of running `bake_loop` mid-scroll.
+    window
+        .scene
+        .set_transform(window.node, Transform { x: 40.25, y: 40. });
+    window.show();
+    window.show();
+    assert_eq!(
+        window.gpu.debug_loop_sheets(),
+        first,
+        "sub-pixel shift during scroll reuses cached sheet without rebaking"
+    );
+
+    // Changing the loop's look while scrolling refuses and drops the stale
+    // sheet (so anime ticks live) rather than rebaking on the scroll refresh.
+    window.scene.set_kind(window.node, NodeKind::Rect(BLUE));
+    window.show();
+    assert!(
+        window.gpu.debug_loop_sheets().is_empty(),
+        "look change during scroll drops stale sheet instead of rebaking"
+    );
+    assert_eq!(
+        window.refused.get(),
+        1,
+        "look change during scroll refuses loop so anime keeps ticking live"
+    );
+
+    // Once scrolling settles and anime re-offers the loop, it bakes cleanly.
+    window.gpu.set_scrolling(false);
+    let frames = (0..30).map(|at| (1. - at as f32 / 60., 0.)).collect();
+    let reoffered = BakedLoop::new(frames, 30., Box::new(|| {}));
+    window
+        .scene
+        .set_baked_loop(window.node, Some(Rc::new(reoffered)));
+    window.show();
+    let rebaked = window.gpu.debug_loop_sheets();
+    assert_eq!(rebaked.len(), 1, "rebaked once scrolling stops");
+    assert_ne!(rebaked, first, "new sheet reflects updated look");
+}
+
 fn main() {
     #[cfg(target_os = "macos")]
     {
@@ -1013,5 +1064,6 @@ fn main() {
         a_layer_goes_with_its_node_under_a_blur_too();
         a_layer_moves_with_the_frame_that_presents();
         a_layer_stays_with_its_node_across_a_scale();
+        scrolling_never_rebakes_stale_or_shifted_loop_sheets();
     }
 }

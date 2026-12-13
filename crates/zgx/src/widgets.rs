@@ -43,8 +43,9 @@ struct Owned {
     bindings: Vec<InputBinding>,
     resources: Vec<Box<dyn Any>>,
 }
-/// An editor's box size, style, shaper revision and content insets.
-type EditorGeometry = (Rect, Style, u64, Insets);
+/// An editor's box size, style, shaper revision and content insets, and the
+/// pixel scale its lines were measured at.
+type EditorGeometry = (Rect, Style, u64, Insets, f32);
 /// What an editor is bound to: a string, or a [`TextValue`] (which holds a
 /// long document once, shared with the editor, and which an edit updates
 /// without copying it). Either converts from its signal.
@@ -444,6 +445,11 @@ struct EditorHint {
     secure: Cell<bool>,
     /// What kind of text it takes (`View::input_mode`).
     input_mode: Cell<crate::text_edit::InputMode>,
+    /// Whether its spelling is checked (`View::spellcheck`, as last read)
+    /// and whether it is corrected (`View::autocorrect`): an input method is
+    /// told it may check and correct it too (`EditorHandle::spelling_checked`).
+    spellchecked: Cell<bool>,
+    corrected: Cell<bool>,
     /// Misspelled words (`View::spellcheck`), as byte ranges: marked with a
     /// dotted line. Usually none.
     misspelled: RefCell<Vec<std::ops::Range<usize>>>,
@@ -809,6 +815,8 @@ impl EditorHint {
             no_drop_caret: Cell::default(),
             secure: Cell::default(),
             input_mode: Cell::default(),
+            spellchecked: Cell::default(),
+            corrected: Cell::default(),
             misspelled: RefCell::default(),
             respell: RefCell::default(),
             clause: Cell::default(),
@@ -1691,6 +1699,19 @@ impl EditorHandle {
             recheck();
         }
     }
+    /// Whether its spelling is checked or corrected as it is typed
+    /// (`View::spellcheck`, `View::autocorrect`): what a Wayland input method
+    /// is told (text-input-v3's spellcheck hint, as Chrome's text fields say).
+    #[doc(hidden)]
+    pub fn spelling_checked(&self) -> bool {
+        self.hint.spellchecked.get() || self.hint.corrected.get()
+    }
+    pub(crate) fn set_spellchecked(&self, on: bool) {
+        self.hint.spellchecked.set(on);
+    }
+    pub(crate) fn set_corrected(&self, on: bool) {
+        self.hint.corrected.set(on);
+    }
     pub(crate) fn set_spell_recheck(&self, recheck: Rc<dyn Fn()>) {
         *self.hint.respell.borrow_mut() = Some(recheck);
     }
@@ -1720,7 +1741,11 @@ impl EditorHandle {
     /// that character's place, so carets and selections work), and copying
     /// or cutting it gives nothing.
     pub fn set_secure(&self, secure: bool) {
-        self.hint.secure.set(secure);
+        // Shown again and told again: masked or not, and to assistive
+        // technology as a password field or not.
+        if self.hint.secure.replace(secure) != secure {
+            self.refresh();
+        }
     }
     /// What kind of text it takes, as HTML's `inputmode` says it: a hint
     /// to the platform's input (Windows' touch keyboard and input scope, a
@@ -2459,14 +2484,16 @@ impl EditorHandle {
         let style = scene.style(self.node);
         let shaper = scene.text_shaper_revision();
         let insets = scene.content_insets(self.node);
+        let scale = scene.pixel_scale();
         let changed = self.geometry.borrow().as_ref().is_none_or(
-            |(prev_rect, prev_style, prev_shaper, prev_insets)| {
+            |(prev_rect, prev_style, prev_shaper, prev_insets, prev_scale)| {
                 resized(
                     (prev_rect.width, prev_rect.height),
                     (bounds.width, bounds.height),
                 ) || *prev_style != style
                     || *prev_shaper != shaper
                     || *prev_insets != insets
+                    || *prev_scale != scale
             },
         );
         drop(scene);
@@ -2649,6 +2676,32 @@ impl EditorHandle {
     /// Redo the last step undone, as ⌘⇧Z does; whether there was one.
     pub fn redo(&self) -> bool {
         self.step(TextEditor::redo)
+    }
+    /// Run `edit` as its key would, a move extending the selection with
+    /// `extend` (a read-only field moves, never changes): whether the
+    /// selection or the text changed.
+    #[doc(hidden)]
+    pub fn edit(&self, edit: crate::text_edit::EditAction, extend: bool) -> bool {
+        if edit.changes_text() && self.is_read_only() {
+            return false;
+        }
+        if let Some(gap) = self.hint.gap() {
+            gap.go(None);
+        }
+        if !self.editor.borrow_mut().apply(edit, extend) {
+            return false;
+        }
+        self.position.set(TextPosition {
+            byte_offset: self.editor.borrow().selection().focus,
+            affinity: TextAffinity::After,
+        });
+        self.preferred_x.set(None);
+        if edit.changes_text() {
+            self.hint.value.write(&self.editor);
+        }
+        self.hint.reveal.set(true);
+        self.refresh();
+        true
     }
     fn step(&self, step: fn(&mut TextEditor) -> bool) -> bool {
         if self.is_read_only() || !step(&mut self.editor.borrow_mut()) {
@@ -2935,6 +2988,9 @@ fn memchr_count(byte: u8, bytes: &[u8]) -> usize {
 /// An editor's text style as its text shows: `Start` is its right when the
 /// editor runs right to left. Its inner nodes lay out left to right (they
 /// are placed from this layout), so the scene doesn't resolve it for them.
+/// A normal line is the scene's at its pixel scale (`LineHeight::normal_at`),
+/// as its text node's is: the caret and the line's centre in a field are
+/// placed from this layout.
 fn editor_font<'a>(
     scene: &Scene,
     node: NodeId,
@@ -2942,16 +2998,33 @@ fn editor_font<'a>(
 ) -> std::borrow::Cow<'a, FontStyle> {
     use crate::text_layout::TextAlign;
     let rtl = || scene.contains(node) && scene.direction(node) == crate::scene::Direction::Rtl;
+    let scale = scene.pixel_scale();
     let align = match font.align {
         TextAlign::Start if rtl() => TextAlign::Right,
         TextAlign::End if rtl() => TextAlign::Left,
         TextAlign::End => TextAlign::Right,
-        _ => return std::borrow::Cow::Borrowed(font),
+        // A normal line at 1x (or no scale) is the font's own.
+        _ if !(font.line_height.is_normal() && scale > 0. && scale != 1.) => {
+            return std::borrow::Cow::Borrowed(font);
+        }
+        align => align,
     };
-    std::borrow::Cow::Owned(FontStyle {
+    std::borrow::Cow::Owned(editor_font_as(font, align, scale))
+}
+/// `font` aligned to `align`, a normal line at `scale` (`editor_font`): out
+/// of line, as most editors' fonts are their own.
+#[cold]
+#[inline(never)]
+fn editor_font_as(font: &FontStyle, align: crate::text_layout::TextAlign, scale: f32) -> FontStyle {
+    FontStyle {
         align,
+        line_height: if font.line_height.is_normal() {
+            crate::text_layout::LineHeight::normal_at(scale)
+        } else {
+            font.line_height
+        },
         ..font.clone()
-    })
+    }
 }
 
 /// A long text's layout by its lines, the editor's last if the text is the
@@ -3403,6 +3476,10 @@ pub(crate) struct UiStorage {
     wheel_taper: RefCell<Option<WheelTaper>>,
     /// The display's refresh period (`Ui::set_refresh_interval`).
     refresh_interval: Cell<std::time::Duration>,
+    /// When the most recent non-zero wheel/trackpad scroll event was dispatched;
+    /// cleared on clicks/key presses so explicit toggles still animate smoothly
+    /// while virtualized height corrections during scroll snap cleanly.
+    last_scroll_at: Cell<Option<Instant>>,
     /// The host shows drag previews in windows of their own (`set_popup_previews`).
     popup_previews: Cell<bool>,
     pub(crate) scene: Rc<RefCell<Scene>>,
@@ -3418,6 +3495,8 @@ pub(crate) struct UiStorage {
     /// What spare time is for (`crate::spare`).
     spare: crate::spare::SpareWork,
     editors: RefCell<crate::scene::NodeMap<EditorHandle>>,
+    /// Subtrees moved rather than built again (`compose::portable`).
+    pub(crate) portables: crate::portable::Portables,
     /// What takes a person's paste, for the few editors asked to (`View::on_paste`).
     paste_hooks: RefCell<crate::scene::NodeMap<PasteHook>>,
     /// What decides what a copy or cut puts on the clipboard, for the few
@@ -3832,6 +3911,7 @@ impl Ui {
             fixed_zooms: RefCell::new(Vec::new()),
             wheel_taper: RefCell::new(None),
             refresh_interval: Cell::new(std::time::Duration::from_micros(16_667)),
+            last_scroll_at: Cell::new(None),
             popup_previews: Cell::new(false),
             runtime,
             scene: Rc::new(RefCell::new(Scene::new(width, height))),
@@ -3842,6 +3922,7 @@ impl Ui {
             removed: Cell::new(false),
             spare: Default::default(),
             editors: RefCell::default(),
+            portables: Default::default(),
             paste_hooks: RefCell::default(),
             copy_hooks: RefCell::default(),
             editor_layout: RefCell::new(None),
@@ -5169,6 +5250,15 @@ impl Ui {
     pub fn paging_gesture(&self, phase: crate::input::ScrollGesture) {
         crate::paging::gesture(self, phase);
     }
+    /// When the platform says the scroll being dispatched happened (its
+    /// event's own time, on this thread's clock), until set again; `None`:
+    /// when it arrives. Paged views measure how fast the fingers lifted by
+    /// it, as `UIScrollView` does by its touches' times: an app busy drawing
+    /// takes a swipe's events together, so when they arrive says little.
+    #[doc(hidden)]
+    pub fn set_scroll_time(&self, at: Option<Instant>) {
+        crate::paging::set_scroll_time(at);
+    }
     pub(crate) fn paging_state(&self) -> &RefCell<crate::paging::State> {
         &self.storage.paging
     }
@@ -5901,6 +5991,10 @@ impl Ui {
     fn prepare_for<const AHEAD: bool>(&self) -> Result<(), LayoutFeedbackError> {
         if self.storage.preparing_frame.get() {
             return Ok(());
+        }
+        // Portables taken out and not mounted again since go now.
+        if self.storage.portables.any_parked.get() {
+            self.remove_parked();
         }
         // Drain any folded-row drag-end notifications deferred during a caught
         // panic unwind before settling geometry for the next frame or event.
@@ -7012,6 +7106,17 @@ impl Ui {
     pub(crate) fn wheel_in_window(&self) -> bool {
         self.storage.wheel_in_window.get()
     }
+    /// Whether a non-zero wheel/trackpad scroll event was dispatched within
+    /// `within` without a subsequent click or key press. Used by size-animated
+    /// boxes (`layout = "height"`) to snap virtualized row height corrections
+    /// during scrolling instead of starting multi-frame layout tweens.
+    #[doc(hidden)]
+    pub fn recently_scrolled(&self, within: std::time::Duration) -> bool {
+        self.storage
+            .last_scroll_at
+            .get()
+            .is_some_and(|at| Instant::now().saturating_duration_since(at) <= within)
+    }
     /// Give `event` to the nodes with `dispatch`, with elastic scrolling
     /// around it when that is on, then what the selection and keyboard
     /// scrolling make of it.
@@ -7027,6 +7132,14 @@ impl Ui {
     ) -> crate::input::DispatchResult {
         if acts(&event) {
             self.mark_acted();
+            self.storage.last_scroll_at.set(None);
+        } else if matches!(
+            event,
+            InputEvent::Scroll {
+                delta_x, delta_y, ..
+            } if delta_x != 0. || delta_y != 0.
+        ) {
+            self.storage.last_scroll_at.set(Some(Instant::now()));
         }
         let elastic = self.storage.elastic.borrow().enabled;
         let event = match event {
@@ -7079,6 +7192,13 @@ impl Ui {
             && self.input.captured() == Some(job.owner)
             && self.input.focused() == Some(job.owner)
             && self.input.is_enabled(&self.scene.borrow(), job.owner)
+    }
+    /// Whether a scroll animation driven by timed interactions (elastic bounce,
+    /// paging spring, or animated scroll-into-view) is currently active.
+    pub fn has_scroll_animation(&self) -> bool {
+        crate::elastic::next_step(self).is_some()
+            || crate::paging::next_step(self).is_some()
+            || crate::scroll_reveal::next_step(self).is_some()
     }
     /// Next deadline of a timed interaction: a key sequence waiting, a drag
     /// resting on a destination toward springing it open, or near a scroll
@@ -7302,6 +7422,162 @@ impl Ui {
             }
         }
     }
+    /// Park the portables in `node`'s subtree, each taken out of the tree
+    /// with its own subtree, for its key's next mount: whether `node` was
+    /// one (nothing left to remove).
+    #[cold]
+    #[inline(never)]
+    fn park_portables(&self, node: NodeId) -> bool {
+        if let Some(from) = self.storage.portables.moved_away(node)
+            && self.scene.borrow().contains(from)
+        {
+            return true;
+        }
+        let ids = {
+            let scene = self.scene.borrow();
+            let mut ids = vec![node];
+            let mut i = 0;
+            while i < ids.len() {
+                ids.extend_from_slice(scene.children(ids[i]));
+                i += 1;
+            }
+            ids
+        };
+        let roots = self.storage.portables.roots_in(&ids);
+        // Outermost first (`ids` is breadth first): one inside another goes
+        // with it.
+        let mut parked: Vec<NodeId> = Vec::new();
+        for root in roots {
+            let inside = {
+                let scene = self.scene.borrow();
+                let mut at = scene.parent(root);
+                let mut inside = false;
+                while let Some(p) = at {
+                    if parked.contains(&p) {
+                        inside = true;
+                        break;
+                    }
+                    if p == node {
+                        break;
+                    }
+                    at = scene.parent(p);
+                }
+                inside
+            };
+            if inside {
+                continue;
+            }
+            self.scene.borrow_mut().detach(root);
+            self.storage.portables.park(root);
+            parked.push(root);
+        }
+        parked.first() == Some(&node)
+    }
+    /// Remove the portables still parked: their key was not mounted again,
+    /// nor any inside them (they go too, at once).
+    #[cold]
+    #[inline(never)]
+    fn remove_parked(&self) {
+        for parked in self.storage.portables.take_parked() {
+            self.remove_parked_one(parked);
+        }
+    }
+    /// Remove the parked portable `parked`, and every portable inside it.
+    fn remove_parked_one(&self, parked: NodeId) {
+        if !self.scene.borrow().contains(parked) {
+            return;
+        }
+        let inside = {
+            let scene = self.scene.borrow();
+            let mut ids = vec![parked];
+            let mut i = 0;
+            while i < ids.len() {
+                ids.extend_from_slice(scene.children(ids[i]));
+                i += 1;
+            }
+            ids
+        };
+        self.storage.portables.forget_in(&inside);
+        let root = self.scene.borrow().root();
+        self.scene.borrow_mut().attach(parked, root);
+        let _held = self.runtime.hold_effects();
+        self.remove_as(parked, usize::MAX);
+    }
+    /// Mount `key`'s portable under `parent`: the one parked or mounted
+    /// elsewhere, moved here (its state kept), if there is one.
+    pub(crate) fn take_portable(&self, key: &str, parent: NodeId) -> Option<NodeId> {
+        if self.storage.portables.live.get() == 0 {
+            return None;
+        }
+        let from = {
+            let scene = self.scene.borrow();
+            let root = self
+                .storage
+                .portables
+                .state
+                .borrow()
+                .keys
+                .get(key)
+                .copied()?;
+            match scene.contains(root) {
+                true => scene.parent(root),
+                false => None,
+            }
+        };
+        // Out of a parked one (`parked_top`), that one goes now: what is
+        // left of it would show a hole if mounted again, and its regions,
+        // live until it goes, would find a child gone.
+        let broken = match from {
+            Some(from) if self.storage.portables.any_parked.get() => self
+                .parked_top(from)
+                .filter(|&top| self.parked_top(parent) != Some(top)),
+            _ => None,
+        };
+        let root = self.storage.portables.take(key, from)?;
+        let mut scene = self.scene.borrow_mut();
+        if !scene.contains(root) {
+            return None;
+        }
+        if from.is_some() {
+            scene.detach(root);
+        }
+        scene.attach(root, parent);
+        drop(scene);
+        if let Some(top) = broken {
+            self.remove_parked_one(top);
+        }
+        Some(root)
+    }
+    /// The parked portable `node` is in (or is), if it is in one.
+    #[cold]
+    #[inline(never)]
+    fn parked_top(&self, node: NodeId) -> Option<NodeId> {
+        let scene = self.scene.borrow();
+        let mut top = node;
+        while let Some(parent) = scene.parent(top) {
+            top = parent;
+        }
+        let parked =
+            top != scene.root() && self.storage.portables.state.borrow().parked.contains(&top);
+        parked.then_some(top)
+    }
+    /// `root`, mounted as no portable, as `key`'s if the key names none.
+    pub(crate) fn adopt_portable(&self, key: &std::rc::Rc<str>, root: NodeId) {
+        let named = self
+            .storage
+            .portables
+            .state
+            .borrow()
+            .keys
+            .contains_key(&**key);
+        if !named && self.scene.borrow().contains(root) {
+            self.storage.portables.mounted(key.clone(), root);
+        }
+    }
+    /// `root`, just mounted as `key`'s portable.
+    pub(crate) fn mounted_portable(&self, key: std::rc::Rc<str>, root: NodeId) {
+        self.storage.portables.mounted(key, root);
+    }
     /// Free what `ids`, nodes a large removal took out of the scene, held.
     fn free_removed(&self, ids: &[NodeId]) {
         let owned: Vec<_> = {
@@ -7428,8 +7704,13 @@ impl Ui {
         self.remove_as(node, index);
     }
     #[inline(never)]
-    fn remove_as(&mut self, node: NodeId, index: usize) {
+    fn remove_as(&self, node: NodeId, index: usize) {
         if !self.scene.borrow().contains(node) {
+            return;
+        }
+        // Portables in it are kept, out of the tree, for their key's next
+        // mount (`compose::portable`): only while any is.
+        if self.storage.portables.live.get() != 0 && self.park_portables(node) {
             return;
         }
         let mut ids = vec![node];
@@ -7496,7 +7777,7 @@ impl Ui {
     /// accessibility tree and input at once, and its nodes are freed over
     /// the next frames. Its effects stop now and its components' resources
     /// (tasks, timers, cleanups) drop now, as a small subtree's do.
-    fn remove_large(&mut self, node: NodeId) {
+    fn remove_large(&self, node: NodeId) {
         let (cached_layout, refocus) = self.before_removal(node);
         // No id names its nodes from here: the scene no longer has them.
         let ids = self.scene.borrow_mut().kill(node);
@@ -7797,7 +8078,9 @@ impl Ui {
         // the text they are for.
         let draw_line_count: Cell<Option<(u64, usize)>> = Cell::new(None);
         let sized_by_content = Cell::new(false);
-        let draw_semantic_revision: Cell<Option<u64>> = Cell::new(None);
+        // The text's revision told to assistive technology, and whether
+        // as a password's.
+        let draw_semantic_revision: Cell<Option<(u64, bool)>> = Cell::new(None);
         let watched_theme = theme.clone();
         let refresh: Rc<dyn Fn()> = Rc::new(move || {
             let e = edit.borrow();
@@ -7854,6 +8137,7 @@ impl Ui {
                 root_style.clone(),
                 s.text_shaper_revision(),
                 s.content_insets(root),
+                s.pixel_scale(),
             ));
             let padding = if styled {
                 s.content_insets(root)
@@ -9133,15 +9417,33 @@ impl Ui {
                 }));
             }
             let mut semantics = sem.borrow_mut();
-            // The text, when it changed (a long document isn't compared on a
-            // scroll); the selection always.
-            if draw_semantic_revision.get() == Some(e.revision()) {
+            // A password's text is a bullet per character to assistive
+            // technology, as a platform's secure field is: never the text.
+            // Otherwise the text, when it changed (a long document isn't
+            // compared on a scroll); the selection always.
+            if draw_hint.secure.get() {
+                secure_semantics(
+                    &mut semantics,
+                    root,
+                    &e,
+                    (selection.anchor, selection.focus),
+                    draw_read_only.get(),
+                    &draw_semantic_revision,
+                );
+            } else if draw_semantic_revision.get() == Some((e.revision(), false)) {
                 semantics.update_text_selection(
                     root,
                     (selection.anchor, selection.focus),
                     draw_read_only.get(),
                 );
             } else {
+                // No longer a password's.
+                if draw_semantic_revision
+                    .get()
+                    .is_some_and(|(_, secure)| secure)
+                {
+                    semantics.set_secure(root, false);
+                }
                 match e.long_text() {
                     // A long text shared, not copied.
                     Some(text) => semantics.update_long_text_input(
@@ -9157,7 +9459,7 @@ impl Ui {
                         draw_read_only.get(),
                     ),
                 }
-                draw_semantic_revision.set(Some(e.revision()));
+                draw_semantic_revision.set(Some((e.revision(), false)));
             }
             // Its atoms, each one unit to a reader (a text area with atoms
             // alone: most never have one).
@@ -9814,6 +10116,18 @@ impl Ui {
                 }
                 InputEvent::SetTextSelection { anchor, focus } => {
                     let mut edit = editor.borrow_mut();
+                    // A password's offsets count the bullets it tells.
+                    let (anchor, focus) = match hint.secure.get() {
+                        true => {
+                            let text = edit.text();
+                            let at = |told: usize| {
+                                let chars = told / '\u{2022}'.len_utf8();
+                                text.char_indices().nth(chars).map_or(text.len(), |(i, _)| i)
+                            };
+                            (at(anchor), at(focus))
+                        }
+                        false => (anchor, focus),
+                    };
                     edit.set_selection(anchor, focus);
                     position.set(TextPosition {
                         byte_offset: edit.selection().focus,
@@ -12076,6 +12390,31 @@ fn acts(event: &InputEvent) -> bool {
     )
 }
 
+/// A password's semantics (a text input's refresh, out of line: most aren't
+/// one): a bullet per character, its selection counted in bullets, the
+/// bullets told again only when the text changed.
+#[cold]
+#[inline(never)]
+fn secure_semantics(
+    semantics: &mut Semantics,
+    root: NodeId,
+    e: &TextEditor,
+    (anchor, focus): (usize, usize),
+    read_only: bool,
+    revision: &Cell<Option<(u64, bool)>>,
+) {
+    let bullets = |at: usize| e.slice(0..at.min(e.len())).chars().count() * '\u{2022}'.len_utf8();
+    let told = (bullets(anchor), bullets(focus));
+    semantics.set_secure(root, true);
+    if revision.get() == Some((e.revision(), true)) {
+        semantics.update_text_selection(root, told, read_only);
+    } else {
+        let text = "\u{2022}".repeat(e.text().chars().count());
+        semantics.update_text_input(root, &text, told, read_only);
+        revision.set(Some((e.revision(), true)));
+    }
+}
+
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
@@ -13917,5 +14256,28 @@ mod hover_once_tests {
         let (_offset, view) = rows(&mut ui);
         ui.dispatch(InputEvent::PointerMove { x: 50., y: 130. });
         assert_eq!(ui.input.hovered(), row(&view, 6), "before any frame");
+    }
+
+    #[test]
+    fn recently_scrolled_tracks_wheel_and_clears_on_click() {
+        let mut ui = Ui::new(400., 400.);
+        let (_offset, _view) = rows(&mut ui);
+        assert!(!ui.recently_scrolled(std::time::Duration::from_millis(120)));
+        ui.dispatch(InputEvent::Scroll {
+            x: 50.,
+            y: 50.,
+            delta_x: 0.,
+            delta_y: 24.,
+        });
+        assert!(ui.recently_scrolled(std::time::Duration::from_millis(120)));
+        ui.dispatch(InputEvent::PointerDown {
+            x: 50.,
+            y: 50.,
+            button: crate::input::PointerButton::Primary,
+        });
+        assert!(
+            !ui.recently_scrolled(std::time::Duration::from_millis(120)),
+            "clicks clear scroll flag so explicit fold/unfold transitions still animate"
+        );
     }
 }

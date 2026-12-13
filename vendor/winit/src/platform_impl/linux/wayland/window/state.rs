@@ -126,6 +126,9 @@ pub struct WindowState {
     /// The current IME purpose.
     ime_purpose: ImePurpose,
 
+    /// zgx patch: whether the input method may check the spelling.
+    ime_spellcheck: bool,
+
     /// The text inputs observed on the window.
     text_inputs: Vec<ZwpTextInputV3>,
 
@@ -218,6 +221,7 @@ impl WindowState {
             has_pending_move: None,
             ime_allowed: false,
             ime_purpose: ImePurpose::Normal,
+            ime_spellcheck: false,
             last_configure: None,
             max_inner_size: None,
             min_inner_size: MIN_WINDOW_SIZE,
@@ -1042,7 +1046,7 @@ impl WindowState {
             applied = true;
             if allowed {
                 text_input.enable();
-                text_input.set_content_type_by_purpose(self.ime_purpose);
+                text_input.set_content_type_by_purpose(self.ime_purpose, self.ime_spellcheck);
             } else {
                 text_input.disable();
             }
@@ -1070,7 +1074,7 @@ impl WindowState {
         self.ime_purpose = purpose;
 
         for text_input in &self.text_inputs {
-            text_input.set_content_type_by_purpose(purpose);
+            text_input.set_content_type_by_purpose(purpose, self.ime_spellcheck);
             text_input.commit();
         }
     }
@@ -1078,6 +1082,22 @@ impl WindowState {
     /// Get the IME purpose.
     pub fn ime_purpose(&self) -> ImePurpose {
         self.ime_purpose
+    }
+
+    /// zgx patch: set whether the input method may check the spelling.
+    pub fn set_ime_spellcheck(&mut self, spellcheck: bool) {
+        if std::mem::replace(&mut self.ime_spellcheck, spellcheck) == spellcheck {
+            return;
+        }
+        for text_input in &self.text_inputs {
+            text_input.set_content_type_by_purpose(self.ime_purpose, spellcheck);
+            text_input.commit();
+        }
+    }
+
+    /// zgx patch: whether the input method may check the spelling.
+    pub fn ime_spellcheck(&self) -> bool {
+        self.ime_spellcheck
     }
 
     /// Set the scale factor for the given window.

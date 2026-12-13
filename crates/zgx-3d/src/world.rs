@@ -162,6 +162,22 @@ pub struct ObjectId {
     index: u32,
     generation: u32,
 }
+impl ObjectId {
+    /// It as one number, never 0 (for a C interface's handles).
+    #[doc(hidden)]
+    pub fn to_bits(self) -> u64 {
+        (u64::from(self.generation) << 32 | u64::from(self.index)) + 1
+    }
+    /// What [`Self::to_bits`] made; `None` for 0.
+    #[doc(hidden)]
+    pub fn from_bits(bits: u64) -> Option<Self> {
+        let bits = bits.checked_sub(1)?;
+        Some(Self {
+            index: bits as u32,
+            generation: (bits >> 32) as u32,
+        })
+    }
+}
 /// How light passes through a mesh (`World::set_transmission`): glass,
 /// water, thin plastic. What is behind it shows through, bent by its index
 /// of refraction, blurred by its roughness and tinted by its colour, and
@@ -208,6 +224,19 @@ impl Transmission {
         };
         self
     }
+    /// What it says: its factor, index of refraction, thickness, the
+    /// colour (linear) light falls to and over what distance (infinite:
+    /// none).
+    #[doc(hidden)]
+    pub fn values(&self) -> (f32, f32, f32, [f32; 3], f32) {
+        (
+            self.factor,
+            self.ior,
+            self.thickness,
+            self.attenuation,
+            self.distance,
+        )
+    }
     /// Its numbers, for a binding to be found by.
     pub(crate) fn numbers(&self) -> [u32; 7] {
         let [r, g, b] = self.attenuation.map(f32::to_bits);
@@ -238,6 +267,11 @@ impl Clearcoat {
     pub fn roughness(mut self, roughness: f32) -> Self {
         self.roughness = roughness.clamp(0., 1.);
         self
+    }
+    /// What it says: its factor and roughness.
+    #[doc(hidden)]
+    pub fn values(&self) -> (f32, f32) {
+        (self.factor, self.roughness)
     }
     /// Its numbers, for a binding to be found by.
     pub(crate) fn numbers(&self) -> [u32; 2] {
@@ -278,6 +312,11 @@ impl Specular {
         self.ior = ior.max(1.);
         self
     }
+    /// What it says: its factor, colour (linear) and index of refraction.
+    #[doc(hidden)]
+    pub fn values(&self) -> (f32, [f32; 3], f32) {
+        (self.factor, self.color, self.ior)
+    }
     /// How much it reflects facing it, by channel, before its factor
     /// (above 1 where its colour is: the shader clamps).
     pub(crate) fn f0(&self) -> [f32; 3] {
@@ -317,6 +356,22 @@ impl Spot {
 pub struct LightId {
     index: u32,
     generation: u32,
+}
+impl LightId {
+    /// It as one number, never 0 (for a C interface's handles).
+    #[doc(hidden)]
+    pub fn to_bits(self) -> u64 {
+        (u64::from(self.generation) << 32 | u64::from(self.index)) + 1
+    }
+    /// What [`Self::to_bits`] made; `None` for 0.
+    #[doc(hidden)]
+    pub fn from_bits(bits: u64) -> Option<Self> {
+        let bits = bits.checked_sub(1)?;
+        Some(Self {
+            index: bits as u32,
+            generation: (bits >> 32) as u32,
+        })
+    }
 }
 
 /// What an object is: a mesh of `geometry` in `material`, or nothing drawn

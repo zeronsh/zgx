@@ -233,13 +233,15 @@ fn an_app_used_for_a_while_holds_what_it_did() {
         assert!(h.host.run_command("open"));
         h.frames(2);
         draw(&h, &mut gpu);
-        // A row's tooltip (the first waits its delay; then they're warm).
-        let at = h.bounds(&format!("row-{}", cycle % 20 + 1));
+        // A row's tooltip (the first waits its delay; then they're warm), of
+        // the first twelve: those the window shows (a longer run's would
+        // otherwise come to rows below it, whose tooltips never show).
+        let at = h.bounds(&format!("row-{}", cycle % 12 + 1));
         h.ui.dispatch(InputEvent::PointerMove {
             x: at.x + 4.,
             y: at.y + at.height / 2.,
         });
-        let tip = format!("Tip {}", cycle % 20 + 1);
+        let tip = format!("Tip {}", cycle % 12 + 1);
         assert!(h.wait_until(|h| h.texts().contains(&tip)), "{tip} shows");
         h.ui.dispatch(InputEvent::PointerMove { x: 790., y: 590. });
         assert!(h.host.run_command("panels"));
@@ -281,6 +283,15 @@ fn an_app_used_for_a_while_holds_what_it_did() {
             .set_direction(root, Some(Direction::Ltr));
         h.frames(30);
         draw(&h, &mut gpu);
+        // Sampled as the window rests (its host trims 1.5 s into rest): the
+        // buffers sized to the largest frame so far (vertices, a kept frame's
+        // staged quads) given back. Their high-water mark is not what the
+        // app holds, and which frame is largest hangs on timing (the frames
+        // a tooltip's wait takes): on a hosted runner's GPU, which stages its
+        // vertices, it rose 64 KB at cycle 11 of 12, past the warm-up.
+        if let Some(gpu) = &mut gpu {
+            gpu.trim();
+        }
         let gpu_cache = gpu.as_ref().map_or(0, |gpu| {
             let s = gpu.debug_cache_stats();
             s.shaped_bytes

@@ -102,9 +102,23 @@ def main():
                 # takes it).
                 subprocess.run(["xclip", "-i", "-selection", "primary"], env=env, input=OUTSIDE, text=True,
                                check=True, timeout=5)
+                # xclip returns before its daemon has taken the selection
+                # (16 ms later on an idle machine): read it back first.
+                deadline = time.monotonic() + 10
+                while subprocess.run(["xclip", "-o", "-selection", "primary"], env=env, capture_output=True,
+                                     text=True, timeout=5).stdout != OUTSIDE:
+                    if time.monotonic() > deadline:
+                        raise RuntimeError("xclip never took the primary selection")
+                    time.sleep(.05)
                 # In the empty editor, as primary_selection_smoke clicks.
                 xdo("mousemove", "--window", window, 120, 130, "click", 2)
-                time.sleep(.6)
+                # A paste is a round trip to xclip: on a loaded runner it has
+                # landed after the 0.6 s once given it, the window closed
+                # first and "on" read as pasting nothing. Wait for it (on),
+                # or as long for one that must not come (off).
+                deadline = time.monotonic() + (10 if setting == "on" else 3)
+                while time.monotonic() < deadline and f"TARGET {json.dumps(OUTSIDE)}" not in log.read_text():
+                    time.sleep(.05)
                 # Closed as a window manager closes it: the example reports
                 # its editors' text.
                 xdo("windowactivate", "--sync", window, "key", "alt+F4")

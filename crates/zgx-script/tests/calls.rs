@@ -73,8 +73,15 @@ fn wait_for(h: &mut Harness, id: &str, text: &str) {
 
 #[test]
 fn an_interface_follows_a_promise_it_reads() {
+    // The call's 5 ms pass on the test's clock: however long a loaded
+    // machine takes to make the app and settle it (the stall), the call
+    // hasn't answered until the clock moves.
+    let clock = zgx::clock::VirtualClock::new();
     let mut h = app();
+    std::thread::sleep(Duration::from_millis(20));
+    h.settle();
     assert_eq!(h.text("loading"), "loading");
+    clock.advance(Duration::from_millis(5), || h.settle());
     wait_for(&mut h, "loading", "first 10");
 }
 

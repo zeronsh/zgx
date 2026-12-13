@@ -88,7 +88,8 @@ pub struct Decoration {
     thickness: f32,
     line: LineStyle,
     /// How far below the baseline it sits (CSS `text-underline-offset`);
-    /// None, a tenth of the font size.
+    /// None, as CSS's `auto`: a device pixel, or half its thickness where
+    /// that is more.
     offset: Option<f32>,
 }
 impl Decoration {
@@ -120,8 +121,8 @@ impl Decoration {
         self.offset = px.is_finite().then_some(px);
         self
     }
-    /// How far below the baseline an underline sits (`offset`); `None`, a
-    /// tenth of the font size.
+    /// How far below the baseline an underline sits (`offset`); `None`, as
+    /// CSS's `auto`.
     pub fn offset_px(self) -> Option<f32> {
         self.offset
     }

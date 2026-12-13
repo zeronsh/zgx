@@ -107,7 +107,12 @@ impl Source {
         Source::File(path.into())
     }
 
-    pub(crate) fn decode(&self) -> Result<Sound, Error> {
+    /// Decodes it whole, on the caller's thread: what [`Audio::load`]
+    /// does, with no engine (a host decoding before it has one).
+    ///
+    /// [`Audio::load`]: crate::Audio::load
+    #[doc(hidden)]
+    pub fn decode(&self) -> Result<Sound, Error> {
         let bytes = match self {
             Source::Bytes(bytes) => Cow::Borrowed(&**bytes),
             Source::File(path) => Cow::Owned(

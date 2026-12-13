@@ -4,16 +4,17 @@
 //! animation follows the scroll (exactly, eased, or smoothed over frames);
 //! without, it plays on entering and reverses on leaving (`repeat`).
 use super::{
-    api::ClipUd,
+    build::{self, Ctx},
     ease::Ease,
     engine::{Clip, Engine},
+    param::{Func, P, Targets, Tbl},
     target::Target,
 };
-use crate::{Vm, element::Element};
-use mlua::{Function, Lua, Table, UserData};
+use crate::element::Element;
+use mlua::{Lua, Table, UserData};
 use std::{
     cell::{Cell, RefCell},
-    rc::{Rc, Weak},
+    rc::Rc,
 };
 
 #[derive(Clone)]
@@ -80,13 +81,15 @@ fn threshold(text: &str) -> Result<(Edge, Edge), String> {
 }
 
 pub(crate) struct ScrollParams {
-    container: mlua::Value,
-    target: mlua::Value,
+    /// None: the target's nearest scroll container.
+    container: Option<Targets>,
+    /// None: the animation's first element.
+    target: Option<Targets>,
     enter: (Edge, Edge),
     leave: (Edge, Edge),
     sync: Sync,
     repeat: bool,
-    callbacks: [Option<Function>; 4],
+    callbacks: [Option<Func>; 4],
 }
 #[derive(Clone)]
 pub(crate) struct ScrollUd(pub Rc<ScrollParams>);
@@ -97,6 +100,54 @@ const LEAVE: usize = 1;
 const UPDATE: usize = 2;
 const SYNC: usize = 3;
 
+/// What `params` (a script's or an app's) link an animation to the scroll
+/// by, its container and target given.
+pub(crate) fn params(
+    params: &Tbl,
+    container: Option<Targets>,
+    target: Option<Targets>,
+) -> Result<ScrollParams, String> {
+    let text = |k: &str, d: &str| -> Result<String, String> {
+        match params.get(k) {
+            P::Nil => Ok(d.into()),
+            P::Str(s) => Ok(s.to_string()),
+            other => Err(format!("{k} is a text, not {}", other.type_name())),
+        }
+    };
+    let sync = match params.get("sync") {
+        P::Nil | P::Bool(false) => Sync::Off,
+        P::Bool(true) => Sync::Exact,
+        P::Num(n) if n >= 1. => Sync::Exact,
+        P::Num(n) => Sync::Smooth(n.clamp(0., 1.)),
+        P::Str(s) => Sync::Eased(Ease::parse(&s)?),
+        P::Ease(e) => Sync::Eased(e),
+        other => {
+            return Err(format!(
+                "sync is a boolean, number or ease, not {}",
+                other.type_name()
+            ));
+        }
+    };
+    let f = |names: [&str; 2]| match names.map(|n| params.get(n)) {
+        [P::Func(f), _] | [_, P::Func(f)] => Some(f),
+        _ => None,
+    };
+    Ok(ScrollParams {
+        container,
+        target,
+        enter: threshold(&text("enter", "end start")?)?,
+        leave: threshold(&text("leave", "start end")?)?,
+        sync,
+        repeat: !matches!(params.get("repeat"), P::Bool(false)),
+        callbacks: [
+            f(["onEnter", "on_enter"]),
+            f(["onLeave", "on_leave"]),
+            f(["onUpdate", "on_update"]),
+            f(["onSync", "on_sync"]),
+        ],
+    })
+}
+
 /// `anime.onScroll(params)`.
 pub(crate) fn on_scroll(lua: &Lua, params: Option<Table>) -> mlua::Result<ScrollUd> {
     crate::reloads::top_level(lua, "anime.onScroll");
@@ -104,53 +155,21 @@ pub(crate) fn on_scroll(lua: &Lua, params: Option<Table>) -> mlua::Result<Scroll
         Some(p) => p,
         None => lua.create_table()?,
     };
-    let text = |k: &str, d: &str| -> mlua::Result<String> {
-        Ok(params.get::<Option<String>>(k)?.unwrap_or_else(|| d.into()))
+    let targets = |k: &str| -> mlua::Result<Option<Targets>> {
+        Ok(match params.get::<mlua::Value>(k)? {
+            mlua::Value::Nil => None,
+            v => Some(Targets::Lua(super::script::value(v))),
+        })
     };
-    let sync = match params.get::<mlua::Value>("sync")? {
-        mlua::Value::Nil | mlua::Value::Boolean(false) => Sync::Off,
-        mlua::Value::Boolean(true) => Sync::Exact,
-        mlua::Value::Integer(n) => Sync::Smooth((n as f64).clamp(0., 1.)),
-        mlua::Value::Number(n) if n >= 1. => Sync::Exact,
-        mlua::Value::Number(n) => Sync::Smooth(n.clamp(0., 1.)),
-        mlua::Value::String(s) => {
-            Sync::Eased(Ease::parse(&s.to_string_lossy()).map_err(mlua::Error::runtime)?)
-        }
-        other => {
-            return Err(mlua::Error::runtime(format!(
-                "sync is a boolean, number or ease, not {}",
-                other.type_name()
-            )));
-        }
-    };
-    let f = |names: &[&str]| -> mlua::Result<Option<Function>> {
-        for n in names {
-            if let Some(f) = params.get::<Option<Function>>(*n)? {
-                return Ok(Some(f));
-            }
-        }
-        Ok(None)
-    };
-    Ok(ScrollUd(Rc::new(ScrollParams {
-        container: params.get("container")?,
-        target: params.get("target")?,
-        enter: threshold(&text("enter", "end start")?).map_err(mlua::Error::runtime)?,
-        leave: threshold(&text("leave", "start end")?).map_err(mlua::Error::runtime)?,
-        sync,
-        repeat: params.get::<Option<bool>>("repeat")?.unwrap_or(true),
-        callbacks: [
-            f(&["onEnter", "on_enter"])?,
-            f(&["onLeave", "on_leave"])?,
-            f(&["onUpdate", "on_update"])?,
-            f(&["onSync", "on_sync"])?,
-        ],
-    })))
+    let (container, target) = (targets("container")?, targets("target")?);
+    let made = self::params(&super::script::table(params), container, target)
+        .map_err(mlua::Error::runtime)?;
+    Ok(ScrollUd(Rc::new(made)))
 }
 
 struct Observer {
     clip: Rc<Clip>,
     params: Rc<ScrollParams>,
-    owner: Weak<Vm>,
     inside: Cell<bool>,
     progress: Cell<f64>,
     /// Smoothed progress and whether a ticker is easing toward the target.
@@ -159,11 +178,8 @@ struct Observer {
 }
 impl Observer {
     fn call(&self, which: usize) {
-        let (Some(f), Some(vm)) = (&self.params.callbacks[which], self.owner.upgrade()) else {
-            return;
-        };
-        if let Err(e) = vm.call::<()>(f, ClipUd(self.clip.clone())) {
-            vm.report(e);
+        if let Some(f) = &self.params.callbacks[which] {
+            f.clip(&self.clip);
         }
     }
     fn update(self: &Rc<Self>, progress: f64, engine: &Rc<Engine>) {
@@ -236,7 +252,6 @@ pub(crate) fn link(engine: &Rc<Engine>, clip: Rc<Clip>, params: Rc<ScrollParams>
     let observer = Rc::new(Observer {
         clip: clip.clone(),
         params: params.clone(),
-        owner: clip.owner.clone(),
         inside: Cell::new(false),
         progress: Cell::new(0.),
         shown: Cell::new(0.),
@@ -245,19 +260,19 @@ pub(crate) fn link(engine: &Rc<Engine>, clip: Rc<Clip>, params: Rc<ScrollParams>
     let (weak_engine, linked) = (Rc::downgrade(engine), Rc::new(RefCell::new(None)));
     let keep = linked.clone();
     engine.defer(Rc::new(move || {
-        let (Some(engine), Some(vm)) = (weak_engine.upgrade(), observer.owner.upgrade()) else {
+        let Some(engine) = weak_engine.upgrade() else {
             return true;
         };
-        if keep.borrow().is_some() {
+        let owner = &observer.clip.owner;
+        if keep.borrow().is_some() || !owner.alive() {
             return true;
         }
-        let ctx = super::build::Ctx {
-            lua: vm.lua.clone(),
-            vm,
+        let ctx = Ctx {
+            script: owner.vm(),
             engine: engine.clone(),
         };
-        let element_of = |v: &mlua::Value| -> Option<Rc<Element>> {
-            super::api::targets(&ctx, v.clone())
+        let element_of = |targets: &Targets| -> Option<Rc<Element>> {
+            build::targets(&ctx, targets)
                 .ok()?
                 .into_iter()
                 .find_map(|t| match t {
@@ -266,7 +281,9 @@ pub(crate) fn link(engine: &Rc<Engine>, clip: Rc<Clip>, params: Rc<ScrollParams>
                 })
         };
         // The target defaults to the animation's first element.
-        let target = if params.target.is_nil() {
+        let target = if let Some(target) = &params.target {
+            element_of(target)
+        } else {
             observer.clip.ensure_built();
             observer
                 .clip
@@ -277,15 +294,12 @@ pub(crate) fn link(engine: &Rc<Engine>, clip: Rc<Clip>, params: Rc<ScrollParams>
                     Target::Element(e) => Some(e.clone()),
                     _ => None,
                 })
-        } else {
-            element_of(&params.target)
         };
         let Some(target) = target else { return false };
         // The container defaults to the target's nearest scroll ancestor.
-        let container = if params.container.is_nil() {
-            nearest_scroll(&engine, &target)
-        } else {
-            element_of(&params.container)
+        let container = match &params.container {
+            Some(container) => element_of(container),
+            None => nearest_scroll(&engine, &target),
         };
         let Some(container) = container else {
             return false;
@@ -294,7 +308,9 @@ pub(crate) fn link(engine: &Rc<Engine>, clip: Rc<Clip>, params: Rc<ScrollParams>
             return false;
         };
         let (observer, engine2) = (observer.clone(), engine.clone());
-        let effect = engine.runtime.effect(move || {
+        // Whether it could place the target: not before the container is laid
+        // out (an app's animation links as soon as it is made, before layout).
+        let follow = Rc::new(move || -> bool {
             let scrolled = offset.get() as f64;
             // Positions in the scroll content: the content node moves with the
             // scroll, so the target's distance from it does not.
@@ -305,8 +321,11 @@ pub(crate) fn link(engine: &Rc<Engine>, clip: Rc<Clip>, params: Rc<ScrollParams>
             });
             let (Some(Some((content, c))), Some(t)) = (geometry, target.read(|s, id| s.bounds(id)))
             else {
-                return;
+                return true;
             };
+            if c.width == 0. && c.height == 0. {
+                return false;
+            }
             let (t_start, t_size, c_size) = if horizontal {
                 ((t.x - content.x) as f64, t.width as f64, c.width as f64)
             } else {
@@ -322,6 +341,19 @@ pub(crate) fn link(engine: &Rc<Engine>, clip: Rc<Clip>, params: Rc<ScrollParams>
                 ((scrolled - enter) / (leave - enter)).clamp(0., 1.)
             };
             observer.update(progress, &engine2);
+            true
+        });
+        let (retry, engine3) = (follow.clone(), engine.clone());
+        let effect = engine.runtime.effect(move || {
+            if !follow() {
+                // Tries again after the next few layouts; a container that
+                // stays empty waits for its scroll instead.
+                let (retry, tries) = (retry.clone(), Cell::new(0));
+                engine3.tick_with(Rc::new(move |_| {
+                    tries.set(tries.get() + 1);
+                    !retry() && tries.get() < 3
+                }));
+            }
         });
         *keep.borrow_mut() = Some(effect);
         true

@@ -590,6 +590,21 @@ impl ThemeScope {
     pub fn text(&self, token: TextToken) -> Arc<str> {
         self.get(token).text().unwrap_or_else(|| "".into())
     }
+    /// Whether `token` here is a built-in theme's own: no app theme, system
+    /// value or override sets it.
+    pub(crate) fn is_built_in(&self, token: impl Into<TokenId>) -> bool {
+        let id = token.into();
+        let exprs = self.exprs.borrow();
+        let Some(Some(expr)) = exprs.get(id.index()) else {
+            return false;
+        };
+        builtins().iter().any(|theme| {
+            theme
+                .tokens
+                .iter()
+                .any(|entry| entry.id == id && Arc::ptr_eq(&entry.expr, expr))
+        })
+    }
     /// Whether a theme or a declaration defines the token here.
     pub fn is_defined(&self, token: impl Into<TokenId>) -> bool {
         self.exprs

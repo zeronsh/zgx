@@ -24,8 +24,8 @@ pub(crate) struct Stagger {
     pub axis: Option<char>,
     pub total: Option<usize>,
     /// Script-provided index per target (`use`).
-    pub index: Option<mlua::Function>,
-    pub modifier: Option<mlua::Function>,
+    pub index: Option<super::param::Func>,
+    pub modifier: Option<super::param::Func>,
     /// Distances per index, computed once for a target count.
     cache: RefCell<Option<(usize, Vec<f64>, f64)>>,
 }
@@ -42,8 +42,8 @@ impl Stagger {
         grid: Option<(usize, usize)>,
         axis: Option<char>,
         total: Option<usize>,
-        index: Option<mlua::Function>,
-        modifier: Option<mlua::Function>,
+        index: Option<super::param::Func>,
+        modifier: Option<super::param::Func>,
     ) -> Self {
         Self {
             value,

@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.89"
 name = "zgx-cosmic-text"
-version = "0.19.16"
+version = "0.20.1"
 authors = ["Jeremy Soller <jeremy@system76.com>"]
 build = false
 autolib = false
@@ -31,6 +31,11 @@ homepage = "https://github.com/pop-os/cosmic-text"
 features = ["vi"]
 
 [features]
+# zgx: COLRv1 colour glyphs painted from their paint graphs (`colr_v1`).
+colr-v1 = [
+    "swash",
+    "dep:tiny-skia",
+]
 default = [
     "std",
     "swash",
@@ -98,7 +103,7 @@ version = "0.23"
 default-features = false
 
 [dependencies.harfrust]
-version = "0.5.5"
+version = "0.5.6"
 path = "../harfrust"
 default-features = false
 package = "zgx-harfrust"
@@ -134,15 +139,17 @@ default-features = false
 version = "1.2.2"
 
 [dependencies.skrifa]
-version = "0.40.0"
+version = "0.40.1"
+path = "../skrifa"
 default-features = false
+package = "zgx-skrifa"
 
 [dependencies.smol_str]
 version = "0.3.2"
 default-features = false
 
 [dependencies.swash]
-version = "0.2.11"
+version = "0.2.13"
 package = "zgx-swash"
 path = "../swash"
 features = [
@@ -159,6 +166,15 @@ optional = true
 [dependencies.sys-locale]
 version = "0.3.2"
 optional = true
+
+[dependencies.tiny-skia]
+version = "0.12.0"
+features = [
+    "std",
+    "simd",
+]
+optional = true
+default-features = false
 
 [dependencies.unicode-bidi]
 version = "0.3.18"
@@ -182,8 +198,6 @@ version = "0.8.1"
 features = ["cargo_bench_support"]
 default-features = false
 
-[dev-dependencies.tiny-skia]
-version = "0.11.4"
 
 [profile.test]
 opt-level = 1

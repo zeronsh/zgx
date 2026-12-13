@@ -491,7 +491,8 @@ fn step(ui: &Ui, view: &Rc<Elastic>, now: Instant) -> bool {
         view.snap();
         return true;
     }
-    if view.next.get().is_none_or(|next| next > now) {
+    let jitter = ui.refresh_interval() / 4;
+    if view.next.get().is_none_or(|next| next > now + jitter) {
         return false;
     }
     let Some((from, speed, since)) = view.spring.get() else {

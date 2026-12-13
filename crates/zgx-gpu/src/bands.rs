@@ -805,7 +805,7 @@ impl GpuRenderer {
             pass.set_bind_group(2, points, &[]);
         }
         let quads = &self.context.inner.quads;
-        pass.set_pipeline(quads.get(crate::Shading::Full));
+        pass.set_pipeline(quads.get(crate::Shading::Plain));
         let kept = self.kept_now();
         for (region, (x, y, w, h)) in &band.regions {
             pass.set_scissor_rect(*x, *y, *w, *h);

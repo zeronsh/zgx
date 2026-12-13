@@ -303,10 +303,9 @@ impl NativeHost {
         scale: f32,
         zoom: f32,
     ) -> Result<Vec<Rect>, zgx_gpu::GpuError> {
-        // Frames go with native geometry, in one transaction, while there is any.
-        renderer.present_with_native_views(self.active());
         // Unsupported (no runtime, no surfaces): native nodes paint placeholders.
         if !self.active() || !self.natives.supported() {
+            renderer.present_with_native_views(false);
             return Ok(Vec::new());
         }
         if self.surfaces.is_none() {
@@ -337,6 +336,7 @@ impl NativeHost {
                 Err(error) => {
                     eprintln!("zgx: native views unavailable: {error}");
                     self.natives.set_supported(false);
+                    renderer.present_with_native_views(false);
                     return Ok(Vec::new());
                 }
             }
@@ -345,6 +345,12 @@ impl NativeHost {
         let (split, damage) =
             PlaneSplit::compute(scene, &self.natives.shown_nodes(scene), &self.split);
         let split = Rc::new(split);
+        // Frames go with native geometry in one transaction only while a native
+        // view actually shows (`!split.is_empty()`). When the last native view
+        // unmounts or hides, `moved` still schedules `present_plain_for(SYNCED)`
+        // for the transitional commit, and `with_natives` clears immediately so
+        // `CAMetalLayer` drawables resume once no native view is visible.
+        renderer.present_with_native_views(!split.is_empty());
         let surfaces = self.surfaces.as_mut().expect("made above");
         // A new zoom moves every view without the split changing.
         let rezoomed = self.zoom != zoom;
@@ -425,7 +431,7 @@ impl NativeHost {
     /// Open the transaction a frame's planes and native geometry commit in.
     pub fn begin(&self) -> Option<platform::Transaction> {
         #[cfg(target_os = "macos")]
-        return self.active().then(macos::Transaction::begin);
+        return (self.active() || self.pending).then(macos::Transaction::begin);
         // Also for the frame that takes the last page out (DirectComposition
         // shows nothing until it commits, where Core Animation commits itself).
         #[cfg(all(windows, feature = "webview2"))]

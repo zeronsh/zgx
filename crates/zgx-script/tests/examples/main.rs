@@ -11,6 +11,8 @@ mod channels_example;
 mod chat_example;
 #[path = "../code_editor_example.rs"]
 mod code_editor_example;
+#[path = "../composed_example.rs"]
+mod composed_example;
 #[path = "../dashboard_example.rs"]
 mod dashboard_example;
 #[path = "../example_scripts.rs"]

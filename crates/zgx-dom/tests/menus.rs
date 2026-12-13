@@ -79,7 +79,7 @@ fn a_views_context_menu_opens_at_the_pointer() {
                 .child(text("Right-click me")),
         ),
     );
-    let target = find(&host, "[data-id=target]");
+    let target = find(&host, "[id=target]");
     let (browser_menu, x, y) = secondary_click(&target);
     assert!(!browser_menu, "its menu takes the place of the browser's");
     assert_eq!(chosen.borrow()[0], "asked 100,30");
@@ -113,7 +113,7 @@ fn no_entries_leave_the_browsers_menu() {
                 .child(text("Nothing")),
         ),
     );
-    let (browser_menu, _, _) = secondary_click(&find(&host, "[data-id=target]"));
+    let (browser_menu, _, _) = secondary_click(&find(&host, "[id=target]"));
     assert!(browser_menu);
     assert!(open_menu().is_none());
     mounted.unmount();
@@ -185,7 +185,7 @@ fn rows_stamped_from_a_template_keep_their_context_menus() {
         )),
     );
     // Rows after the first two are stamped from a template.
-    let (browser_menu, _, _) = secondary_click(&find(&host, "[data-id=row4]"));
+    let (browser_menu, _, _) = secondary_click(&find(&host, "[id=row4]"));
     assert!(!browser_menu);
     assert_eq!(open_menu().unwrap().text_content().unwrap(), "Row 4's");
     mounted.unmount();
@@ -237,7 +237,7 @@ async fn context_menu_open_says_whether_the_menu_shows() {
                 .child(text("Right-click me")),
         ),
     );
-    let target = find(&host, "[data-id=target]");
+    let target = find(&host, "[id=target]");
     secondary_click(&target);
     assert!(open.get(), "true as it opens");
     let menu = open_menu().expect("a menu showing");

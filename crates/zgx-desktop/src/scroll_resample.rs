@@ -141,6 +141,12 @@ impl ScrollResampler {
     pub fn wheel_only(&self) -> bool {
         self.wheel != (0., 0.) && self.received == self.applied
     }
+    /// When the most recent scroll input arrived, for `input_to_shown` latency
+    /// telemetry.
+    #[cfg(target_os = "macos")]
+    pub fn last_input(&self) -> Option<Instant> {
+        self.last_input
+    }
     /// A gesture is under way: refreshes should keep coming at full rate.
     pub fn active(&self, now: Instant) -> bool {
         self.pending()

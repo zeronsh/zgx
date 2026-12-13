@@ -1,0 +1,79 @@
+name: Direct3D 11 shaders
+run-name: Direct3D 11 shaders for ${{ inputs.ref }}
+# Manual only: FXC's bytecode (crates/zgx-gpu/src/dxbc/) of a ref's shaders,
+# for a pull request that changes a shader, without a whole CI run. FXC is
+# Windows' alone; this runs only the `d3d11_frame` tests on one hosted
+# Windows runner, and uploads each stale file as the `d3d11-dxbc` artifact,
+# the one CI's windows-d3d11 job keeps when they are stale:
+#
+#   gh workflow run d3d11-dxbc.yml -f ref=2728            # a pull request
+#   gh workflow run d3d11-dxbc.yml -f ref=my-branch       # a branch or a SHA
+#   gh run download <run> -n d3d11-dxbc -D crates/zgx-gpu/src
+#
+# The artifact holds the files under their paths in src/ (dxbc/*.dxbc, the
+# translated HLSL). No secrets: a pull request's code runs here as it would
+# in a fork's CI run.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Pull request number, branch or SHA"
+        required: true
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+jobs:
+  dxbc:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Which ref
+        id: ref
+        shell: bash
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          if [[ $REF =~ ^[0-9]+$ ]]; then REF="refs/pull/$REF/head"; fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      # The windows job's cache, read only.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: "false"
+      # The test writes each stale file to ZGX_SHADER_OUT and fails, naming
+      # them; a failure that wrote nothing is a real one.
+      - name: Compile the shaders with FXC
+        shell: bash
+        env:
+          ZGX_SHADER_OUT: ${{ runner.temp }}\zgx-d3d11-dxbc
+        run: |
+          status=0
+          cargo test -p zgx-gpu --features d3d11 --lib --locked -- d3d11_frame || status=$?
+          sha=$(git rev-parse HEAD)
+          if [ -d "$ZGX_SHADER_OUT" ] && [ -n "$(ls -A "$ZGX_SHADER_OUT")" ]; then
+            {
+              echo "### Stale shaders of $sha, in the d3d11-dxbc artifact"
+              echo
+              echo '`gh run download '"$GITHUB_RUN_ID"' -n d3d11-dxbc -D crates/zgx-gpu/src`'
+              echo
+              (cd "$ZGX_SHADER_OUT" && find . -type f | sed 's|^\./|- |' | sort)
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$status" = 0 ]; then
+            echo "### $sha's shaders are up to date: nothing to fetch" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::the d3d11_frame tests failed without a stale shader: a real failure"
+            exit "$status"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: d3d11-dxbc
+          retention-days: 7
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}\zgx-d3d11-dxbc

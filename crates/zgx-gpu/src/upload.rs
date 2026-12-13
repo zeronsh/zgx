@@ -621,12 +621,14 @@ pub(crate) fn init_buffer(
 /// the CPU in place (`write_texels`). No upload pass, so no command buffer of
 /// its own: the driver keeps memory for as many command buffers as were ever
 /// alive at once, for good. Made through the HAL, wgpu takes it as
-/// initialized and never clears it first either.
+/// initialized and never clears it first either. `levels`: its mip levels
+/// (an image drawn smaller than it is held, `GpuRenderer::mip_image`).
 #[cfg(target_os = "macos")]
 pub(crate) fn shared_texture(
     device: &wgpu::Device,
     width: u32,
     height: u32,
+    levels: u32,
     label: &str,
 ) -> wgpu::Texture {
     use objc2_metal::{
@@ -647,14 +649,16 @@ pub(crate) fn shared_texture(
     };
     descriptor.setUsage(MTLTextureUsage::ShaderRead);
     descriptor.setStorageMode(MTLStorageMode::Shared);
+    // SAFETY: At most the levels a texture this size has (`mip_levels`).
+    unsafe { descriptor.setMipmapLevelCount(levels as usize) };
     let metal = hal
         .raw_device()
         .newTextureWithDescriptor(&descriptor)
         .expect("a shared texture");
     drop(hal);
     // SAFETY: Metal made this texture on this device, in `FORMAT`, this size,
-    // one mip level and layer, readable by shaders as the descriptor says;
-    // wgpu takes ownership of it. It takes it as initialized too: texels not
+    // `levels` mip levels and one layer, readable by shaders as the
+    // descriptor says; wgpu takes ownership of it. It takes it as initialized too: texels not
     // yet written are only ever read as pixels.
     unsafe {
         let raw = wgpu::hal::metal::Device::texture_from_raw(
@@ -662,7 +666,7 @@ pub(crate) fn shared_texture(
             crate::FORMAT,
             MTLTextureType::Type2D,
             1,
-            1,
+            levels,
             wgpu::hal::CopyExtent {
                 width,
                 height,
@@ -678,7 +682,7 @@ pub(crate) fn shared_texture(
                     height,
                     depth_or_array_layers: 1,
                 },
-                mip_level_count: 1,
+                mip_level_count: levels,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: crate::FORMAT,
@@ -777,12 +781,13 @@ pub(crate) fn may_compress(texture: &wgpu::Texture) -> bool {
 }
 
 /// Write premultiplied RGBA texels (reordered in place to the texture's
-/// BGRA) to `(x, y, width, height)` of a `shared_texture`. No submission may
-/// still read that region: the caller writes only cells no submitted frame
-/// samples.
+/// BGRA) to `(x, y, width, height)` of mip `level` of a `shared_texture`. No
+/// submission may still read that region: the caller writes only cells no
+/// submitted frame samples.
 #[cfg(target_os = "macos")]
 pub(crate) fn write_texels(
     texture: &wgpu::Texture,
+    level: u32,
     (x, y, width, height): (u32, u32, u32, u32),
     rgba: &mut [u8],
 ) {
@@ -790,8 +795,9 @@ pub(crate) fn write_texels(
     // Metal copies on the CPU, unchecked: these keep it in both buffers.
     assert_eq!(rgba.len() as u64, u64::from(width) * u64::from(height) * 4);
     assert!(
-        u64::from(x) + u64::from(width) <= u64::from(texture.width())
-            && u64::from(y) + u64::from(height) <= u64::from(texture.height()),
+        level < texture.mip_level_count()
+            && u64::from(x) + u64::from(width) <= u64::from((texture.width() >> level).max(1))
+            && u64::from(y) + u64::from(height) <= u64::from((texture.height() >> level).max(1)),
         "texels within the texture"
     );
     // RGBA to the texture's BGRA: red and blue swapped a pixel a word.
@@ -812,15 +818,15 @@ pub(crate) fn write_texels(
             depth: 1,
         },
     };
-    // SAFETY: A region within a shared texture's bounds (asserted above), of
-    // a BGRA8 texture, from `rgba` holding `height` rows of `width * 4`
-    // bytes (asserted); the caller writes only cells no submitted frame
-    // samples.
+    // SAFETY: A region within a level of a shared texture's bounds (asserted
+    // above), of a BGRA8 texture, from `rgba` holding `height` rows of
+    // `width * 4` bytes (asserted); the caller writes only cells no submitted
+    // frame samples.
     unsafe {
         hal.raw_handle()
             .replaceRegion_mipmapLevel_withBytes_bytesPerRow(
                 region,
-                0,
+                level as usize,
                 std::ptr::NonNull::from(&mut *rgba).cast(),
                 (width * 4) as usize,
             )

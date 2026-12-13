@@ -117,6 +117,34 @@ impl UserData for PathUd {
             })?;
             Ok(this)
         });
+        // `other`'s segments, after these: `other` is fixed as drawing it
+        // would fix it.
+        methods.add_function(
+            "append",
+            |_, (this, other): (mlua::AnyUserData, mlua::AnyUserData)| {
+                let other = other.borrow::<PathUd>()?.path()?;
+                this.borrow::<PathUd>()?.with(|b| {
+                    b.append(&other);
+                })?;
+                Ok(this)
+            },
+        );
+        // Every point, those added before too, mapped by `{ a, b, c, d, e, f }`
+        // (SVG's `matrix`) as it's built, after any transform already given.
+        methods.add_function(
+            "transform",
+            |_, (this, matrix): (mlua::AnyUserData, Vec<f32>)| {
+                let [a, b, c, d, tx, ty] = matrix[..] else {
+                    return Err(mlua::Error::runtime(
+                        "a path's `transform` is six numbers, { a, b, c, d, e, f }",
+                    ));
+                };
+                this.borrow::<PathUd>()?.with(|p| {
+                    p.transform(Affine { a, b, c, d, tx, ty });
+                })?;
+                Ok(this)
+            },
+        );
     }
 }
 
@@ -605,11 +633,14 @@ pub(crate) fn install(lua: &Lua, ui: &Table) -> mlua::Result<()> {
     )?;
     ui.set(
         "linear",
-        lua.create_function(|_, (x1, y1, x2, y2, stops): (f32, f32, f32, f32, Table)| {
-            Brush::linear(Point::new(x1, y1), Point::new(x2, y2), even_stops(&stops)?)
-                .map(BrushUd)
-                .map_err(mlua::Error::runtime)
-        })?,
+        lua.create_function(
+            |_, (x1, y1, x2, y2, stops, options): (f32, f32, f32, f32, Table, Option<Table>)| {
+                let stops = gradient_stops(&stops, options.as_ref())?;
+                Brush::linear(Point::new(x1, y1), Point::new(x2, y2), stops)
+                    .map(BrushUd)
+                    .map_err(mlua::Error::runtime)
+            },
+        )?,
     )?;
     ui.set(
         "radial",
@@ -622,7 +653,7 @@ pub(crate) fn install(lua: &Lua, ui: &Table) -> mlua::Result<()> {
                 let placed = Affine::scale(r, ry)
                     .then(Affine::translation(cx, cy))
                     .then(gradient_transform(options.as_ref())?);
-                Brush::radial(placed, even_stops(&stops)?)
+                Brush::radial(placed, gradient_stops(&stops, options.as_ref())?)
                     .map(BrushUd)
                     .map_err(mlua::Error::runtime)
             },
@@ -639,7 +670,7 @@ pub(crate) fn install(lua: &Lua, ui: &Table) -> mlua::Result<()> {
                 let placed = Affine::rotation(angle.to_radians())
                     .then(Affine::translation(cx, cy))
                     .then(gradient_transform(options.as_ref())?);
-                Brush::conic(placed, even_stops(&stops)?)
+                Brush::conic(placed, gradient_stops(&stops, options.as_ref())?)
                     .map(BrushUd)
                     .map_err(mlua::Error::runtime)
             },
@@ -770,8 +801,11 @@ fn measuring(fonts: &Fonts) -> Rc<RefCell<zgx::scene::Scene>> {
 fn measuring(_: &Fonts) -> Rc<RefCell<zgx::scene::Scene>> {
     Rc::new(RefCell::new(zgx::scene::Scene::new(1., 1.)))
 }
-/// The text rasterizer `ui.render_canvas`'s threads share: the system's
-/// fonts and the app's, loaded again when the app's change.
+/// The text rasterizer `ui.render_canvas`'s pictures draw with, kept
+/// between them with the fonts it has (the system's and the app's): taken
+/// for a picture and given back after, never held while one draws, so
+/// pictures made at once draw at once. A picture that finds none in its
+/// fonts makes its own; one is kept.
 #[cfg(not(target_arch = "wasm32"))]
 static TEXT: std::sync::Mutex<Option<(Fonts, zgx_gpu::text::CpuTextRaster)>> =
     std::sync::Mutex::new(None);
@@ -876,36 +910,38 @@ impl Render {
     /// the 32 MiB a picture given back to the script may take otherwise.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn make(self, for_file: bool) -> Result<Made, String> {
-        let image = {
-            let mut held = TEXT.lock().unwrap_or_else(|e| e.into_inner());
-            if !held
-                .as_ref()
-                .is_some_and(|(had, _)| same_fonts(had, &self.fonts))
-            {
-                let mut text = zgx_gpu::text::CpuTextRaster::default();
-                each_font(&self.fonts, |font| text.register_font(font));
-                *held = Some((self.fonts, text));
+        // Taken, not locked while it draws: locked for the whole of a big
+        // picture (seconds), it kept every other script's waiting.
+        let kept = TEXT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_if(|(had, _)| same_fonts(had, &self.fonts));
+        let (fonts, mut text) = kept.unwrap_or_else(|| {
+            let mut text = zgx_gpu::text::CpuTextRaster::default();
+            each_font(&self.fonts, |font| text.register_font(font));
+            (self.fonts.clone(), text)
+        });
+        let (canvas, view, background) = (&self.canvas, self.view, self.background);
+        let (width, height, scale) = (self.width, self.height, self.scale);
+        let image = match for_file {
+            true => zgx_gpu::canvas::picture_up_to(
+                canvas,
+                view,
+                width,
+                height,
+                scale,
+                background,
+                &mut text,
+                zgx_gpu::canvas::FILE_BUDGET,
+            ),
+            false => {
+                zgx_gpu::canvas::picture(canvas, view, width, height, scale, background, &mut text)
             }
-            let text = &mut held.as_mut().expect("made just now").1;
-            let (canvas, view, background) = (&self.canvas, self.view, self.background);
-            let (width, height, scale) = (self.width, self.height, self.scale);
-            match for_file {
-                true => zgx_gpu::canvas::picture_up_to(
-                    canvas,
-                    view,
-                    width,
-                    height,
-                    scale,
-                    background,
-                    text,
-                    zgx_gpu::canvas::FILE_BUDGET,
-                ),
-                false => {
-                    zgx_gpu::canvas::picture(canvas, view, width, height, scale, background, text)
-                }
-            }
-            .map_err(|e| e.0)?
         };
+        // Given back, over one in other fonts (the app's changed) or one
+        // another picture gave back meanwhile.
+        *TEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some((fonts, text));
+        let image = image.map_err(|e| e.0)?;
         let bytes = encode(&image, self.format).map_err(|e| e.0)?;
         Ok(Made {
             bytes,
@@ -1074,15 +1110,26 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 /// A gradient's colours, spread evenly from offset 0 to 1.
-fn even_stops(stops: &Table) -> mlua::Result<Vec<GradientStop>> {
+/// A gradient's colours, spread evenly or at its `offsets` option (0 to 1,
+/// in order, one a colour).
+fn gradient_stops(stops: &Table, options: Option<&Table>) -> mlua::Result<Vec<GradientStop>> {
     let colors: Vec<mlua::Value> = stops.sequence_values().collect::<mlua::Result<_>>()?;
+    let offsets = options
+        .map(|o| o.get::<Option<Vec<f32>>>("offsets"))
+        .transpose()?
+        .flatten();
+    if offsets.as_ref().is_some_and(|o| o.len() != colors.len()) {
+        return Err(mlua::Error::runtime(
+            "a gradient's `offsets` are one a colour",
+        ));
+    }
     let n = colors.len().max(2) - 1;
     colors
         .iter()
         .enumerate()
         .map(|(i, c)| {
             Ok(GradientStop {
-                offset: i as f32 / n as f32,
+                offset: offsets.as_ref().map_or(i as f32 / n as f32, |o| o[i]),
                 color: color(c)?,
             })
         })
@@ -1106,4 +1153,67 @@ fn gradient_transform(options: Option<&Table>) -> mlua::Result<Affine> {
         ));
     };
     Ok(Affine { a, b, c, d, tx, ty })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    /// A `size`-point square picture of `blurs` big shadows.
+    fn render(size: f32, blurs: usize) -> Render {
+        let mut canvas = Canvas::new();
+        let square = zgx::scene::Rect::new(10., 10., size - 20., size - 20.);
+        for _ in 0..blurs {
+            canvas.shadow(
+                Path::rectangle(square),
+                SHADOW,
+                Point::new(0., 8.),
+                400.,
+                0.,
+            );
+        }
+        let view = zgx::scene::CanvasView {
+            scale: 1.,
+            x: 0.,
+            y: 0.,
+        };
+        Render {
+            canvas,
+            view,
+            width: size,
+            height: size,
+            scale: 1.,
+            background: None,
+            fonts: Vec::new(),
+            format: Format::Png,
+        }
+    }
+
+    #[test]
+    fn a_small_picture_is_made_while_a_big_one_draws() {
+        // The kept rasterizer was locked for the whole of a picture: one
+        // asked for while a big one drew (seconds) waited for it, though
+        // the work pool had threads to spare. Small drawings of the
+        // `render_canvas` tests waited 5 to 8 s behind the big ones there,
+        // past their 10 s on a loaded runner (Dec 9).
+        render(4., 0).make(false).unwrap();
+        let big = std::thread::spawn(|| render(2000., 2).make(false).map(|made| made.width));
+        // Drawing: it has taken the kept rasterizer, and left the lock.
+        loop {
+            assert!(
+                !big.is_finished(),
+                "the rasterizer was locked while a picture drew"
+            );
+            if TEXT.try_lock().is_ok_and(|kept| kept.is_none()) {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        render(4., 0).make(false).unwrap();
+        assert!(
+            !big.is_finished(),
+            "the small picture waited for the big one"
+        );
+        assert_eq!(big.join().unwrap(), Ok(2000));
+    }
 }

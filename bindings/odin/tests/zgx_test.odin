@@ -2,12 +2,14 @@
 //
 //	bindings/odin/build.sh
 //	odin test bindings/odin/tests -collection:lib=bindings/odin \
-//	  -collection:foreign=bindings/odin/foreign
+//	  -collection:foreign=bindings/odin/zgx/foreign
 package zgx_test
 
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 import ui "lib:zgx"
+import notes "../examples/notes"
 
 add_one :: proc(n: ui.Int) {ui.add(n, 1)}
 
@@ -111,7 +113,7 @@ Size :: enum {
 a_recipe_styles_an_element_by_its_options :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
-	style := ui.recipe2(Tone, Size,
+	style := ui.variants2(Tone, Size,
 		base = {ui.px(4)},
 		a = {.Primary = {ui.bg(.Accent)}, .Ghost = {ui.hover({ui.px(20)})}},
 		b = {.Small = {ui.h(20)}, .Large = {ui.h(40)}},
@@ -144,7 +146,7 @@ a_recipe_styles_an_element_by_its_options :: proc(t: ^testing.T) {
 a_state_picks_an_option_and_the_element_follows :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
-	style := ui.recipe(Size, base = {}, options = {.Small = {ui.h(20)}, .Large = {ui.h(40)}})
+	style := ui.variants(Size, base = {}, options = {.Small = {ui.h(20)}, .Large = {ui.h(40)}})
 	defer ui.release_recipe(style)
 	size := ui.state(int(Size.Small))
 	ui.mount(h, ui.column({ui.items(.Start), ui.button({ui.variant(style, size), "sized"})}))
@@ -266,4 +268,226 @@ computed_values_follow_what_they_read :: proc(t: ^testing.T) {
 	ui.release_computed(doubled)
 	ui.set(count_for_twice, 5)
 	testing.expect(t, ui.has_text(h, "Twice: 42"))
+}
+
+saved_note :: proc() -> ui.Node {return ui.text({"Saved?"})}
+shout :: proc(s: string) -> string {return "Loud title"}
+hide :: proc(_: bool) -> bool {return true}
+let_go: int
+counted_note :: proc(n: ^int) -> ui.Node {return ui.text({"Counted"})}
+count_free :: proc(n: ^int) {n^ += 1}
+
+@(test)
+an_owner_adds_filters_and_takes_it_all_back :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.text({ui.id("title"), "Title"}),
+		ui.text({ui.class("note"), "A note"}),
+		ui.button({ui.id("save"), "Save"}),
+	}))
+	// Made after the tree mounted: what it adds applies at once.
+	tools := ui.owner("tools")
+	testing.expect_value(t, ui.contribute(tools, "#save", .After, saved_note), ui.Compose_Error.None)
+	testing.expect_value(t, ui.contribute(tools, "#title", .Before, counted_note, &let_go, count_free), ui.Compose_Error.None)
+	testing.expect_value(t, ui.filter(tools, "#title", "text", shout), ui.Compose_Error.None)
+	testing.expect_value(t, ui.filter(tools, ".note", "hidden", hide), ui.Compose_Error.None)
+	testing.expect(t, ui.has_text(h, "Saved?"))
+	testing.expect(t, ui.has_text(h, "Counted"))
+	testing.expect(t, ui.has_text(h, "Loud title"))
+	note, _ := ui.bounds(h, "A note")
+	testing.expect_value(t, note[2], 0)
+
+	testing.expect_value(t, ui.filter(tools, "#title", "colour", shout), ui.Compose_Error.Bad_Prop)
+	testing.expect_value(t, ui.contribute(tools, "", .After, saved_note), ui.Compose_Error.Bad_Target)
+
+	testing.expect_value(t, ui.retract(tools), ui.Compose_Error.None)
+	testing.expect_value(t, let_go, 1)
+	testing.expect(t, !ui.has_text(h, "Saved?"))
+	testing.expect(t, ui.has_text(h, "Title"))
+	note, _ = ui.bounds(h, "A note")
+	testing.expect(t, note[2] > 0)
+	testing.expect_value(t, ui.retract(tools), ui.Compose_Error.Stale_Owner)
+}
+
+first_note :: proc() -> ui.Node {return ui.text({"First"})}
+last_note :: proc() -> ui.Node {return ui.text({"Last"})}
+
+@(test)
+an_owner_adds_first_and_last_children_and_removes_an_element :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.row({ui.id("bar"), ui.text({"Middle"})}),
+		ui.text({ui.class("note"), "A note"}),
+	}))
+	tools := ui.owner("inside")
+	testing.expect_value(t, ui.contribute(tools, "#bar", .Prepend, first_note), ui.Compose_Error.None)
+	testing.expect_value(t, ui.contribute(tools, "#bar", .Append, last_note), ui.Compose_Error.None)
+	testing.expect_value(t, ui.contribute(tools, ".note", .Remove, saved_note), ui.Compose_Error.None)
+	first, _ := ui.bounds(h, "First")
+	middle, _ := ui.bounds(h, "Middle")
+	last, _ := ui.bounds(h, "Last")
+	testing.expect(t, first[0] < middle[0] && middle[0] < last[0])
+	note, _ := ui.bounds(h, "A note")
+	testing.expect_value(t, note[2], 0)
+	testing.expect(t, !ui.has_text(h, "Saved?"))
+
+	testing.expect_value(t, ui.retract(tools), ui.Compose_Error.None)
+	testing.expect(t, !ui.has_text(h, "First"))
+	note, _ = ui.bounds(h, "A note")
+	testing.expect(t, note[2] > 0)
+}
+
+card :: proc(el: ui.Node) -> ui.Node {return ui.column({ui.text({"Card"}), el})}
+outer :: proc(el: ui.Node) -> ui.Node {return ui.column({ui.text({"Outer"}), el})}
+
+@(test)
+owners_wrap_an_element_and_stack_by_priority :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.text({ui.id("title"), "Title"}),
+		ui.text({"Below"}),
+	}))
+	inner, out := ui.owner("card"), ui.owner("outer")
+	testing.expect_value(t, ui.contribute(out, "#title", .Wrap, outer, priority = 1), ui.Compose_Error.None)
+	testing.expect_value(t, ui.contribute(inner, "#title", .Wrap, card), ui.Compose_Error.None)
+	testing.expect_value(t, ui.contribute(inner, "#title", .After, card), ui.Compose_Error.Bad_Prop)
+	o, _ := ui.bounds(h, "Outer")
+	c, _ := ui.bounds(h, "Card")
+	title, _ := ui.bounds(h, "Title")
+	below, _ := ui.bounds(h, "Below")
+	testing.expect(t, o[1] < c[1] && c[1] < title[1] && title[1] < below[1])
+
+	testing.expect_value(t, ui.retract(inner), ui.Compose_Error.None)
+	testing.expect(t, !ui.has_text(h, "Card") && ui.has_text(h, "Outer"))
+	testing.expect_value(t, ui.retract(out), ui.Compose_Error.None)
+	testing.expect(t, !ui.has_text(h, "Outer"))
+	title, _ = ui.bounds(h, "Title")
+	testing.expect(t, title[2] > 0)
+}
+
+wide :: proc(w: f64) -> f64 {return 0 if w != w else w * 2} // given the element's own (NaN: none)
+let_clicks_through: bool
+gate :: proc() -> bool {return let_clicks_through}
+
+@(test)
+an_owner_filters_a_style_and_a_click :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	clicks := ui.state(0)
+	ui.mount(h, ui.column({ui.button({ui.id("go"), ui.w(60), ui.on_click(add_one, clicks), "Go"})}))
+	gatekeeper := ui.owner("gatekeeper")
+	testing.expect_value(t, ui.filter(gatekeeper, "#go", "w", wide), ui.Compose_Error.None)
+	testing.expect_value(t, ui.filter(gatekeeper, "#go", "on_click", gate), ui.Compose_Error.None)
+	testing.expect_value(t, ui.filter(gatekeeper, "#go", "w", gate), ui.Compose_Error.Bad_Prop)
+	go, _ := ui.bounds(h, "Go", 1)
+	testing.expect_value(t, go[2], 120)
+	testing.expect(t, ui.click(h, "Go"))
+	testing.expect_value(t, ui.get(clicks), 0)
+	let_clicks_through = true
+	testing.expect(t, ui.click(h, "Go"))
+	testing.expect_value(t, ui.get(clicks), 1)
+	testing.expect_value(t, ui.retract(gatekeeper), ui.Compose_Error.None)
+	go, _ = ui.bounds(h, "Go", 1)
+	testing.expect_value(t, go[2], 60)
+}
+
+// Tests run on threads of their own: each its own list.
+on_submitted :: proc(into: ^[dynamic]string, text: string) {append(into, strings.clone(text))}
+
+@(test)
+an_input_types_into_its_state_and_submits_on_enter :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	submitted: [dynamic]string
+	defer {for s in submitted {delete(s)}; delete(submitted)}
+	typed := ui.state("")
+	ui.mount(h, ui.column({
+		ui.input({typed, ui.label("Name"), ui.placeholder("Your name"), ui.on_submit(on_submitted, &submitted)}),
+		ui.text({"Typed: ", typed}),
+	}))
+	testing.expect(t, ui.type_text(h, "Ada"))
+	testing.expect_value(t, ui.get(typed), "Ada")
+	testing.expect(t, ui.has_text(h, "Typed: Ada"))
+	testing.expect_value(t, len(submitted), 0)
+	testing.expect(t, ui.type_text(h, " L\n"))
+	testing.expect_value(t, len(submitted), 1)
+	if len(submitted) == 1 {testing.expect_value(t, submitted[0], "Ada L")}
+	// Set from the app: the input shows it.
+	ui.set(typed, "Grace")
+	testing.expect(t, ui.has_text(h, "Typed: Grace"))
+	testing.expect(t, ui.type_text(h, "\n"))
+	if len(submitted) == 2 {testing.expect_value(t, submitted[1], "Grace")}
+}
+
+@(test)
+a_textarea_keeps_enter_and_submits_on_command_enter_only :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	submitted: [dynamic]string
+	defer {for s in submitted {delete(s)}; delete(submitted)}
+	typed := ui.state("")
+	ui.mount(h, ui.column({ui.textarea({typed, ui.on_submit(on_submitted, &submitted)})}))
+	testing.expect(t, ui.type_text(h, "one\ntwo"))
+	testing.expect_value(t, ui.get(typed), "one\ntwo")
+	testing.expect_value(t, len(submitted), 0)
+}
+
+@(test)
+the_notes_example_adds_a_note_on_enter_and_clears_its_box :: proc(t: ^testing.T) {
+	h := ui.headless(420, 560)
+	defer ui.destroy(h)
+	ui.mount(h, notes.app())
+	testing.expect(t, ui.type_text(h, "Buy milk\n"))
+	testing.expect_value(t, len(notes.notes), 1)
+	testing.expect(t, ui.has_text(h, "Buy milk"))
+	testing.expect_value(t, ui.get(notes.draft), "")
+	// Whitespace adds nothing.
+	testing.expect(t, ui.type_text(h, "  \n"))
+	testing.expect_value(t, len(notes.notes), 1)
+	for n in notes.notes {delete(n)}
+	delete(notes.notes)
+	notes.notes = nil
+}
+
+// Every word but 2, last first.
+without_two_reversed :: proc(words: []u64) -> []u64 {
+	out := make([dynamic]u64, 0, len(words), context.temp_allocator)
+	#reverse for w in words {
+		if w != 2 {append(&out, w)}
+	}
+	return out[:]
+}
+
+@(test)
+an_owner_filters_what_a_list_shows :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ids := ui.items_of(1, 2, 3)
+	defer ui.release_items(ids)
+	ui.mount(h, ui.column({ui.each({items = ids, row = proc(r: ui.Row) -> ui.Node {
+				return ui.text({fmt.tprintf("word %d", r.key)})
+			}}, {ui.id("words")})}))
+	testing.expect(t, ui.has_text(h, "word 2"))
+	lists := ui.owner("lists")
+	testing.expect_value(t, ui.filter(lists, "#words", without_two_reversed), ui.Compose_Error.None)
+	ui.wait(h, 0)
+	testing.expect(t, !ui.has_text(h, "word 2"))
+	one, _ := ui.bounds(h, "word 1")
+	three, _ := ui.bounds(h, "word 3")
+	testing.expect(t, three[1] < one[1])
+	// The list changes: what shows follows, through the filter.
+	ui.push(ids, 4)
+	ui.wait(h, 0)
+	four, _ := ui.bounds(h, "word 4")
+	three, _ = ui.bounds(h, "word 3")
+	testing.expect(t, four[1] < three[1])
+	testing.expect_value(t, ui.retract(lists), ui.Compose_Error.None)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "word 2"))
+	one, _ = ui.bounds(h, "word 1")
+	four, _ = ui.bounds(h, "word 4")
+	testing.expect(t, one[1] < four[1])
 }

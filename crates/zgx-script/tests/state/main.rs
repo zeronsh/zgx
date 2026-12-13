@@ -9,10 +9,16 @@ mod app_api;
 mod async_handlers;
 #[path = "../calls.rs"]
 mod calls;
+#[path = "../composed_rust.rs"]
+mod composed_rust;
 #[path = "../composition_live.rs"]
 mod composition_live;
+#[path = "../composition_model.rs"]
+mod composition_model;
 #[path = "../composition_owners.rs"]
 mod composition_owners;
+#[path = "../composition_targets.rs"]
+mod composition_targets;
 #[path = "../contribution_order.rs"]
 mod contribution_order;
 #[path = "../converted_at_idle.rs"]

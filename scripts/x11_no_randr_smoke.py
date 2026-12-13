@@ -86,8 +86,14 @@ def main():
         time.sleep(.3)
         run("xdotool", "click", 1)
         until("the menu open", lambda: any(line.startswith("OPEN true") for line in output.read_text().splitlines()))
-        popup = until("the menu's window", lambda: next((win for win in windows() if win != main_window), None))
-        px, py, pw, ph = geometry(popup)
+        def placed():
+            """The menu's window geometry once in its place: a popup window
+            is mapped parked off screen (-10000, -10000) until its first
+            frame, then moved (a loaded runner read it parked)."""
+            popup = next((win for win in windows() if win != main_window), None)
+            place = popup and geometry(popup)
+            return place and place[0] > -10000 and place
+        px, py, pw, ph = until("the menu's window in its place", placed)
         checks["menu window"] = [px, py, pw, ph]
         checks["past the window"] = py + ph > y + h
         checks["inside the screen"] = px >= 0 and py >= 0 and px + pw <= SCREEN[0] and py + ph <= SCREEN[1]

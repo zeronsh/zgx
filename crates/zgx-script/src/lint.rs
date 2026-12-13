@@ -37,11 +37,19 @@
 //!   reply and the parser can't follow its appends.
 //! - `json-data-raw`: `ui.json.data`'s (or `load`'s) lists and objects,
 //!   which aren't tables, given to `pairs`, `ipairs`, `next` or `table.*`.
+//! - `json-decode-state`: `ui.json.decode`'s tables handed whole to a state
+//!   and changed by nothing: decode makes a table of every list and object,
+//!   which the state converts again; `ui.json.data` (or `load`) is the
+//!   JSON's value without them.
 //! - `list-key`: a positional `ui.list` over a list the file removes from or
 //!   inserts into: every row after the change is written again.
 //! - `list-measured`: a `ui.list` of fixed heights whose rows wrap text: a
 //!   row's lines depend on its text and the width, which a script can't
 //!   measure; `measured = true` gives each row its content's height.
+//! - `scroll-basis`: a growing `ui.scroll` or `ui.scroll_x` with no
+//!   `basis` beside a box of a fixed length that may shrink. A scroll's
+//!   basis is its content's length, as CSS's, so once the content is longer
+//!   than the room the column or row shrinks that box too.
 //! - `reserved-system-key`: a `ui.command` with `reserved = true` on an
 //!   editing or system key (`cmd+c`, `cmd+v`, `cmd+z`, `cmd+q`…): reserved,
 //!   it is the app's even in a web page or terminal, which then can't use it.
@@ -176,12 +184,20 @@ pub const RULES: &[(&str, &str)] = &[
         "ui.json.data's lists and objects given to pairs, ipairs, next or the table library",
     ),
     (
+        "json-decode-state",
+        "ui.json.decode's tables handed to a state unchanged, where ui.json.data never makes them",
+    ),
+    (
         "list-key",
         "a positional ui.list over a list state the file removes from or inserts into",
     ),
     (
         "list-measured",
         "a ui.list of fixed heights whose rows wrap text",
+    ),
+    (
+        "scroll-basis",
+        "a growing scroll with no basis beside a box of a fixed length, which shrinks once the scroll's content is long",
     ),
     (
         "reserved-system-key",
@@ -716,8 +732,10 @@ fn lint_tokens(file: &Path, tokens: &[Token], comments: &[(u32, String)]) -> Vec
     linter.list_key();
     linter.markdown_computed_text();
     linter.json_data_raw();
+    linter.json_decode_state();
     linter.component_id();
     linter.list_measured();
+    linter.scroll_basis();
     linter.reserved_system_key();
     linter.canvas_view();
     linter.draw_item_state();
@@ -1157,6 +1175,172 @@ impl Linter<'_> {
             }
         }
         None
+    }
+    /// A `ui.scroll` or `ui.scroll_x` that grows (`grow`, no `basis` and no
+    /// length of its own along the line) in a `ui.column` or `ui.row` beside
+    /// a box of a fixed length along it that may shrink. A scroll's basis is
+    /// its content's length, as CSS's, so once what it holds is longer than
+    /// the room the line shrinks that box with it (to its content's length).
+    fn scroll_basis(&mut self) {
+        for at in 2..self.tokens.len() {
+            if !((self.is(at, "scroll") || self.is(at, "scroll_x"))
+                && self.is(at - 1, ".")
+                && self.is(at - 2, "ui")
+                && self.is(at + 1, "{"))
+            {
+                continue;
+            }
+            let open = at + 1;
+            let grows = self
+                .direct_field(open, "grow")
+                .is_some_and(|value| self.number(value) != Some(0.));
+            if !grows {
+                continue;
+            }
+            // Its parent's table: around it, or each one it is placed in by
+            // the name it is set to (`local body = ui.scroll { … }`).
+            let parents = match at.checked_sub(4).and_then(|k| self.name(k)) {
+                Some(name) if self.is(at - 3, "=") && self.is(at - 5, "local") => self.placed(name),
+                _ => self.enclosing_table(at - 2).into_iter().collect(),
+            };
+            for parent in parents {
+                self.scroll_beside(at - 2, open, parent);
+            }
+        }
+    }
+    /// `scroll_basis` for the scroll whose table opens at `open` (its `ui`
+    /// at `at`) as a child of the table opened at `parent`.
+    fn scroll_beside(&mut self, at: usize, open: usize, parent: usize) {
+        let (line, axis) = match self.callee(parent).as_deref() {
+            Some("ui.column") => ("column", "h"),
+            Some("ui.row") => ("row", "w"),
+            _ => return,
+        };
+        let own = ["basis", axis, "size", &format!("{axis}_full")]
+            .iter()
+            .any(|field| self.direct_field(open, field).is_some());
+        if own {
+            return;
+        }
+        let shrinking: Vec<String> = self
+            .child_tables(parent)
+            .into_iter()
+            .filter(|&child| child != open && self.fixed_and_shrinking(child, axis))
+            .map(|child| {
+                let what = self.callee(child).unwrap_or_default();
+                format!("`{what}` on line {}", self.tokens[child].line)
+            })
+            .collect();
+        if shrinking.is_empty() {
+            return;
+        }
+        let boxes = shrinking.join(", ");
+        let (them, its) = if shrinking.len() == 1 {
+            ("that box", "its")
+        } else {
+            ("those boxes", "their")
+        };
+        self.report(
+            at,
+            "scroll-basis",
+            format!(
+                "this scroll grows from its content's length (it has no `basis`), as CSS's \
+                 does: once what it holds is longer than the {line}, the {line} shrinks \
+                 what has a fixed `{axis}` beside it ({boxes}). `shrink = 0` on {them} \
+                 keeps {its} size; `basis = 0` on the scroll (CSS's `flex: 1`) does too, \
+                 the scroll growing from nothing into the room left."
+            ),
+        );
+    }
+    /// The `{` of each table that holds `name` as a child (`ui.column {
+    /// title, name }`).
+    fn placed(&self, name: &str) -> Vec<usize> {
+        (1..self.tokens.len())
+            .filter(|&j| {
+                self.name(j) == Some(name)
+                    && (self.is(j - 1, ",") || self.is(j - 1, "{"))
+                    && (self.is(j + 1, ",") || self.is(j + 1, "}"))
+            })
+            .filter_map(|j| self.enclosing_table(j))
+            .collect()
+    }
+    /// The `{` of the table directly around the token at `at`, if it is in
+    /// a table rather than a call's parentheses or an index.
+    fn enclosing_table(&self, at: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        for j in (0..at).rev() {
+            let token = &self.tokens[j];
+            if token.kind != Kind::Punct {
+                continue;
+            }
+            match token.text.as_str() {
+                ")" | "}" | "]" => depth += 1,
+                "(" | "{" | "[" if depth > 0 => depth -= 1,
+                "{" => return Some(j),
+                "(" | "[" => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+    /// The `{` of each element given straight to the table opened at
+    /// `open`, not as a field's value: written there (`ui.name { … }`), or
+    /// a name the file sets to one (`local bar = ui.row { … }`).
+    fn child_tables(&self, open: usize) -> Vec<usize> {
+        let close = self.closing(open);
+        let mut depth = 0;
+        let mut children = Vec::new();
+        for j in open + 1..close {
+            let token = &self.tokens[j];
+            if token.kind == Kind::Punct {
+                match token.text.as_str() {
+                    "(" | "{" | "[" => depth += 1,
+                    ")" | "}" | "]" => depth -= 1,
+                    _ => {}
+                }
+                continue;
+            }
+            if depth == 0
+                && self.is(j, "ui")
+                && !self.is(j - 1, "=")
+                && self.is(j + 1, ".")
+                && self.name(j + 2).is_some()
+                && self.is(j + 3, "{")
+            {
+                children.push(j + 3);
+            } else if depth == 0
+                && (self.is(j - 1, ",") || self.is(j - 1, "{"))
+                && (self.is(j + 1, ",") || self.is(j + 1, "}"))
+                && let Some(name) = self.name(j)
+                && let Some(set) = (2..self.tokens.len()).find(|&k| {
+                    self.is(k - 2, "local")
+                        && self.is(k - 1, name)
+                        && self.is(k, "=")
+                        && self.is(k + 1, "ui")
+                        && self.is(k + 2, ".")
+                        && self.is(k + 4, "{")
+                })
+            {
+                children.push(set + 4);
+            }
+        }
+        children
+    }
+    /// Whether the element table at `open` has a fixed length along `axis`
+    /// (`h = 40`, `size = 24`, a token) and may shrink below it: in flow,
+    /// with no `shrink` and no minimum along it.
+    fn fixed_and_shrinking(&self, open: usize, axis: &str) -> bool {
+        let fixed = [axis, "size"].iter().any(|field| {
+            self.direct_field(open, field).is_some_and(|value| {
+                let token = &self.tokens[value];
+                token.kind == Kind::Number
+                    || token.kind == Kind::Str && token.text.get(1..2) == Some("$")
+            })
+        });
+        fixed
+            && self.direct_field(open, "absolute").is_none()
+            && self.direct_field(open, "shrink").is_none()
+            && self.direct_field(open, &format!("min_{axis}")).is_none()
     }
     /// A `ui.list` without `key` in a file that reads a list state by index
     /// (`rows:get()[i]`, `rows:at(i)`) and removes from it or inserts into
@@ -2448,6 +2632,148 @@ impl Linter<'_> {
             }
         }
     }
+    /// `ui.json.decode`'s tables handed whole to a state, and changed by
+    /// nothing: `ui.state(key, ui.json.decode(text))`, or a local made by
+    /// `decode` that is only read (indexed, `#`, looped with `in`) besides.
+    /// Decode makes a table of every list and object, and the state converts
+    /// each of them again; `ui.json.data` hands it the JSON's value whole.
+    fn json_decode_state(&mut self) {
+        let decode = |j: usize| {
+            self.is(j, "ui")
+                && self.is(j + 1, ".")
+                && self.is(j + 2, "json")
+                && self.is(j + 3, ".")
+                && self.is(j + 4, "decode")
+                && self.is(j + 5, "(")
+        };
+        let mut found = Vec::new();
+        for at in 0..self.tokens.len() {
+            if !decode(at) {
+                continue;
+            }
+            let close = self.closing(at + 5);
+            if self.state_value(at, close) {
+                found.push(at);
+                continue;
+            }
+            // `local name = ui.json.decode(text)`, the statement ending there.
+            let Some(local) = at
+                .checked_sub(3)
+                .filter(|&l| self.is(l, "local") && self.is(l + 2, "="))
+                .and_then(|l| self.name(l + 1))
+            else {
+                continue;
+            };
+            let ends = self
+                .tokens
+                .get(close + 1)
+                .is_none_or(|t| t.is(";") || t.kind == Kind::Name && !t.is("and") && !t.is("or"));
+            if ends && self.only_read_into_state(local, at - 2) {
+                found.push(at);
+            }
+        }
+        for at in found {
+            self.report(
+                at,
+                "json-decode-state",
+                "`ui.json.decode` makes a table of every list and object, and the state \
+                 converts each one again; `ui.json.data(text)` (or `ui.json.load(path)` for a \
+                 file) hands it the JSON's value whole, read the same way. `decode` is for \
+                 tables the script changes."
+                    .into(),
+            );
+        }
+    }
+    /// Whether every use of the local `name` (made at `made`) other than its
+    /// making reads it, and one at least hands it whole to a state.
+    fn only_read_into_state(&self, name: &str, made: usize) -> bool {
+        let mut into_state = false;
+        for at in 0..self.tokens.len() {
+            if at == made || self.name(at) != Some(name) {
+                continue;
+            }
+            let before = at.checked_sub(1);
+            // A field of something else (`a.name`, `a:name`), or a table's key.
+            if before.is_some_and(|b| self.is(b, ".") || self.is(b, ":"))
+                || before.is_some_and(|b| self.is(b, "{") || self.is(b, ","))
+                    && self.is(at + 1, "=")
+            {
+                continue;
+            }
+            if self.state_value(at, at) {
+                into_state = true;
+                continue;
+            }
+            // `name.a[b]…`: what follows it.
+            let mut end = at + 1;
+            loop {
+                if self.is(end, ".") && self.name(end + 1).is_some() {
+                    end += 2;
+                } else if self.is(end, "[") {
+                    end = self.closing(end) + 1;
+                } else {
+                    break;
+                }
+            }
+            let next = self.tokens.get(end);
+            let written = next.is_some_and(|t| {
+                t.kind == Kind::Punct
+                    && t.text.ends_with('=')
+                    && !["==", "~=", "<=", ">="].contains(&t.text.as_str())
+            });
+            let called = next.is_some_and(|t| t.is(":") || t.is("("));
+            // What takes a table (`pairs`, `table.*`) fails on `ui.json.data`'s.
+            let to_table = self.argument_of(at).is_some_and(|(callee, _)| {
+                callee.starts_with("table.")
+                    || ["pairs", "ipairs", "next", "rawget", "rawlen", "rawset"]
+                        .contains(&callee.as_str())
+            });
+            let bare = end == at + 1 && !before.is_some_and(|b| self.is(b, "#"));
+            let looped = before.is_some_and(|b| self.is(b, "in"));
+            if written || called || to_table || bare && !looped {
+                return false;
+            }
+        }
+        into_state
+    }
+    /// Whether the expression from `start` to `end` is the whole value given
+    /// to a state: `ui.state(key, …)`, `ui.shared`, `ui.persist`,
+    /// `ui.use_state(…)`, `state:set(…)` or `ui.set(state, …)`.
+    fn state_value(&self, start: usize, end: usize) -> bool {
+        let whole = start
+            .checked_sub(1)
+            .is_some_and(|b| self.is(b, "(") || self.is(b, ","))
+            && (self.is(end + 1, ")") || self.is(end + 1, ","));
+        whole
+            && self
+                .argument_of(start)
+                .is_some_and(|(callee, index)| match callee.as_str() {
+                    "ui.state" | "ui.shared" | "ui.persist" | "ui.set" => index == 1,
+                    "ui.use_state" => index == 0,
+                    _ => index == 0 && callee.ends_with(":set"),
+                })
+    }
+    /// The call whose parentheses hold `at`, and which of its arguments (from
+    /// 0) `at` is in.
+    fn argument_of(&self, at: usize) -> Option<(String, usize)> {
+        let mut depth = 0;
+        let mut commas = 0;
+        for j in (0..at).rev() {
+            let token = &self.tokens[j];
+            if token.kind != Kind::Punct {
+                continue;
+            }
+            match token.text.as_str() {
+                ")" | "}" | "]" => depth += 1,
+                "(" | "{" | "[" if depth > 0 => depth -= 1,
+                "(" => return Some((self.callee(j)?, commas)),
+                "{" | "[" => return None,
+                "," if depth == 0 => commas += 1,
+                _ => {}
+            }
+        }
+        None
+    }
     /// Whether the call opening at `open` has a first argument that calls
     /// something on a state's read, rather than being that read alone.
     fn rewrites_a_read(&self, open: usize) -> bool {
@@ -3037,6 +3363,57 @@ local plain = ui.list { count = 10, row = function(i) return ui.text "x" end }
     }
 
     #[test]
+    fn a_growing_scroll_beside_a_fixed_box_that_shrinks_is_reported() {
+        let source = r##"
+local page = ui.column {
+    ui.row { h = 40, ui.text "Title" },
+    ui.scroll { grow = 1, ui.text "long" },
+}
+local held = ui.column {
+    ui.row { h = 40, shrink = 0 },
+    ui.scroll { grow = 1 },
+}
+local zero = ui.column {
+    ui.row { h = 40 },
+    ui.scroll { grow = 1, basis = 0 },
+}
+local across = ui.row {
+    ui.column { h = 40 },
+    ui.scroll { grow = 1 },
+}
+local sideways = ui.row {
+    ui.column { w = "$app.nav" },
+    ui.scroll_x { grow = 1 },
+}
+local content = ui.column {
+    ui.text "Title",
+    ui.scroll { grow = 1 },
+}
+local field = ui.column {
+    header = ui.row { h = 40 },
+    ui.scroll { grow = 1 },
+}
+local over = ui.column {
+    ui.scroll { grow = 1 },
+    ui.row { absolute = true, h = 40 },
+}
+local bar = ui.row { h = 34 }
+local named = ui.column { ui.scroll { grow = 1 }, bar }
+local body = ui.scroll { grow = 1 }
+local placed = ui.column { bar, body }
+"##;
+        assert_eq!(
+            rules(source),
+            vec![
+                (4, "scroll-basis".into()),
+                (20, "scroll-basis".into()),
+                (35, "scroll-basis".into()),
+                (36, "scroll-basis".into()),
+            ]
+        );
+    }
+
+    #[test]
     fn a_reserved_editing_or_system_key_is_reported() {
         let source = r##"
 ui.command { id = "copy", key = "cmd+c", reserved = true, run = function() end }
@@ -3156,6 +3533,41 @@ return ui.column {
 }
 "##;
         assert_eq!(rules(source), vec![]);
+    }
+
+    #[test]
+    fn json_decoded_into_state_unchanged_is_reported() {
+        let source = r##"
+local feed = ui.state("feed", ui.json.decode(text))
+local mine = ui.use_state(ui.json.decode(text))
+local doc = ui.json.decode(text)
+local title = doc.title .. " (" .. #doc.items .. ")"
+for _, item in doc.items do end
+local docs = ui.shared("docs", doc)
+feed:set(ui.json.decode(text))
+local count = ui.state("n", ui.json.decode(text).count) -- fine: a part
+local changed = ui.json.decode(text)
+changed.title = "new" -- fine: changed, so decode's
+ui.state("changed", changed)
+local sorted = ui.json.decode(text)
+table.sort(sorted.items) -- fine: the table library
+ui.state("sorted", sorted)
+local handed = ui.json.decode(text)
+fix(handed) -- fine: given to what may change it
+ui.state("handed", handed)
+local kept = ui.json.decode(text) -- fine: no state
+print(kept.title)
+local ok, parsed = pcall(ui.json.decode, text) -- fine: not decode's call
+"##;
+        assert_eq!(
+            rules(source),
+            vec![
+                (2, "json-decode-state".into()),
+                (3, "json-decode-state".into()),
+                (4, "json-decode-state".into()),
+                (8, "json-decode-state".into()),
+            ]
+        );
     }
 
     #[test]

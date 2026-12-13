@@ -34,6 +34,17 @@ pub fn wake_for_own_queue(heard: fn() -> bool) {
     crate::platform_impl::wayland::wake_for_own_queue(heard);
 }
 
+/// zgx patch: when the compositor says the input event being handled happened: in
+/// milliseconds on its clock (libinput's is `CLOCK_MONOTONIC`), wrapping at
+/// `u32::MAX`. Only a scroll's ([`WindowEvent::MouseWheel`]) says, and only
+/// while it is handled. An application busy drawing takes a swipe's events
+/// together, so when they arrive says little of how fast the fingers moved.
+///
+/// [`WindowEvent::MouseWheel`]: crate::event::WindowEvent::MouseWheel
+pub fn event_time() -> Option<u32> {
+    crate::platform_impl::wayland::event_time()
+}
+
 /// Additional methods on [`ActiveEventLoop`] that are specific to Wayland.
 pub trait ActiveEventLoopExtWayland {
     /// True if the [`ActiveEventLoop`] uses Wayland.
@@ -102,6 +113,11 @@ pub trait WindowExtWayland {
     /// surface, in logical pixels: negative by the decorations winit draws when
     /// it draws them; [`None`] if the window is X11 window.
     fn xdg_window_geometry_origin(&self) -> Option<(i32, i32)>;
+
+    /// zgx patch: whether the input method may check and correct the
+    /// spelling of what it composes into (text-input-v3's spellcheck content
+    /// hint, sent with the content purpose). Off until set; nothing on X11.
+    fn set_ime_spellcheck(&self, spellcheck: bool);
 }
 
 impl WindowExtWayland for Window {
@@ -135,6 +151,17 @@ impl WindowExtWayland for Window {
             crate::platform_impl::Window::X(_) => None,
             #[cfg(wayland_platform)]
             crate::platform_impl::Window::Wayland(window) => Some(window.window_geometry_origin()),
+        }
+    }
+
+    #[inline]
+    fn set_ime_spellcheck(&self, spellcheck: bool) {
+        #[allow(clippy::single_match)]
+        match &self.window {
+            #[cfg(x11_platform)]
+            crate::platform_impl::Window::X(_) => {},
+            #[cfg(wayland_platform)]
+            crate::platform_impl::Window::Wayland(window) => window.set_ime_spellcheck(spellcheck),
         }
     }
 }

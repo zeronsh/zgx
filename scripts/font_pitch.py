@@ -7,7 +7,7 @@ each scaled to the size and rounded half up, then summed. For the native
 probes, so an expectation follows the system's face rather than a number
 measured once on one machine.
 
-    python3 scripts/font_pitch.py sans-serif 20
+    python3 scripts/font_pitch.py sans-serif 20 [scale]
 """
 import math
 import struct
@@ -67,12 +67,14 @@ def zgx_monospace():
     return "monospace"
 
 
-def pitch(family, size):
-    """`family`'s normal pitch at `size` pixels."""
+def pitch(family, size, scale=1):
+    """`family`'s normal pitch at `size` pixels, its metrics rounded in
+    device pixels at `scale` (as Chrome, and zgx's `normal_at`, round them
+    there), in pixels."""
     ascent, descent, gap = metrics(*face(family))
-    round_ = lambda ems: math.floor(ems * size + 0.5)
-    return round_(ascent) + round_(descent) + round_(gap)
+    round_ = lambda ems: math.floor(ems * size * scale + 0.5)
+    return (round_(ascent) + round_(descent) + round_(gap)) / scale
 
 
 if __name__ == "__main__":
-    print(pitch(sys.argv[1], float(sys.argv[2])))
+    print(pitch(sys.argv[1], float(sys.argv[2]), *map(float, sys.argv[3:4])))

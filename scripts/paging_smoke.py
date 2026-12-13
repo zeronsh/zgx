@@ -6,6 +6,8 @@ lifts them (axis stop), the real path of a touchpad's scroll and its coast.
 - on the paging view: a slow small swipe goes back to its page; a flick goes on
   to the next, the page's colour filling the view; a slow swipe past half goes
   on; a flick back comes back. It rests on each, whatever the coast sends after.
+  A flick the app takes late, all at once after a stall, goes on as a flick:
+  its speed is the compositor's times', not when it came.
 - beside it, views that don't page move as they always have, in both axes: they
   move with the fingers and coast, and rest off any page's multiple.
 
@@ -16,8 +18,10 @@ import argparse
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 from platform_smoke import stop
@@ -114,6 +118,20 @@ def main():
             pointer.swipe(dx=-6, frames=8)
             resting_on(1, "flick-back")
             result["flick_back_comes_back"] = True
+            # A flick the app takes late: stopped 200 ms from its second frame
+            # (as a busy machine or a long frame holds it), it takes the rest and
+            # the lift together. By when they came: 42 points in 200 ms, slow.
+            def stalled():
+                time.sleep(.02)
+                os.kill(app.pid, signal.SIGSTOP)
+                time.sleep(.2)
+                os.kill(app.pid, signal.SIGCONT)
+            stopper = threading.Thread(target=stalled)
+            stopper.start()
+            pointer.swipe(dx=6, frames=8)
+            stopper.join()
+            resting_on(2, "flick-taken-late")
+            result["flick_taken_late_goes_on"] = True
 
             # The views beside it don't page, in either axis.
             for name, x, swipe in (("down", PAGE + PAGE // 2, {"dy": 6}),
@@ -140,7 +158,7 @@ def main():
                 assert coasted, f"{name}: it stopped as the fingers lifted"
                 assert rested, f"{name}: it never stopped"
             # And the paged view stayed where it was through all that.
-            assert centre_colour("end") == PAGES[1], "the paged view moved with the others"
+            assert centre_colour("end") == PAGES[2], "the paged view moved with the others"
             pointer.close()
             (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
             print("PASS: a scroll view rests on whole pages, and those beside it scroll as ever")

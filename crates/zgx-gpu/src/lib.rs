@@ -18,12 +18,16 @@ mod bands;
 mod compile;
 #[cfg(all(windows, feature = "composition"))]
 mod composition;
+mod device_text;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use zgx_text::{
-    core_text_advance, install_chrome_core_text_fallback, install_core_text_fallback,
-    rest_core_text_glyphs,
+    core_text_advance, core_text_advance_from, install_chrome_core_text_fallback,
+    install_core_text_fallback, rest_core_text_glyphs,
 };
+#[cfg(windows)]
+#[doc(hidden)]
+pub use zgx_text::{direct_write_glyph, rest_direct_write_glyphs};
 #[cfg(d3d11)]
 mod d3d11_frame;
 #[cfg(target_os = "linux")]
@@ -46,7 +50,7 @@ mod view_host;
 mod warm;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
-pub use zgx_text::core_text_glyph;
+pub use zgx_text::{core_text_glyph, read_faces_whole};
 #[cfg(target_os = "macos")]
 mod layer_present;
 #[cfg(target_os = "macos")]
@@ -105,6 +109,8 @@ mod surface;
 mod trial_energy;
 mod upload;
 pub use passes::check as check_layer_inputs;
+#[doc(hidden)]
+pub mod native_view;
 pub mod viewport;
 pub use compile::warm_fill_shader;
 use surface::{
@@ -119,6 +125,8 @@ pub use surface::{
 /// drawing one uses it, not a wgpu of its own, whose types would not be
 /// these. A new major version of wgpu is a new major version of zgx-gpu.
 pub use wgpu;
+#[doc(hidden)]
+pub use zgx_text::generic_families;
 pub use zgx_text::set_desktop_sans_serif;
 
 /// Whether all of `clip`'s edges (logical) fall on whole device pixels.
@@ -451,9 +459,20 @@ fn atlas_uv(slot: u16, uv: [f32; 4]) -> [f32; 4] {
     ]
 }
 /// What textures of images no node shows may hold until the window goes idle:
-/// a few windows' worth of pictures to scroll back to.
+/// a few windows' worth of pictures to scroll back to, or as much as kept
+/// files' decoded copies may hold (`images_gone_bytes`).
 const IMAGES_GONE_BYTES: usize = 32 * 1024 * 1024;
 const IMAGES_GONE_COUNT: usize = 256;
+/// `IMAGES_GONE_BYTES`, or the decoded copies' budget once a host bounds it
+/// (`zgx::image::set_decoded_budget`): a list's rows scrolled past take their
+/// pictures out of the scene, and a scroll through more of them than 32 MiB
+/// holds came back to each to upload it again from its copy.
+fn images_gone_bytes() -> usize {
+    match zgx::image::decoded_budget() {
+        usize::MAX => IMAGES_GONE_BYTES,
+        decoded => IMAGES_GONE_BYTES.max(decoded),
+    }
+}
 /// An image's texture: its bind group, bytes, texture and the size it
 /// holds (`fitted_size`; (0, 0): all of it).
 type ImageTexture = (wgpu::BindGroup, usize, Option<wgpu::Texture>, (u32, u32));
@@ -900,13 +919,18 @@ fn region_index(regions: &mut Vec<Region>, region: Option<Region>) -> f32 {
 /// How a quad is drawn, where drawing is split (see `push_draw`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shading {
-    /// Corners, borders, shadows, fades, masks or transforms: `shade`.
+    /// Corners, borders, shadows, fades, masks or transforms: `shade`, a
+    /// box shadow's corner tiles too.
     Full,
     /// Colour, or colour times a texture sample: `basic`.
     Basic,
     /// An opaque flat colour: `basic` without blending, which reads every
     /// pixel it writes. Same pixels.
     Opaque,
+    /// `Full` without a box shadow's corner tiles (`fs_plain`, their code
+    /// left out: draw.wgsl), where `shading` finds a quad reads none. Draws
+    /// whatever `Full` draws but a tiled shadow, to the same bytes.
+    Plain,
     /// `shade` with corners `CornerCurve::Continuous`, where `shape.w` says
     /// so (`continuous_source`): its own pipeline, compiled when a box first
     /// asks for it. Draws whatever `Full` draws, to the same bytes.
@@ -942,6 +966,16 @@ enum Shading {
     /// box, marks, selection and shadows under its filled glyphs.
     Behind,
 }
+/// A quad the basic shader can't draw: `Shading::Plain` unless a box
+/// shadow read from its corner tiles (`shape.y` their side, `shape.z` its
+/// sigma, as draw.wgsl asks: not a continuous corner's, nor transformed).
+#[inline(always)]
+fn full_shading(quad: &Quad) -> Shading {
+    match quad.shape[1] > 0. && quad.shape[2] > 0. && quad.shape[3] < 1.5 {
+        true if quad.options[2] < 0.5 => Shading::Full,
+        _ => Shading::Plain,
+    }
+}
 fn shading(quad: &Quad, scale: f32) -> Shading {
     // A panel with square corners and no border only antialiases its edges:
     // on whole device pixels, coverage is exactly what rasterizing gives.
@@ -969,13 +1003,22 @@ fn shading(quad: &Quad, scale: f32) -> Shading {
         && quad.mask[0] <= 0.
         && quad.mask[3] <= 0.;
     if !plain {
-        Shading::Full
+        full_shading(quad)
     } else if quad.options[1] <= 0.5 && quad.color[3] >= 1. {
         Shading::Opaque
     } else {
         Shading::Basic
     }
 }
+/// A gradient text in its own layer: its gradient's image and where that
+/// lies, where its glyphs start, and its selected glyphs
+/// (`gradient_text_quads`).
+type GradientText = ((u64, [f32; 4]), usize, Vec<Quad>);
+/// `GpuRenderer::text_gradients`.
+type TextGradients = FxHashMap<NodeId, ((u64, [u32; 4], u32), Arc<zgx::image::ImageData>)>;
+/// The most device pixels a side a gradient text's dithered gradient has
+/// (`GpuRenderer::dithered_text_gradient`): past it, the scene's image.
+const MAX_TEXT_GRADIENT: u32 = 4096;
 /// The quad pipelines, each compiled on first use: a software rasterizer
 /// compiles a pipeline into megabytes of code, and plain interfaces never
 /// need the full shader there.
@@ -985,10 +1028,15 @@ struct QuadPipelines {
     /// whose frames Metal encodes directly (metal_frame.rs) needs none.
     shader: std::cell::OnceCell<wgpu::ShaderModule>,
     layout: wgpu::PipelineLayout,
-    full: std::cell::OnceCell<wgpu::RenderPipeline>,
-    full_clear: std::cell::OnceCell<wgpu::RenderPipeline>,
+    /// `Shading::Plain`'s (`Stage::Plain`), and replacing (a region's
+    /// background, where drawing isn't split).
+    plain: std::cell::OnceCell<wgpu::RenderPipeline>,
+    plain_clear: std::cell::OnceCell<wgpu::RenderPipeline>,
     basic: std::cell::OnceCell<wgpu::RenderPipeline>,
     basic_clear: std::cell::OnceCell<wgpu::RenderPipeline>,
+    /// `Shading::Full`'s (`Stage::Full`), and that of a shading whose own
+    /// pipeline isn't there.
+    full: std::cell::OnceCell<wgpu::RenderPipeline>,
     /// `Shading::SourceIn`'s and `Shading::Behind`'s: gradient text's.
     source_in: std::cell::OnceCell<wgpu::RenderPipeline>,
     behind: std::cell::OnceCell<wgpu::RenderPipeline>,
@@ -1004,6 +1052,17 @@ struct QuadPipelines {
     /// the first is needed.
     warm: warm::Warming<warm::Quads>,
 }
+/// Shadow tiles a frame refused for want of credit (`retry_shadow_tile`).
+#[derive(Default)]
+struct ShadowTileRetry {
+    /// The frame `now` is of.
+    frame: u64,
+    /// Refused the frame before `frame`, and in `frame`.
+    last: Vec<u64>,
+    now: Vec<u64>,
+    /// What `frame`'s retried tiles may still take.
+    credit: u32,
+}
 /// The polyline strokes' module (draw.wgsl and polyline.wgsl), its layout
 /// (the quads' groups, and their points as group 2) and its pipeline into
 /// the retained target: made when a frame first draws one.
@@ -1016,19 +1075,20 @@ struct Polylines {
 impl QuadPipelines {
     /// The pipeline drawing quads of `shading`.
     fn get(&self, shading: Shading) -> &wgpu::RenderPipeline {
-        let (cell, basic, blend) = match shading {
+        let (cell, stage, blend) = match shading {
+            Shading::Plain => (&self.plain, Stage::Plain, Some(OVER)),
             Shading::Full
             | Shading::Fill(_)
             | Shading::Filter(_)
             | Shading::Blend
             | Shading::FilterBlend(_)
             | Shading::ImageEffect
-            | Shading::Continuous => (&self.full, false, Some(OVER)),
-            Shading::Basic => (&self.basic, true, Some(OVER)),
-            Shading::Opaque => (&self.basic_clear, true, None),
+            | Shading::Continuous => (&self.full, Stage::Full, Some(OVER)),
+            Shading::Basic => (&self.basic, Stage::Basic, Some(OVER)),
+            Shading::Opaque => (&self.basic_clear, Stage::Basic, None),
             Shading::Polyline => return &self.polylines().pipeline,
-            Shading::SourceIn => (&self.source_in, false, Some(SOURCE_IN)),
-            Shading::Behind => (&self.behind, false, Some(BEHIND)),
+            Shading::SourceIn => (&self.source_in, Stage::Full, Some(SOURCE_IN)),
+            Shading::Behind => (&self.behind, Stage::Full, Some(BEHIND)),
         };
         if let Some(pipeline) = cell.get() {
             return pipeline;
@@ -1041,7 +1101,7 @@ impl QuadPipelines {
                 &self.layout,
                 blend,
                 None,
-                basic,
+                stage,
             )
         })
     }
@@ -1051,8 +1111,8 @@ impl QuadPipelines {
     fn take_warm(&self) {
         if let Some(warm) = self.warm.take() {
             let _ = self.shader.set(warm.shader);
-            let _ = self.full.set(warm.full);
-            let _ = self.full_clear.set(warm.full_clear);
+            let _ = self.plain.set(warm.plain);
+            let _ = self.plain_clear.set(warm.plain_clear);
             let _ = self.basic.set(warm.basic);
             let _ = self.basic_clear.set(warm.basic_clear);
         }
@@ -1065,7 +1125,9 @@ impl QuadPipelines {
             let device = &self.device;
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("polylines"),
-                source: wgpu::ShaderSource::Wgsl(polyline_source(self.areas).into()),
+                source: parsed_module(POLYLINE_MODULES[usize::from(self.areas)], || {
+                    polyline_source(self.areas).into()
+                }),
             });
             let points_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("polyline points"),
@@ -1103,12 +1165,19 @@ impl QuadPipelines {
         if basic {
             self.get(Shading::Opaque)
         } else {
-            if let Some(pipeline) = self.full_clear.get() {
+            if let Some(pipeline) = self.plain_clear.get() {
                 return pipeline;
             }
             self.take_warm();
-            self.full_clear.get_or_init(|| {
-                quad_pipeline(&self.device, self.shader(), &self.layout, None, None, false)
+            self.plain_clear.get_or_init(|| {
+                quad_pipeline(
+                    &self.device,
+                    self.shader(),
+                    &self.layout,
+                    None,
+                    None,
+                    Stage::Plain,
+                )
             })
         }
     }
@@ -1167,8 +1236,15 @@ fn push_draw(
     let mut start = draw.start;
     while start < draw.end {
         let kind = kind_of(&quads[start as usize]);
+        let tiled = matches!(kind, Shading::Full);
         let mut end = start + 1;
-        while end < draw.end && kind_of(&quads[end as usize]) == kind {
+        // (A tiled shadow's run takes its box's plain quads after it: `fs`
+        // draws them as `fs_plain` does, and a box apart from its shadow made
+        // a shadowed card two draws, which cost more than the tiles' code.)
+        while end < draw.end && {
+            let next = kind_of(&quads[end as usize]);
+            next == kind || tiled && matches!(next, Shading::Plain)
+        } {
             end += 1;
         }
         // One run (the usual item): the draw's own bounds.
@@ -1829,58 +1905,85 @@ fn spans_cover(clip: Rect, rects: impl Iterator<Item = Rect>, scale: f32) -> boo
 }
 /// Positioned glyphs of laid-out runs; rich text keeps each glyph's run.
 /// Its colour is read when quads are made, from the retained rich text.
+/// Drawn in `color` (rich text: each run's), each glyph's key is thickened
+/// for it as it's made (`text::smoothing`, `Shaped::smoothing`); without,
+/// not at all.
+/// `FINE`: in a layer rasterized finer than it shows, `fine` times
+/// (`GpuRenderer::fine`); the copy for every other text has no such code.
+/// Placed `phase` of a pixel past their origin's whole pixel
+/// (`glyph_phase`).
+/// `font` is plain text's, whose line height says whether its lines' heights
+/// were set (`text::sets_lines`); rich text's runs say it.
 #[inline]
-fn glyphs_of<'a>(
+#[allow(clippy::too_many_arguments)]
+fn glyphs_of<'a, const FINE: bool>(
     glyphs: Vec<Glyph>,
     runs: impl text::StrutRuns<'a>,
     starts: &[usize],
     rich: Option<&zgx::rich_text::RichText>,
     scale: f32,
+    fine: f32,
+    phase: f32,
+    color: Option<zgx::scene::Color>,
+    font: &zgx::text_layout::FontStyle,
 ) -> Vec<Glyph> {
+    // Lines whose heights were set (`text::sets_lines`): a rich paragraph's
+    // first run's, else the text's font's.
+    let set = match rich {
+        Some(rich) => text::rich_sets_lines(rich),
+        None => text::sets_lines(font),
+    };
     match rich {
         // Glyphs come mostly in their run's order: the run of the last one
         // is tried first, and searched for (`run_at`) only when it isn't
-        // this one's (runs cover the text in order, `RichText::new`).
+        // this one's (runs cover the text in order, `RichText::new`). A
+        // run's level is worked out as it's met, not per glyph.
         Some(rich) => {
-            let mut current = 0;
-            styled_glyphs(glyphs, runs, scale, |line, glyph| {
+            let level_of = |run: usize| match (color, rich.runs().get(run)) {
+                (Some(_), Some(run)) => text::smoothing(run.color),
+                _ => 0,
+            };
+            let (mut current, mut level) = (0, level_of(0));
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, phase, set, |line, glyph| {
                 let byte = starts[line] + glyph.start;
                 if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
+                    level = level_of(current);
                 }
-                current
+                (current, level)
             })
         }
         // Every plain buffer here uses text::attrs, without colour spans.
-        None => styled_glyphs(glyphs, runs, scale, |_, _| 0),
+        None => {
+            let level = color.map_or(0, text::smoothing);
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, phase, set, |_, _| (0, level))
+        }
     }
 }
-/// The scale below which text is drawn for a low-density screen: glyphs on
-/// whole device pixels (`styled_glyphs`, but on macOS, `WHOLE_PIXEL_GLYPHS`)
-/// and their coverage firmed (`FIRM_COVERAGE`). At 2x and over, where a
-/// pixel is too small to see, glyphs keep their subpixel places and
-/// outlines' plain coverage.
+/// The scale below which text is drawn for a low-density screen: glyph
+/// coverage firmed where `FIRMS_GLYPHS` says. At 2x and over, where a
+/// pixel is too small to see, outlines keep their plain coverage.
 const SHARP_TEXT_BELOW: f32 = 2.;
-/// Whether glyphs below `SHARP_TEXT_BELOW` go on whole device pixels: not on
-/// macOS, whose own text keeps them within the pixel at 1x too (AppKit's
-/// text fields place them by thirds of a pixel, Chrome's by quarters; on
-/// whole pixels, a glyph half a pixel along drew up to 3 levels a pixel
-/// off Chrome's), as Windows' text does and Linux's under full hinting.
-const WHOLE_PIXEL_GLYPHS: bool = !cfg!(target_os = "macos");
 /// A glyph quad's `options.y` below `SHARP_TEXT_BELOW`: a mask whose coverage
 /// `draw.wgsl` firms by its colour (`firm`).
 const FIRM_GLYPH: f32 = 1.25;
 /// Whether a mask glyph's coverage is firmed at `scale` (`FIRM_GLYPH`):
-/// below `SHARP_TEXT_BELOW` on Windows alone (`FIRMS_GLYPHS`). The GPU's
+/// below `SHARP_TEXT_BELOW` where `FIRMS_GLYPHS` says. The GPU's
 /// quads (`glyph_texture`) and the software raster (`glyph_coverage`) both
 /// ask.
 fn firms_glyphs(scale: f32) -> bool {
     FIRMS_GLYPHS && scale < SHARP_TEXT_BELOW
 }
 /// Whether masks are firmed at all: not on macOS, whose font smoothing has
-/// thickened the glyph already (`text::smoothing`), nor on Linux, where
-/// Chrome draws a glyph's plain greyscale coverage at every scale.
-const FIRMS_GLYPHS: bool = !cfg!(any(target_os = "macos", target_os = "linux"));
+/// thickened the glyph already (`text::smoothing`), nor on Windows, whose
+/// masks take Chrome's text contrast as they are drawn (`text::smoothing`
+/// again), nor on Linux, where Chrome draws a glyph's plain greyscale
+/// coverage at every scale.
+const FIRMS_GLYPHS: bool = !cfg!(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows"
+));
 /// A glyph's `options.y`: straight alpha, firmed where `firms_glyphs` says
 /// if a mask (a colour glyph's own colours stay as they are).
 fn glyph_texture(color: bool, scale: f32) -> f32 {
@@ -1890,49 +1993,86 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
         1.
     }
 }
-/// `glyphs_of`, each glyph's run from `style` (given its line).
-fn styled_glyphs<'a>(
+/// `glyphs_of`, each glyph's run and smoothing level from `style` (given
+/// its line), placed `phase` of a pixel past their origin's whole pixel
+/// (`glyph_phase`; on Windows none); `set`, the lines' heights set
+/// (`text::sets_lines`).
+fn styled_glyphs<'a, const FINE: bool>(
     mut glyphs: Vec<Glyph>,
     mut runs: impl text::StrutRuns<'a>,
     scale: f32,
-    mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> usize,
+    fine: f32,
+    phase: f32,
+    set: bool,
+    mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> (usize, u8),
 ) -> Vec<Glyph> {
-    let mut baselines = text::Baselines::default();
+    #[cfg(windows)]
+    let _ = phase;
+    let mut baselines = text::Baselines::new(set);
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
-        // Below 2x, the line's start on a whole pixel, and each glyph on one
-        // counted from there: a line that only moves keeps its spacing (not
-        // on macOS: `WHOLE_PIXEL_GLYPHS`).
-        let sharp = WHOLE_PIXEL_GLYPHS && scale < SHARP_TEXT_BELOW;
         // Each line's baseline on a whole device pixel, where CSS puts it.
-        let baseline = baselines.of(&run, &runs, scale);
-        let line_start = match run.glyphs.first() {
-            Some(glyph) if sharp => (glyph.x + glyph.font_size * glyph.x_offset) * scale,
-            _ => 0.,
+        // In a layer rasterized finer than it shows (`GpuRenderer::fine`),
+        // on a pixel of the scale it shows at.
+        let baseline = match FINE && fine != 1. {
+            false => baselines.of(&run, &runs, scale),
+            true => baselines.of(&run, &runs, scale / fine) * fine,
         };
         for glyph in run.glyphs {
-            // Below 2x, each glyph on the nearest whole device pixel (its
-            // subpixel bin zero), as Windows' own text is: a stem a quarter
-            // pixel off lands on two columns at part strength, which reads
-            // as blur on a ~96 dpi screen. Its line keeps its layout.
-            let p = if sharp {
-                let exact = (glyph.x + glyph.font_size * glyph.x_offset) * scale;
-                let placed = line_start.round() + (exact - line_start).round();
-                glyph.physical((placed - exact, 0.), scale)
-            } else {
-                glyph.physical((0., 0.), scale)
-            };
-            let run_index = style(run.line_i, glyph);
-            let key = p.cache_key;
+            // Each glyph in its subpixel place at every scale, as Chrome's
+            // text is on macOS (by quarters), Linux (as fontconfig hints by
+            // default) and Windows (DirectWrite's, by sixths).
+            // On Windows, cosmic-text's place and key (`WHOLE_PIXEL_GLYPHS`).
+            #[cfg(windows)]
+            let p = glyph.physical_at(scale);
+            #[cfg(windows)]
+            let (mut key, y) = (p.cache_key, p.y);
+            // Elsewhere its key made here, its quarter below: the place
+            // across `physical` works out would be thrown away. Its row as
+            // `physical_at`'s, truncated.
+            #[cfg(not(windows))]
+            let (mut key, y) = (
+                cosmic_text::CacheKey {
+                    font_id: glyph.font_id,
+                    glyph_id: glyph.glyph_id,
+                    font_size_bits: (glyph.font_size * scale).to_bits(),
+                    x_bin: cosmic_text::SubpixelBin::Zero,
+                    y_bin: cosmic_text::SubpixelBin::Zero,
+                    font_weight: glyph.font_weight,
+                    font_optical: glyph.font_optical,
+                    flags: glyph.cache_key_flags,
+                },
+                ((glyph.y - glyph.font_size * glyph.y_offset) * scale) as i32,
+            );
+            let (run_index, level) = style(run.line_i, glyph);
+            // (Shaping sets no level: `text::smoothed` without clearing one.)
+            key.flags |= cosmic_text::CacheKeyFlags::from_bits_retain(u32::from(level) << 6);
             // macOS: hinted at 1x only, as Core Text draws (`hinted_at`).
             #[cfg(target_os = "macos")]
             let key = text::hinted_at(key, scale);
+            // Its place within the pixel kept, its quarter and pixel from
+            // that (`quarter_of`), as `phase_glyphs` works them out again
+            // (on Windows, `WHOLE_PIXEL_GLYPHS` instead).
+            #[cfg(not(windows))]
+            let (key, x, local) = {
+                let at = (glyph.x + glyph.font_size * glyph.x_offset) * scale;
+                let whole = floor(at);
+                let local = at - whole;
+                let (carry, bin) = quarter_of(local, phase);
+                let mut key = key;
+                key.x_bin = bin;
+                (key, whole + carry, local)
+            };
+            #[cfg(windows)]
+            let x = p.x as f32;
             glyphs.push(Glyph {
                 key,
                 run: run_index,
-                x: p.x as f32,
-                y: p.y as f32 + baseline,
+                x,
+                y: y as f32 + baseline,
+                #[cfg(not(windows))]
+                local,
             });
         }
     }
@@ -2004,6 +2144,12 @@ struct Glyph {
     run: usize,
     x: f32,
     y: f32,
+    /// Where it lies within its device pixel as laid out: its quarter
+    /// (`x_bin`) worked out again from this and its text's place within the
+    /// pixel (`phase_glyphs`), not added to a quarter rounded already
+    /// (not on Windows: `WHOLE_PIXEL_GLYPHS`).
+    #[cfg(not(windows))]
+    local: f32,
 }
 /// A text's cached quad, in its own place: its box, atlas cell, colour and
 /// paint (corner radius, glyph flag, rounded-background flag). The rest of
@@ -2275,15 +2421,29 @@ struct Shaped {
     quads: Vec<TextQuad>,
     /// Whether `quads` hold colour glyphs (`COLOR_GLYPH`).
     colored: bool,
-    /// How much its glyphs' keys are thickened (`text::smoothing`, macOS):
-    /// its colour's level, `PER_RUN` for rich text's (each glyph its run's),
-    /// none until keyed for its colours (`smooth_glyphs`).
-    #[cfg(target_os = "macos")]
-    smoothing: Option<u8>,
-    /// The colour plain text's `smoothing` was taken from: the same again,
-    /// and its level isn't worked out again each frame.
-    #[cfg(target_os = "macos")]
-    smoothed_for: Option<zgx::scene::Color>,
+    /// How much its glyphs' keys are thickened (`text::smoothing`, macOS,
+    /// Windows and Linux): its colour's level, `PER_RUN` for rich text's
+    /// (each glyph its run's), as `glyphs_of` makes them; `UNKEYED` where
+    /// they're keyed for no colour it has (a rich text's old runs', a
+    /// level macOS's smoothing no longer gives).
+    smoothing: u8,
+    /// The colour its glyphs were keyed for (`smooth_glyphs`, rich text's
+    /// the white it's drawn with), as `color_word` packs it: the same
+    /// again, and its level isn't worked out again. (A word beside
+    /// `colored` and `smoothing`, in the room `colored` left.)
+    smoothed_for: u32,
+    /// How far past its origin's device pixel its glyphs are placed
+    /// (`phase_glyphs`; not on Windows).
+    #[cfg(not(windows))]
+    phase: f32,
+    /// Where its glyphs' origin lay in device pixels when they were last
+    /// placed, and its whole pixel there: a text that hasn't moved takes
+    /// them again each frame rather than working them out
+    /// (`glyph_phase`). Not a number before it is placed.
+    #[cfg(not(windows))]
+    placed_at: f32,
+    #[cfg(not(windows))]
+    placed_whole: f32,
     atlas_epoch: u64,
     last_used: u64,
     /// The prepared text these glyphs were laid out from, kept while drawn.
@@ -2304,21 +2464,37 @@ impl Shaped {
 }
 /// `Shaped::smoothing` of rich text: each glyph's key thickened by its
 /// run's colour.
-#[cfg(target_os = "macos")]
 const PER_RUN: u8 = u8::MAX;
-/// Key `shaped`'s glyphs for macOS's font smoothing (`text::smoothing`) by
+/// `Shaped::smoothing` of rich text recoloured: its glyphs keyed for runs
+/// it no longer has.
+const UNKEYED: u8 = u8::MAX - 1;
+/// `color` in one word, for `Shaped::smoothed_for`: compared in one
+/// instruction, not field by field.
+#[inline(always)]
+fn color_word(color: zgx::scene::Color) -> u32 {
+    u32::from_le_bytes([color.0, color.1, color.2, color.3])
+}
+/// Key `shaped`'s glyphs for macOS's font smoothing or Chrome's text
+/// contrast on Windows and Linux (`text::smoothing`) by
 /// its colour, `color`, or each rich run's, unless they are already: its
 /// quads then hold other glyphs, placed again from the new ones.
-#[cfg(target_os = "macos")]
+#[inline(always)]
 fn smooth_glyphs(shaped: &mut Shaped, color: zgx::scene::Color) {
-    if shaped.rich.is_none() && shaped.smoothing.is_some() && shaped.smoothed_for == Some(color) {
-        return;
+    if shaped.smoothed_for != color_word(color) || shaped.smoothing == UNKEYED {
+        smooth_glyphs_again(shaped, color);
     }
+}
+/// `smooth_glyphs` past its check that they're keyed for `color` already.
+#[cold]
+#[inline(never)]
+fn smooth_glyphs_again(shaped: &mut Shaped, color: zgx::scene::Color) {
+    shaped.smoothed_for = color_word(color);
     let want = match shaped.rich {
         Some(_) => PER_RUN,
         None => text::smoothing(color),
     };
-    if shaped.smoothing == Some(want) {
+    // (A new colour of the same level keeps its glyphs.)
+    if shaped.smoothing == want {
         return;
     }
     match &shaped.rich {
@@ -2347,8 +2523,153 @@ fn smooth_glyphs(shaped: &mut Shaped, color: zgx::scene::Color) {
             }
         }
     }
-    shaped.smoothing = Some(want);
-    shaped.smoothed_for = Some(color);
+    shaped.smoothing = want;
+    shaped.atlas_epoch = u64::MAX;
+}
+/// A glyph mask `width` texels wide into its atlas cell's texels `rgba`
+/// (inside its one-texel border), white, each coverage `a` at `alpha(a)`.
+#[inline(always)]
+fn mask_texels(rgba: &mut [u8], mask: &[u8], width: u32, alpha: impl Fn(u8) -> u8) {
+    let cell_width = width as usize + 2;
+    for (row, alphas) in mask.chunks_exact(width as usize).enumerate() {
+        let start = ((row + 1) * cell_width + 1) * 4;
+        for (texel, a) in rgba[start..].as_chunks_mut::<4>().0.iter_mut().zip(alphas) {
+            texel.copy_from_slice(&[255, 255, 255, alpha(*a)]);
+        }
+    }
+}
+/// A text's glyph origin in device pixels, `at`, as Chrome places its
+/// glyphs on macOS and Linux (and at a fractional scale, where a box's
+/// place falls between pixels): its place along the line kept rather than rounded to a whole
+/// pixel, each glyph then on the nearest quarter of one (Skia's subpixel
+/// glyphs). The whole pixel its glyphs are placed from, and how far past it
+/// the text lies (`phase_glyphs`).
+///
+/// Its place first to the nearest 64th of a pixel, as Blink's layout keeps
+/// places (`LayoutUnit`): a sum landing a hair short of a quarter's edge
+/// (12.624999 for 12.625) is the quarter Chrome's is, not the one before.
+///
+/// In 64ths, as a whole number: the pixel and the 64ths past it from one
+/// conversion (no call into libm, which x86-64's baseline would take for
+/// `floor`), as every drawn text works it out each frame. Past 2^30 64ths
+/// (16M pixels), and NaN, as it is.
+#[cfg(not(windows))]
+fn glyph_phase(at: f32) -> (f32, f32) {
+    let units = at * 64. + 0.5;
+    if units.abs() < 1_073_741_824. {
+        // SAFETY: within i32's range, as checked.
+        let toward_zero = unsafe { units.to_int_unchecked::<i32>() };
+        // Down, below zero too.
+        let units = toward_zero - (toward_zero as f32 > units) as i32;
+        ((units >> 6) as f32, (units & 63) as f32 * (1. / 64.))
+    } else {
+        (at, 0.)
+    }
+}
+/// `x.floor()` in two conversions and a compare, not a call into libm
+/// (x86-64's baseline has no rounding instruction): each glyph's pixel as
+/// a text is shaped (`styled_glyphs`). Past 2^23 a float is whole already.
+#[cfg(not(windows))]
+#[inline]
+fn floor(x: f32) -> f32 {
+    if x.abs() < 8_388_608. {
+        // SAFETY: within i32's range, as checked.
+        let whole = unsafe { x.to_int_unchecked::<i32>() } as f32;
+        whole - (whole > x) as i32 as f32
+    } else {
+        x
+    }
+}
+#[cfg(all(test, not(windows)))]
+mod glyph_phase_tests {
+    use super::*;
+
+    #[test]
+    fn a_place_a_hair_short_of_a_quarter_is_that_quarter() {
+        let (whole, phase) = glyph_phase(12.624999);
+        assert_eq!((whole, phase), (12., 0.625));
+        let (carry, bin) = quarter_of(0., phase);
+        assert_eq!(carry, 0.);
+        assert_eq!(bin, cosmic_text::SubpixelBin::Three);
+        assert_eq!(glyph_phase(5.75), (5., 0.75));
+        assert_eq!(glyph_phase(7.999), (8., 0.));
+        assert_eq!(glyph_phase(-0.3), (-1., 0.703125));
+        assert_eq!(glyph_phase(-2.5), (-3., 0.5));
+        assert_eq!(glyph_phase(3.), (3., 0.));
+        assert_eq!(glyph_phase(1e9), (1e9, 0.));
+        assert_eq!(glyph_phase(-1e9), (-1e9, 0.));
+        assert_eq!(glyph_phase(f32::NAN).1, 0.);
+        for x in [-2.5_f32, -1., -0.25, 0., 0.75, 3., 1e9, -1e9] {
+            assert_eq!(floor(x), x.floor(), "{x}");
+        }
+        assert!(floor(f32::NAN).is_nan());
+        // Each 64th of a span of places, as the float steps give it.
+        for i in -6400..6400 {
+            let at = i as f32 / 64. + 0.003;
+            let exact = (at * 64. + 0.5).floor() / 64.;
+            assert_eq!(
+                glyph_phase(at),
+                (exact.floor(), exact - exact.floor()),
+                "{at}"
+            );
+        }
+    }
+}
+/// A glyph `local` of a pixel into its pixel, in a text `phase` of one past
+/// its origin's: the pixels it moves on by and its quarter within the
+/// pixel, the nearest (Skia rounds a glyph's position so for its subpixel
+/// bin, as cosmic-text bins it).
+#[cfg(not(windows))]
+#[inline]
+fn quarter_of(local: f32, phase: f32) -> (f32, cosmic_text::SubpixelBin) {
+    use cosmic_text::SubpixelBin;
+    // Both under a pixel: under 8 quarters, none negative.
+    let quarters = ((local + phase) * 4. + 0.5) as u32;
+    let bin = [
+        SubpixelBin::Zero,
+        SubpixelBin::One,
+        SubpixelBin::Two,
+        SubpixelBin::Three,
+    ][(quarters & 3) as usize];
+    ((quarters >> 2) as f32, bin)
+}
+/// Where a renderer of its own (the desktop raster, a canvas picture) draws
+/// a text whose glyph origin is `at` device pixels, as this one does: the
+/// whole pixel its glyphs are placed from, and how far past it they lie
+/// (`glyph_phase`; on Windows none), for `plain_glyph_places` and
+/// `rich_glyph_places`.
+#[doc(hidden)]
+#[inline]
+pub fn text_origin(at: f32) -> (f32, f32) {
+    #[cfg(not(windows))]
+    return glyph_phase(at);
+    #[cfg(windows)]
+    (at.round(), 0.)
+}
+/// `glyphs`, laid out `from` past their origin's pixel, placed `phase`
+/// past it: each one's quarter and pixel worked out again from
+/// where it lies (`quarter_of`).
+#[cfg(not(windows))]
+fn shift_glyphs(glyphs: &mut [Glyph], from: f32, phase: f32) {
+    for glyph in glyphs {
+        let (was, _) = quarter_of(glyph.local, from);
+        let (carry, bin) = quarter_of(glyph.local, phase);
+        glyph.key.x_bin = bin;
+        glyph.x += carry - was;
+    }
+}
+/// Place `shaped`'s glyphs `phase` of a pixel past their origin's
+/// whole pixel (`glyph_phase`), unless they are already. Its quads then
+/// hold other glyphs, placed again from the new ones.
+#[cfg(not(windows))]
+fn phase_glyphs(shaped: &mut Shaped, at: f32, whole: f32, phase: f32) {
+    shaped.placed_at = at;
+    shaped.placed_whole = whole;
+    if shaped.phase == phase {
+        return;
+    }
+    shift_glyphs(&mut shaped.glyphs, shaped.phase, phase);
+    shaped.phase = phase;
     shaped.atlas_epoch = u64::MAX;
 }
 /// The atlas's key: cosmic-text's, losslessly, with its scalar fields
@@ -2446,7 +2767,8 @@ struct LayerCache {
     uv: [f32; 2],
     /// Its raster scale over the device's, as steps of √2 (`raster_step`).
     step: i32,
-    /// That scale's bits: a step's, or a zoom's exactly (`prepare_layer`).
+    /// That scale's bits: a step's, or a zoom's exactly (`prepare_layer`);
+    /// negative where its content drew finer than it shows (`drawn_factor`).
     factor: u32,
     /// At a zoom's scale exactly: composited with its corner on a pixel,
     /// texel for pixel.
@@ -2662,7 +2984,12 @@ fn plan_placed(
             (Some(grid), Some(was)) => grid != was,
             _ => before != magnification,
         };
-        (moving, f32::from_bits(cache.factor), before_grid, before)
+        (
+            moving,
+            f32::from_bits(cache.factor).abs(),
+            before_grid,
+            before,
+        )
     });
     let moving = held.is_some_and(|(moving, ..)| moving);
     let before_grid = held.map_or(grid, |(.., was, _)| was);
@@ -2690,13 +3017,25 @@ struct Placed {
 }
 impl Placed {
     /// `grid`, where it lands each texel of a raster at `scale` on a pixel
-    /// of its own: scaled alike both ways by as much, not turned or skewed.
-    fn aligned(&self, scale: f32) -> Option<zgx::affine::Affine> {
+    /// of its own along the axes it is scaled by as much (`Aligned`): not
+    /// turned or skewed, and one way at least. Scaled more one way than the
+    /// other (`scale(1.3, 0.7)`), it rasterizes at the larger, which puts
+    /// its texels on pixels along that axis alone.
+    fn aligned(&self, scale: f32) -> Option<Aligned> {
         let grid = self.grid;
         let near = |v: f32| (v.abs() - scale).abs() <= scale * 1e-4;
         let level = |v: f32| v.abs() <= scale * 1e-6;
-        (near(grid.a) && near(grid.d) && level(grid.b) && level(grid.c)).then_some(grid)
+        let (x, y) = (near(grid.a), near(grid.d));
+        (level(grid.b) && level(grid.c) && (x || y)).then_some(Aligned { grid, x, y })
     }
+}
+/// A layer's grid (`Placed::aligned`), and the axes along which its texels
+/// land on pixels of their own.
+#[derive(Clone, Copy)]
+struct Aligned {
+    grid: zgx::affine::Affine,
+    x: bool,
+    y: bool,
 }
 /// Whether `inner` lies within `outer`.
 fn within(outer: Rect, inner: Rect) -> bool {
@@ -2759,10 +3098,59 @@ fn raster_step(magnification: f32, current: Option<i32>) -> i32 {
     };
     step.clamp(*RASTER_STEPS.start(), *RASTER_STEPS.end())
 }
+/// How much finer than it shows a layer rasterizes for its local
+/// transform: twice, turned off the right angles or skewed along both
+/// axes, its composite then averaging four samples a pixel
+/// (`supersampled`), so its edges and text antialias over a pixel as
+/// Chrome's, rasterized turned, do; once otherwise. Skewed along one axis
+/// (and turned by quarters), its rows (or columns) are the pixel grid's,
+/// each moved along it, which its own raster sampled bilinear draws as
+/// Chrome does, its rows where they are unskewed (a canvas label sheared
+/// across by half its height kept its ink's top row in Chrome on Linux;
+/// twice as fine it lost it).
+#[inline(always)]
+fn tilted(local: &zgx::scene::LocalTransform) -> f32 {
+    match upright(local) {
+        true => 1.,
+        false => tilted_factor(local),
+    }
+}
+/// Neither turned nor skewed: its angles' bits zero but for their signs.
+#[inline(always)]
+fn upright(local: &zgx::scene::LocalTransform) -> bool {
+    (local.rotate.to_bits() | local.skew.0.to_bits() | local.skew.1.to_bits()) << 1 == 0
+}
+#[cold]
+#[inline(never)]
+fn tilted_factor(local: &zgx::scene::LocalTransform) -> f32 {
+    let quarter = (local.rotate / std::f32::consts::FRAC_PI_2).rem_euclid(1.);
+    let square = quarter.min(1. - quarter) < 1e-4;
+    match square && (local.skew.0 == 0. || local.skew.1 == 0.) {
+        true => 1.,
+        false => SUPERSAMPLED,
+    }
+}
+/// A layer's raster scale `factor` as its cache keeps it
+/// (`LayerCache::factor`): negative where its content draws `fine` times
+/// finer than it shows, so that drawn turned is not kept for the same scale
+/// unturned (scaled as many times), nor the other way.
+fn drawn_factor(factor: f32, fine: f32) -> u32 {
+    match fine != 1. {
+        false => factor.to_bits(),
+        true => (-factor).to_bits(),
+    }
+}
+/// `tilted`'s factor.
+pub(crate) const SUPERSAMPLED: f32 = 2.;
 /// Step `step`'s raster scale, √2 to the `step`: whole steps of two exact
 /// (`SQRT_2.powi(2)` is a ULP under 2, and a layer magnified 2 times then
 /// read its texels a hair from their centres, which some GPUs' sampling
 /// rounds into the next texel).
+/// A still, shrunk layer's raster scale: its own, no smaller than the
+/// steps go (`RASTER_STEPS`).
+fn shrunk_scale(magnification: f32) -> f32 {
+    magnification.max(step_scale(*RASTER_STEPS.start()))
+}
 fn step_scale(step: i32) -> f32 {
     let twos = 2_f32.powi(step.div_euclid(2));
     match step.rem_euclid(2) {
@@ -3277,6 +3665,59 @@ fn cull_glyphs(
     }
     (viewport, Some(kept.unwrap_or_default()))
 }
+/// `cull_glyphs` of a text's glyphs, its box and the clip it inherits
+/// `own` (`inherited_clip`). Not inlined: that box and clip, live across
+/// the glyphs' loop inlined in `render_flat_taking`, slowed every glyph.
+#[inline(never)]
+fn text_glyphs_clip(
+    quads: &mut Vec<Quad>,
+    start: usize,
+    clip: Rect,
+    viewport: Rect,
+    scale: f32,
+    drop_outside: bool,
+    own: (Rect, Option<Rect>),
+) -> (Rect, Option<Rect>) {
+    let culled = cull_glyphs(quads, start, clip, viewport, scale, drop_outside);
+    match culled.0 == viewport {
+        true => culled,
+        false => inherited_clip(culled, &quads[start..], own, viewport, scale),
+    }
+}
+/// The clip of a text's glyphs that its own clip cuts (`cull_glyphs`), its
+/// own being its box over the clip it inherits: where what of them that
+/// clip holds lies within its box, the clip it inherits cuts them alike,
+/// and the texts beside it under that clip draw as one (an editor's lines
+/// running past its edge, each of which its own clip, a row apart from the
+/// next, kept apart). Ink past the box and the clip it inherits alike (a
+/// "4" reaching left of its line, at the clip's edge) is cut either way.
+#[cold]
+#[inline(never)]
+fn inherited_clip(
+    (clip, drawn): (Rect, Option<Rect>),
+    quads: &[Quad],
+    (bounds, inherited): (Rect, Option<Rect>),
+    viewport: Rect,
+    scale: f32,
+) -> (Rect, Option<Rect>) {
+    let wide = match inherited.unwrap_or(viewport).intersection(viewport) {
+        Some(wide) if wide != clip => wide,
+        _ => return (clip, drawn),
+    };
+    let limit = snap_out(bounds, scale);
+    let held = |rect: Rect| {
+        rect.intersection(wide)
+            .is_none_or(|held| rect_inside(held, limit))
+    };
+    let within = match drawn {
+        Some(glyphs) => held(glyphs),
+        None => quads.iter().all(|quad| held(quad_rect(quad))),
+    };
+    match within {
+        true => (wide, drawn),
+        false => (clip, drawn),
+    }
+}
 /// Close the open item range (`render_flat`'s `item_ranges`): its quads'
 /// count, its room (`pad`: a text's spare quads, added empty, capped so spare
 /// padding never pushes a frame past `KEPT_QUAD_LIMIT`) and where its draws
@@ -3480,6 +3921,40 @@ struct SlotRecord {
     atlas: [f32; 4],
     region: [f32; 4],
     owner: [u32; 4],
+}
+/// The window's last backdrop blur, left in the blur atlas by its passes
+/// (`GpuRenderer::blur_kept`): what it was worked out from, to tell a later
+/// frame whose would be the same.
+#[derive(Default)]
+struct KeptBlur {
+    /// The atlas's writes once its passes ran (`GpuRenderer::blur_writes`).
+    writes: u64,
+    /// How many quads lay beneath it, and where the first, middle and last
+    /// lay: a glance, before `quads` are compared (their places alone, not
+    /// whole quads copied each frame a scroll moves them).
+    glance: Glance,
+    /// Whether what follows is the frame's that wrote the atlas.
+    whole: bool,
+    /// The quads beneath it, and the draws they and the fade's bands made
+    /// (shading, source, clip, quads).
+    quads: Vec<Quad>,
+    draws: Vec<(Shading, TextureSource, [u32; 4], u32, u32)>,
+    /// The fade's bands' quads (bands.rs), drawn into their textures.
+    faded: Vec<Vec<Quad>>,
+    /// Its plan's records and slots, as the passes read them.
+    plan: Vec<u8>,
+}
+/// How many quads lie beneath a blur, and the places of the first, middle
+/// and last (`KeptBlur::glance`).
+type Glance = Option<(usize, [[f32; 4]; 3])>;
+/// `plan`'s records and slots, and each slot's texels, as bytes.
+fn plan_bytes(plan: &BlurPlan) -> Vec<u8> {
+    let mut bytes = bytemuck::cast_slice::<BlurRecord, u8>(&plan.blurs).to_vec();
+    for (record, (w, h), blurred) in &plan.slots {
+        bytes.extend_from_slice(bytemuck::bytes_of(record));
+        bytes.extend_from_slice(&[*w, *h, u32::from(*blurred)].map(u32::to_le_bytes).concat());
+    }
+    bytes
 }
 /// A batch of backdrop filters planned for the atlas (`GpuRenderer::plan_blur`).
 struct BlurPlan {
@@ -4007,7 +4482,12 @@ impl LayerPresent {
     }
     /// Attach the layer frames show through, if not yet: `host`'s, or the
     /// window surface's.
-    fn attach(&mut self, surface: Option<&wgpu::Surface<'static>>) -> Result<(), GpuError> {
+    fn attach(
+        &mut self,
+        surface: Option<&wgpu::Surface<'static>>,
+        device: &wgpu::Device,
+    ) -> Result<(), GpuError> {
+        let was_none = self.layer.is_none();
         if self.layer.is_none()
             && let Some(host) = &self.host
         {
@@ -4019,6 +4499,16 @@ impl LayerPresent {
             let hal = unsafe { surface.as_hal::<wgpu::hal::api::Metal>() }
                 .ok_or_else(|| GpuError("not a Metal surface".into()))?;
             self.layer = Some(layer_present::Layer::attach(&hal.render_layer().lock()));
+        }
+        if was_none
+            && !self.plain_only
+            && let Some(layer) = self.layer.as_mut()
+            && let Some(metal) =
+                // SAFETY: The raw device is only retained; guard drops immediately.
+                unsafe { device.as_hal::<wgpu::hal::api::Metal>() }
+                    .map(|h| h.raw_device().clone())
+        {
+            layer.prepare_drawables(&metal);
         }
         Ok(())
     }
@@ -4093,14 +4583,32 @@ static DXGI_PRESENT: std::sync::LazyLock<bool> =
 static PRESENT_DRAWABLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
     zgx::env::var_os("ZGX_PRESENT_DRAWABLE").is_some_and(|v| v != "0" && v != "auto")
 });
-/// `ZGX_SCROLL_DRAWABLES=0`: fall back to tiles during a live scroll.
-/// On by default: a live scroll's full-rate frames draw into `CAMetalLayer`
-/// drawables paced by the view's `CADisplayLink`, which Metal presents once
-/// their GPU work completes without blocking the main thread or losing frames
-/// to WindowServer tile races (`LayerPresent::scrolling`).
+/// `ZGX_SCROLL_DRAWABLES=1`: a live scroll's full-rate frames draw into
+/// `CAMetalLayer` drawables, which Metal presents once their GPU work is
+/// done (`LayerPresent::scrolling`). Off by default: on screen
+/// (`scripts/macos_scroll_probe.py`, M5 at 120 Hz, 2026-12-11) they missed
+/// fewer refreshes than tiles (8 against 50 in a 10 s scroll) but showed
+/// each frame 12 ms later (input to present 25.8 ms against 13.5, AppKit's
+/// 13.9): two drawables stand queued in the window server ahead of each.
 #[cfg(target_os = "macos")]
 static SCROLL_DRAWABLES: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| zgx::env::var_os("ZGX_SCROLL_DRAWABLES").is_none_or(|v| v != "0"));
+    std::sync::LazyLock::new(|| scroll_drawables(zgx::env::var_os("ZGX_SCROLL_DRAWABLES")));
+/// Whether live scrolls take drawables, given `ZGX_SCROLL_DRAWABLES`.
+#[cfg(target_os = "macos")]
+fn scroll_drawables(value: Option<std::ffi::OsString>) -> bool {
+    value.is_some_and(|v| v != "0")
+}
+#[cfg(all(test, target_os = "macos"))]
+mod scroll_drawables_tests {
+    /// Live scrolls present through tiles unless asked for drawables: tiles
+    /// show a frame as soon as AppKit does (see `SCROLL_DRAWABLES`).
+    #[test]
+    fn live_scrolls_take_tiles_unless_drawables_are_asked_for() {
+        assert!(!super::scroll_drawables(None));
+        assert!(!super::scroll_drawables(Some("0".into())));
+        assert!(super::scroll_drawables(Some("1".into())));
+    }
+}
 /// `ZGX_PRESENT_DRAWABLE=auto`: full-rate frames take whichever path costs
 /// less on this machine (`TrialRule`), tried once per machine (`verdicts`);
 /// slower frames stay tiles.
@@ -4376,7 +4884,7 @@ struct Picks<'p> {
 impl<'p> Picks<'p> {
     fn get(&self, shading: Shading) -> &'p wgpu::RenderPipeline {
         match shading {
-            Shading::Full
+            Shading::Plain
             | Shading::Fill(_)
             | Shading::Filter(_)
             | Shading::Blend
@@ -4385,6 +4893,10 @@ impl<'p> Picks<'p> {
             | Shading::Continuous => self.full,
             Shading::Basic => self.basic,
             Shading::Opaque => self.opaque,
+            // Its own beside the plain stage (`Stage::Plain`, a layer's
+            // frames); single-pass presentation's, `fs_both`, draws a shadow's
+            // corner tiles.
+            Shading::Full => self.quads.map_or(self.full, |quads| quads.get(shading)),
             Shading::Polyline => self.polyline.expect("made for a frame with polylines"),
             // Drawn in a gradient text's layer alone (`gradient_text_quads`).
             Shading::SourceIn | Shading::Behind => {
@@ -4445,9 +4957,11 @@ fn merged_shading(a: Shading, b: Shading) -> Option<Shading> {
     let cost = |shading| match shading {
         Shading::Opaque => Some(0),
         Shading::Basic => Some(1),
-        Shading::Full => Some(2),
+        Shading::Plain => Some(2),
         // Draws all of those, and is never drawn by them.
-        Shading::Continuous => Some(3),
+        Shading::Full => Some(3),
+        // Draws all of those too (its shader is `shade`, its corners asked).
+        Shading::Continuous => Some(4),
         Shading::Fill(_)
         | Shading::Filter(_)
         | Shading::Blend
@@ -4986,6 +5500,9 @@ impl GpuContext {
             })
             .collect();
         let fallback = fallback_adapter_forced();
+        // Its instance, adapters and device made one context at a time where
+        // the Vulkan loader races (`device_making`).
+        let making = device_making();
         let mut found = Err(GpuError("no graphics backend".into()));
         for (backends, compiler) in attempts {
             let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -5163,6 +5680,7 @@ impl GpuContext {
             }
         };
         drop(warp_slot);
+        drop(making);
         drop(d3d12_slot);
         let SharedDevice {
             instance,
@@ -5246,8 +5764,9 @@ impl GpuContext {
             device: device.clone(),
             shader: Default::default(),
             layout: quad_layout.clone(),
+            plain: Default::default(),
+            plain_clear: Default::default(),
             full: Default::default(),
-            full_clear: Default::default(),
             basic: Default::default(),
             basic_clear: Default::default(),
             source_in: Default::default(),
@@ -5406,6 +5925,19 @@ impl GpuError {
 /// font cache (`font_cache::check_pending`): launch's busy frames, ten
 /// seconds at 60 Hz.
 const LAUNCH_FRAMES: u64 = 600;
+/// Whether `render` should run the deferred launch font-cache check on this
+/// frame: once past `LAUNCH_FRAMES`, only when neither full-rate animation nor
+/// active scrolling is underway (stat'ing hundreds of system font files on the
+/// main thread can stall a 120 Hz scroll frame by ~15-20 ms).
+#[inline]
+fn should_run_launch_font_cache_check(
+    image_frame: u64,
+    checked: bool,
+    full_rate: bool,
+    scrolling: bool,
+) -> bool {
+    image_frame >= LAUNCH_FRAMES && !checked && !full_rate && !scrolling
+}
 /// `font_cache::check_pending`, kept out of the frame it runs in.
 #[cold]
 #[inline(never)]
@@ -5519,6 +6051,9 @@ pub struct GpuRenderer {
     /// Caller's requested logical-to-native scale factor (`set_scale_factor`),
     /// before any stretched-swapchain downscale ratio.
     content_scale: f32,
+    /// Its scale changed the faces text falls back to
+    /// (`take_text_rescaled`).
+    text_rescaled: bool,
     width: u32,
     height: u32,
     scale: f32,
@@ -5540,9 +6075,21 @@ pub struct GpuRenderer {
     single_pass_format: Option<wgpu::TextureFormat>,
     /// Rendering an isolated layer's texture, never presented directly.
     in_layer: bool,
+    /// How much finer than its own grid the layer being drawn rasterizes
+    /// (`tilted`, nested layers' multiplied): text in it goes on the pixels
+    /// of `scale` over this, as drawn unturned, only finer.
+    fine: f32,
+    /// Where the layer being drawn's own box lies in it: `fine`'s grid
+    /// counts from there.
+    grid_origin: (f32, f32),
     /// The node whose layer this is, while rendering one: a gradient
     /// text fills its glyphs in its own (`gradient_text_quads`).
     layer_root: Option<NodeId>,
+    /// Gradient text's own layer, its texels on the window's pixels: where
+    /// its box's corner goes in it, snapped as plain text's is in the
+    /// window, not again in the layer's points (a corner at 77.5 pixels
+    /// at 1.25x is 1.2 points into it, which rounds the other way).
+    root_on_pixels: Option<(f32, f32)>,
     /// The present blit converts to straight alpha (see `unpremultiplies`).
     /// Single-pass presentation then only matches for opaque windows.
     present_unpremultiplies: bool,
@@ -5627,10 +6174,23 @@ pub struct GpuRenderer {
     layer_shifted: bool,
     layer_origin: (f32, f32),
     shapes: FxHashMap<NodeId, Shaped>,
+    /// The items drawn in a layer rasterized finer than it shows, and how
+    /// much finer (`fine`): their texts' baselines on its pixels. Checked
+    /// where layers are drawn (`refine_shapes`), not as each text is, so the
+    /// renderer's copies have none of it; the copy without turned layers'
+    /// code (`render_flat_taking::<_, false>`) never meets one
+    /// (`turned_ended`).
+    fine_shapes: FxHashMap<NodeId, f32>,
     /// For text the prepared cache doesn't lay out, a node shaped from each
     /// of its inputs (hashed: see `render_flat`), to copy rather than shape.
     shaped_like: FxHashMap<u64, NodeId>,
     shaped_bytes: usize,
+    /// The smoothing classes of the glyphs it has drawn, a bit each
+    /// (`raster_glyph`): past one, their coverage is kept for the others.
+    glyph_classes: u32,
+    /// The scene (`Scene::identity`) and how many of its texts' colour
+    /// changes were read (`recolor_kept`); none, every kept text's again.
+    recolored_through: Option<(u64, u64)>,
     fresh: bool,
     /// `text::font_smoothing_epoch` its text was drawn at: another, and its
     /// next frame draws all of it again (`text::set_font_smoothing`).
@@ -5743,6 +6303,14 @@ pub struct GpuRenderer {
     image_holders: FxHashMap<u64, zgx::image::Holders>,
     /// Frames drawn, for `image_drawn`.
     image_frame: u64,
+    /// Whether this renderer has already triggered `font_cache_check()`.
+    font_cache_checked: bool,
+    /// Mirrors `set_full_rate` across platforms so non-urgent maintenance
+    /// (such as `font_cache_check`) waits until active motion settles.
+    full_rate_active: bool,
+    /// Mirrors `set_scrolling` across platforms so non-urgent maintenance
+    /// never stalls a live scroll frame.
+    scrolling_active: bool,
     /// The scene the frame under way draws, for what an image giving way must
     /// spare (`images_showing`). Its marks in `image_drawn` can't say: a frame
     /// paints what it kept without asking for its images.
@@ -5774,6 +6342,8 @@ pub struct GpuRenderer {
     layers_coarser: FxHashSet<NodeId>,
     /// GPU views' textures, by view (`viewport`): none until one shows.
     views: Option<Box<viewport::Views>>,
+    /// Painters whose last frame it drew retire as it goes.
+    view_owner: viewport::Owner,
     /// Wakes the host when a GPU view's plane has a drawable for a frame it
     /// owes (`set_plane_waker`), from the plane's drawables thread.
     #[cfg(target_os = "macos")]
@@ -5817,6 +6387,10 @@ pub struct GpuRenderer {
     /// A directly encoded frame, committed, until it is known complete.
     #[cfg(target_os = "macos")]
     metal_inflight: RefCell<Option<metal_frame::CommandBuffer>>,
+    /// The latest async wgpu drawable submission, waited for by `ShownFrame::read`
+    /// if a caller reads back pixels before the GPU finishes it.
+    #[cfg(target_os = "macos")]
+    wgpu_inflight: RefCell<Option<wgpu::SubmissionIndex>>,
     /// Upload ring slot readiness flags owned by in-flight direct-Metal frames
     /// so `finish_direct` can release them deterministically without waiting on
     /// Metal's completion callback thread.
@@ -5837,6 +6411,13 @@ pub struct GpuRenderer {
     /// When the host began the frame being drawn (`set_frame_start`).
     #[cfg(target_os = "macos")]
     frame_started: Option<std::time::Instant>,
+    /// Refresh timestamp (`CADisplayLink.timestamp`), newest applied input
+    /// timestamp (both as `Instant`), and display refresh interval (ms) for
+    /// closed-loop `CAImageQueue` depth draining and presentation telemetry.
+    #[cfg(target_os = "macos")]
+    refresh_started: Option<std::time::Instant>,
+    #[cfg(target_os = "macos")]
+    input_started: Option<std::time::Instant>,
     /// Trimmed, and nothing drawn since: the next input wakes the GPU
     /// (`warm_up`).
     #[cfg(target_os = "macos")]
@@ -5874,6 +6455,9 @@ pub struct GpuRenderer {
     /// more texels new tiles may take before a frame wants none: a quarter
     /// of the atlas (`shadow_tile`).
     shadow_tile_credit: (u64, u32),
+    /// Tiles refused for want of that credit, made the frame after if still
+    /// wanted (`retry_shadow_tile`): none until one is refused.
+    shadow_tile_retry: Option<Box<ShadowTileRetry>>,
     /// Whether this frame's shadows read a corner tile (`shadow_tile`).
     shadows_tiled: bool,
     /// Frame of the last atlas recycle, to detect thrashing.
@@ -5882,6 +6466,12 @@ pub struct GpuRenderer {
     blur_pipelines: Option<BlurPipelines>,
     /// Backdrop blur scratch, shared by the window and every isolated layer.
     blur_scratch: Option<BlurScratch>,
+    /// Writes to the blur atlas: each batch's passes, and each time it is
+    /// made anew. `kept_blur` holds only while none follows its own.
+    blur_writes: u64,
+    /// The window's last backdrop blur, left in the atlas, and what it was
+    /// worked out from (`blur_kept`).
+    kept_blur: Box<KeptBlur>,
     /// Twice the blur atlas's extent, where a batch has a factor-8 slot: its
     /// reduce's first half (`plan_halves`, `halves_pass`).
     blur_halves: Option<wgpu::Texture>,
@@ -5909,8 +6499,23 @@ pub struct GpuRenderer {
     /// `Shading::Continuous`'s pipeline, compiled off the frame when a box
     /// first asks for it (`prepare_continuous`).
     continuous_pipeline: std::cell::OnceCell<compile::Slot<wgpu::RenderPipeline>>,
+    /// Gradient texts' gradients at device pixels, dithered
+    /// (`dithered_text_gradient`), by node: what each was made from (the
+    /// scene's image, its box, the scale), and it.
+    text_gradients: Option<Box<TextGradients>>,
     /// Whether the last frame's scene had continuous corners (`curves_changed`).
     drew_curves: bool,
+    /// Whether a layer prepared this frame or the last is turned and
+    /// rasterized finer (`tilted`): frames draw with the copy that has such
+    /// layers' code (`render_flat_taking::<_, true>`) until the second after
+    /// the last such layer's, which drops the shapes their texts made finer
+    /// (`turned_ended`).
+    turned: bool,
+    /// The last frame (`layer_frame`) a layer was turned (`turned`).
+    turned_frame: u64,
+    /// Layers whose texts draw in device space, over their composite
+    /// (`device_text`): none in most windows.
+    device_texts: Option<Box<device_text::DeviceTexts>>,
     fill_shaders: FxHashMap<u64, Arc<zgx::decoration::FillShader>>,
     /// Layer shaders' pipelines by shader id (`None`: it failed to compile).
     filter_pipelines: FxHashMap<u64, compile::Compiled<wgpu::RenderPipeline>>,
@@ -5980,6 +6585,517 @@ impl GpuRenderer {
         walk.frame = self.frame;
         items
     }
+}
+/// A text item drawn, in `render_flat_taking`'s loop (its `TEXT` copy)
+/// or out of it (`GpuRenderer::text_item`): one source for both.
+macro_rules! text_arm {
+    ($this:ident, $scene:ident, $item:ident, $kind:ident, $bounds:ident, $clip:ident, $viewport:ident, $fade:ident, $quads:ident, $stats:ident, $glyphs_alone:ident, $shadow_quads:ident, $gradient_text:ident, $skip:expr) => {{
+        let rich = match $kind {
+            NodeKind::RichText { text } => Some(text.clone()),
+            _ => None,
+        };
+        let rich_content = rich.as_ref().map(|r| r.text_arc());
+        let (text, color, font_size) = match $kind {
+            NodeKind::Text {
+                text,
+                color,
+                font_size,
+            } => (text, *color, *font_size),
+            NodeKind::RichText { .. } => (
+                rich_content.as_ref().unwrap(),
+                zgx::$scene::Color(255, 255, 255, 255),
+                16.,
+            ),
+            _ => unreachable!(),
+        };
+        if !font_size.is_finite() || font_size <= 0. {
+            $this.warn("text with a font size not finite and positive isn't drawn");
+            $skip;
+        }
+        // One lookup for both: a colour-only rich change (fades,
+        // highlights) keeps glyph positions, so the cached shape
+        // is recoloured instead of re-shaped; then whether it is
+        // stale.
+        // Its lines wrap at its box's width, or narrower if
+        // they are balanced.
+        let (wrap, inset) = $scene.text_wrap($item.id, $bounds.width);
+        // Where it lies in device pixels; a text that hasn't moved takes
+        // its place from its shape (`placed_at`). In a layer turned and
+        // rasterized finer, as laid out (`on_fine_grid`).
+        #[cfg(not(windows))]
+        let at = match CURVES && $this.fine > 1. {
+            false => ($bounds.x + inset) * $this.scale,
+            true => f32::NAN,
+        };
+        #[cfg(not(windows))]
+        let mut placed = None;
+        let stale = $this.shapes.get_mut(&$item.id).is_none_or(|shaped| {
+            #[cfg(not(windows))]
+            if shaped.placed_at == at {
+                placed = Some((shaped.placed_whole, shaped.phase));
+            }
+            if let Some(new) = &rich
+                && let Some(old) = &shaped.rich
+                && !Arc::ptr_eq(old, new)
+                && old.same_shape(new)
+                && shaped.width == wrap
+                && shaped.height == $bounds.height
+                && shaped.text_options == $item.text_options
+                && shaped.font == *$item.font
+            {
+                for decoration in &mut shaped.decorations {
+                    decoration.color = decoration.color_in(new);
+                }
+                shaped.rich = Some(new.clone());
+                shaped.smoothing = UNKEYED;
+                smooth_glyphs_again(shaped, color);
+                shaped.atlas_epoch = $this.atlas_epoch.wrapping_sub(1);
+            }
+            // (Kept, its glyphs are keyed for its colour: `recolor_kept`.)
+            shaped.rich != rich
+                || shaped.text_options != $item.text_options
+                || shaped.text != *text
+                || shaped.font != *$item.font
+                || shaped.size != font_size
+                || shaped.width != wrap
+                || shaped.height != $bounds.height
+                || shaped.scale != $this.scale
+        });
+        // Its glyphs' origin: its whole device pixel, and how far past it
+        // the glyphs are laid out (`glyph_phase`; on Windows on a whole
+        // pixel, `WHOLE_PIXEL_GLYPHS`).
+        #[cfg(not(windows))]
+        let moved = placed.is_none();
+        #[cfg(not(windows))]
+        let (glyph_whole, phase) = match placed {
+            Some(placed) => placed,
+            None if at.is_nan() => (0., 0.),
+            None => glyph_phase(at),
+        };
+        #[cfg(windows)]
+        let phase = 0.;
+        // A shape made this frame, held here until placed: into
+        // the map once, not in and out again to place it.
+        let mut fresh = None;
+        if stale {
+            $this.begin_phase($item.id, $bounds.y);
+            fresh = Some($this.shape_text::<MODE, CURVES>(
+                &$item, text, &rich, color, font_size, wrap, $bounds, phase,
+            ));
+            $stats.shaped_nodes += 1;
+        }
+        // On macOS, its glyphs thickened as its colour has macOS's
+        // own text thickened, on Windows and Linux given Chrome's
+        // contrast for it: a new colour, new glyphs (elsewhere
+        // every colour's level is 0). A kept shape's were keyed
+        // as it was found (`stale`).
+        if let Some(shaped) = fresh.as_mut() {
+            smooth_glyphs(shaped, color);
+        }
+        let snap = |value: f32| device_pixel(value, $this.scale);
+        // Shaped now, its glyphs are laid out at `phase`; a twin's or a
+        // kept shape's are placed so where it is taken (`phase_glyphs`), not
+        // looked up again here.
+        #[cfg(not(windows))]
+        if let Some(shaped) = fresh.as_mut() {
+            phase_glyphs(shaped, at, glyph_whole, phase);
+        }
+        // Its box's origin, and its glyphs': right of its box's,
+        // its lines balanced and centred or right-aligned. In a
+        // layer turned and rasterized finer, on the pixels it
+        // shows on (`on_fine_grid`), its glyphs as laid out
+        // (`phase` none).
+        let (x, y, glyph_x) = match CURVES && $this.fine > 1. {
+            false => {
+                // On Windows, on a whole pixel (`WHOLE_PIXEL_GLYPHS`).
+                #[cfg(windows)]
+                let glyph_x = snap($bounds.x + inset);
+                // Elsewhere within the pixel by quarters, as Chrome
+                // places it (`glyph_phase`).
+                #[cfg(not(windows))]
+                let glyph_x = glyph_whole / $this.scale;
+                let (x, y) = match $this.root_on_pixels {
+                    Some(at) if $this.layer_root == Some($item.id) => at,
+                    _ => (snap($bounds.x), snap($bounds.y)),
+                };
+                (x, y, glyph_x)
+            }
+            true => $this.on_fine_grid($bounds, inset),
+        };
+        // Partly outside its $clip (a long document scrolled in a
+        // view): its lines that reach the $clip, as $quads made this
+        // frame (`visible_glyphs`), rather than every glyph's.
+        // (Its box against its $clip and the $viewport, not their
+        // intersection with it: an edge worked out again can be
+        // a rounding off the box's.)
+        let holds = |outer: Rect| {
+            outer.x <= $bounds.x
+                && outer.y <= $bounds.y
+                && outer.x + outer.width >= $bounds.x + $bounds.width
+                && outer.y + outer.height >= $bounds.y + $bounds.height
+        };
+        let whole = !$this.cull_glyphs || (holds($viewport) && $item.clip.is_none_or(holds));
+        // Find's marks, under the selection.
+        let marks = $scene.text_marks($item.id);
+        if !marks.is_empty() {
+            let cull = (!whole).then(|| snap_out($clip, $this.scale));
+            push_marks(
+                &mut $quads,
+                $scene,
+                &$item,
+                $bounds,
+                (x, y),
+                $this.scale,
+                cull,
+            );
+        }
+        // A text selection, under the glyphs.
+        let highlight = $scene.text_highlight($item.id);
+        if let Some(highlight) = highlight {
+            let cull = (!whole).then(|| snap_out($clip, $this.scale));
+            if highlight.radius > 0. {
+                push_highlight(
+                    &mut $quads,
+                    highlight,
+                    (x, y),
+                    $this.scale,
+                    $item.effects.opacity,
+                    $item.effects.edge_fade,
+                    cull,
+                );
+            } else {
+                $quads.extend(highlight.rects.iter().filter_map(|r| {
+                    let rect = Rect::new($bounds.x + r.x, $bounds.y + r.y, r.width, r.height);
+                    if let Some(limit) = cull
+                        && rect_outside(rect, limit)
+                    {
+                        return None;
+                    }
+                    Some(Quad {
+                        rect: [rect.x, rect.y, rect.width, rect.height],
+                        uv: [0.; 4],
+                        color: rgba(highlight.color, $item.effects.opacity),
+                        fade: $fade,
+                        options: [$item.effects.edge_fade, 0., 0., 0.],
+                        shape: [0.; 4],
+                        border: [0.; 4],
+                        mask: NO_MASK,
+                    })
+                }));
+            }
+        }
+        // Its selected glyphs, in the selected-text colour.
+        let selected = highlight.filter(|h| h.text_color.is_some());
+        // On whole device pixels, as a browser draws text: an
+        // atlas bitmap drawn a fraction off is sampled between
+        // its texels, and a hinted one-pixel stroke (a minus
+        // sign) turns into two rows at half strength.
+        // Plain text's one colour, worked out once for its glyphs.
+        let plain_color = rgba(color, $item.effects.opacity);
+        // Its $quads from the shape's, placed and coloured.
+        // (One extend, written straight into the room it makes: a
+        // push a glyph would check that room each time.)
+        // Its shadows, under it: the last lowest (CSS's list),
+        // each its glyphs again, moved on whole device pixels.
+        let shadows = $scene.text_shadows($item.id);
+        let scale = $this.scale;
+        // Blurred: all its shadows placed after, under its glyphs
+        // (`place_blurred_shadows`), from where they start.
+        let blurred = shadows.iter().any(|shadow| shadow.blur > 0.);
+        // Where its shadows' $quads went, to be drawn apart.
+        let shadows_at = std::cell::Cell::new((usize::MAX, 0));
+        // Rounded span backgrounds (inline code chips): each
+        // piece rounds on its own box (`round_own_boxes`).
+        let rounded_spans = rich
+            .as_ref()
+            .is_some_and(|rich| rich.runs().iter().any(|run| run.radius > 0.));
+        // Holding colour glyphs (`COLOR_GLYPH`): its shadows are
+        // their alphas, as blurred ones are (`place_blurred_shadows`).
+        let colored_at = std::cell::Cell::new(false);
+        // Filled with a gradient, as its layer's root: its glyphs
+        // a mask, its selected ones again above (`gradient_text_quads`).
+        let filled = match $scene.has_text_gradients()
+            && $this.layer_root == Some($item.id)
+            && $item.effects.blur_radius <= 0.
+        {
+            true => $this.gradient_text_image($scene, $item.id, $bounds, &mut $stats)?,
+            false => None,
+        };
+        let glyphs_from = std::cell::Cell::new(0);
+        let selected_glyphs = std::cell::RefCell::new(Vec::new());
+        let place = |$quads: &mut Vec<Quad>, source: &[TextQuad], colored: bool| {
+            let from = $quads.len();
+            colored_at.set(colored);
+            if !shadows.is_empty() {
+                shadows_at.set(($quads.len(), $quads.len()));
+            }
+            for shadow in shadows.iter().rev().filter(|_| !blurred && !colored) {
+                let shadow_color = rgba(shadow.color, $item.effects.opacity);
+                place_text_quads(
+                    $quads,
+                    source,
+                    x + (shadow.offset.x * scale).round() / scale,
+                    y + (shadow.offset.y * scale).round() / scale,
+                    $fade,
+                    $item.effects.edge_fade,
+                    |_| shadow_color,
+                );
+            }
+            if !shadows.is_empty() {
+                shadows_at.set((shadows_at.get().0, $quads.len()));
+            }
+            glyphs_from.set($quads.len());
+            if filled.is_some() {
+                let mask = [1., 1., 1., $item.effects.opacity];
+                let edge_fade = $item.effects.edge_fade;
+                place_text_quads($quads, source, glyph_x, y, $fade, edge_fade, |_| mask);
+                if let Some(highlight) = selected {
+                    let mut chosen = selected_glyphs.borrow_mut();
+                    place_text_quads(
+                        &mut chosen,
+                        source,
+                        glyph_x,
+                        y,
+                        $fade,
+                        edge_fade,
+                        |cached| {
+                            (cached.paint[1] > 0.5)
+                                .then(|| {
+                                    highlight.glyph_color(
+                                        inset + cached.rect[0] + cached.rect[2] * 0.5,
+                                        cached.rect[1] + cached.rect[3] * 0.5,
+                                    )
+                                })
+                                .flatten()
+                                .map_or([0.; 4], |color| rgba(color, $item.effects.opacity))
+                        },
+                    );
+                    chosen.retain(|quad| quad.color[3] > 0.);
+                }
+            // Plain and unselected: one colour, chosen once.
+            } else if selected.is_none() && rich.is_none() && !colored {
+                place_text_quads(
+                    $quads,
+                    source,
+                    glyph_x,
+                    y,
+                    $fade,
+                    $item.effects.edge_fade,
+                    |_| plain_color,
+                );
+            } else {
+                place_text_quads(
+                    $quads,
+                    source,
+                    glyph_x,
+                    y,
+                    $fade,
+                    $item.effects.edge_fade,
+                    |cached| {
+                        // A colour glyph keeps its colours, selected
+                        // or not, with its text's alpha.
+                        if cached.paint[2] == COLOR_GLYPH {
+                            let alpha = match rich.is_some() {
+                                true => cached.color[3] * $item.effects.opacity,
+                                false => plain_color[3],
+                            };
+                            return [1., 1., 1., alpha];
+                        }
+                        let recolor = selected.filter(|_| cached.paint[1] > 0.5).and_then(|h| {
+                            h.glyph_color(
+                                inset + cached.rect[0] + cached.rect[2] * 0.5,
+                                cached.rect[1] + cached.rect[3] * 0.5,
+                            )
+                        });
+                        if let Some(color) = recolor {
+                            rgba(color, $item.effects.opacity)
+                        } else if rich.is_some() {
+                            [
+                                cached.color[0],
+                                cached.color[1],
+                                cached.color[2],
+                                cached.color[3] * $item.effects.opacity,
+                            ]
+                        } else {
+                            plain_color
+                        }
+                    },
+                );
+            }
+            if rounded_spans {
+                round_own_boxes(&mut $quads[from..]);
+            }
+        };
+        // Its shape as it was, inside its $clip and with the atlas it
+        // was placed in: its $quads, borrowed where they are kept.
+        if whole
+            && let Some(mut shaped) =
+                fresh.take_if(|shaped| shaped.atlas_epoch == $this.atlas_epoch)
+        {
+            // (A twin's, placed in this atlas already.)
+            place(&mut $quads, &shaped.quads, shaped.colored);
+            $glyphs_alone =
+                marks.is_empty() && highlight.is_none() && shaped.decorations.is_empty();
+            shaped.last_used = $this.frame;
+            $this.shaped_bytes += shaped.bytes();
+            $this.shapes.insert($item.id, shaped);
+        } else if whole
+            && fresh.is_none()
+            && let Some(shaped) = $this.shapes.get_mut(&$item.id)
+            && {
+                // Placed where it now lies first, if it moved: a new phase
+                // makes its quads again (`phase_glyphs`).
+                #[cfg(not(windows))]
+                if moved {
+                    phase_glyphs(shaped, at, glyph_whole, phase);
+                }
+                shaped.atlas_epoch == $this.atlas_epoch
+            }
+        {
+            place(&mut $quads, &shaped.quads, shaped.colored);
+            $glyphs_alone =
+                marks.is_empty() && highlight.is_none() && shaped.decorations.is_empty();
+            shaped.last_used = $this.frame;
+        } else {
+            let mut shaped = match fresh {
+                Some(shaped) => shaped,
+                None => {
+                    #[allow(unused_mut)]
+                    let mut shaped = $this.shapes.remove(&$item.id).unwrap();
+                    $this.shaped_bytes -= shaped.bytes();
+                    #[cfg(not(windows))]
+                    if moved {
+                        phase_glyphs(&mut shaped, at, glyph_whole, phase);
+                    }
+                    shaped
+                }
+            };
+            let partial = !whole
+                && $this.visible_lines(
+                    &shaped,
+                    $clip,
+                    (x, glyph_x, y, $bounds),
+                    shadows,
+                    font_size,
+                    &mut $stats,
+                )?;
+            if !partial && shaped.atlas_epoch != $this.atlas_epoch {
+                shaped.quads.clear();
+                shaped.quads.extend(
+                    shaped
+                        .decorations
+                        .iter()
+                        .filter(|d| d.background)
+                        .map(rich_decoration_quad),
+                );
+                shaped.quads.reserve(shaped.glyphs.len());
+                shaped.colored = false;
+                #[cfg(target_os = "macos")]
+                $this.end_ahead();
+                for glyph in &shaped.glyphs {
+                    #[cfg(target_os = "macos")]
+                    let ahead = glyphs_after(&shaped.glyphs, glyph);
+                    #[cfg(not(target_os = "macos"))]
+                    let ahead = ();
+                    if let Some(a) = $this.glyph::<MODE>(glyph.key, ahead, &mut $stats)? {
+                        shaped.colored |= a.color;
+                        shaped.quads.push(TextQuad {
+                            rect: [
+                                (glyph.x + a.left as f32) / $this.scale,
+                                (glyph.y - a.top as f32) / $this.scale,
+                                a.width as f32 / $this.scale,
+                                a.height as f32 / $this.scale,
+                            ],
+                            uv: [
+                                a.x as f32 / $this.atlas_size as f32,
+                                a.y as f32 / $this.atlas_size as f32,
+                                a.width as f32 / $this.atlas_size as f32,
+                                a.height as f32 / $this.atlas_size as f32,
+                            ],
+                            color: shaped
+                                .rich
+                                .as_ref()
+                                .map_or([0.; 4], |rich| rgba(rich.runs()[glyph.run].color, 1.)),
+                            paint: [
+                                0.,
+                                glyph_texture(a.color, $this.scale),
+                                if a.color { COLOR_GLYPH } else { 0. },
+                                0.,
+                            ],
+                        });
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                $this.end_ahead();
+                for decoration in shaped.decorations.iter().filter(|d| !d.background) {
+                    $this.line_quads(
+                        decoration,
+                        shaped.rich.as_deref(),
+                        &mut shaped.quads,
+                        &mut $stats,
+                    )?;
+                }
+                shaped.atlas_epoch = $this.atlas_epoch;
+                $stats.geometry_rebuilds += 1;
+            }
+            let visible = std::mem::take(&mut $this.visible_glyphs);
+            let colored = match partial {
+                true => $this.visible_colored,
+                false => shaped.colored,
+            };
+            place(
+                &mut $quads,
+                if partial { &visible } else { &shaped.quads },
+                colored,
+            );
+            $glyphs_alone =
+                marks.is_empty() && highlight.is_none() && shaped.decorations.is_empty();
+            $this.visible_glyphs = visible;
+            shaped.last_used = $this.frame;
+            let bytes = shaped.bytes();
+            if bytes <= SHAPE_BUDGET {
+                let mut used = $this.shaped_bytes;
+                while $this.shapes.len() >= 1024 || used + bytes > SHAPE_BUDGET {
+                    let Some(id) = $this
+                        .shapes
+                        .iter()
+                        .min_by_key(|(_, s)| s.last_used)
+                        .map(|(id, _)| *id)
+                    else {
+                        break;
+                    };
+                    used -= $this.shapes.remove(&id).unwrap().bytes();
+                }
+                $this.shaped_bytes = used + bytes;
+                $this.shapes.insert($item.id, shaped);
+            }
+        }
+        let (at, mut end) = shadows_at.get();
+        if at != usize::MAX {
+            if blurred || colored_at.get() {
+                end = at
+                    + $this.place_blurred_shadows(
+                        &mut $quads,
+                        at,
+                        ($item.id, stale),
+                        shadows,
+                        (x, y, $fade),
+                        ($item.effects.edge_fade, $item.effects.opacity),
+                        &mut $stats,
+                    )?;
+            }
+            $shadow_quads = (at as u32, end as u32);
+        }
+        if let Some(image) = filled {
+            // (Blurred shadows went in where its glyphs started.)
+            let glyphs = match $shadow_quads.1 > $shadow_quads.0 {
+                true => $shadow_quads.1 as usize,
+                false => glyphs_from.get(),
+            };
+            $gradient_text = Some((image, glyphs, selected_glyphs.into_inner()));
+            $glyphs_alone = false;
+        }
+    }};
 }
 impl GpuRenderer {
     /// An offscreen renderer `width` by `height` physical pixels, on a context
@@ -6474,6 +7590,7 @@ impl GpuRenderer {
             native_width,
             native_height,
             content_scale: 1.,
+            text_rescaled: false,
             width,
             height,
             scale: initial_scale,
@@ -6510,6 +7627,8 @@ impl GpuRenderer {
             #[cfg(target_os = "macos")]
             metal_inflight: RefCell::new(None),
             #[cfg(target_os = "macos")]
+            wgpu_inflight: RefCell::new(None),
+            #[cfg(target_os = "macos")]
             metal_inflight_ready: RefCell::new(Vec::new()),
             #[cfg(target_os = "macos")]
             metal_gpu_nanos: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -6522,6 +7641,10 @@ impl GpuRenderer {
             #[cfg(target_os = "macos")]
             frame_started: None,
             #[cfg(target_os = "macos")]
+            refresh_started: None,
+            #[cfg(target_os = "macos")]
+            input_started: None,
+            #[cfg(target_os = "macos")]
             gpu_time: std::cell::Cell::new(None),
             #[cfg(any(target_os = "macos", d3d11))]
             viewport_values: [0.; 4],
@@ -6532,7 +7655,10 @@ impl GpuRenderer {
             #[cfg(own_surfaces)]
             copy_offset: None,
             in_layer: false,
+            fine: 1.,
+            grid_origin: (0., 0.),
             layer_root: None,
+            root_on_pixels: None,
             present_unpremultiplies,
             copy_present,
             #[cfg(target_os = "linux")]
@@ -6570,8 +7696,11 @@ impl GpuRenderer {
             layer_shifted: false,
             layer_origin: (0., 0.),
             shapes: FxHashMap::default(),
+            fine_shapes: FxHashMap::default(),
             shaped_like: FxHashMap::default(),
             shaped_bytes: 0,
+            glyph_classes: 0,
+            recolored_through: None,
             fresh: true,
             #[cfg(target_os = "macos")]
             smoothing_epoch: text::font_smoothing_epoch(),
@@ -6618,6 +7747,9 @@ impl GpuRenderer {
             images_gone: Default::default(),
             image_holders: Default::default(),
             image_frame: 0,
+            font_cache_checked: false,
+            full_rate_active: false,
+            scrolling_active: false,
             frame_scene: None,
             images_decoding: 0,
             images_awaiting: FxHashMap::default(),
@@ -6628,6 +7760,7 @@ impl GpuRenderer {
             image_share: usize::MAX,
             layers_coarser: FxHashSet::default(),
             views: None,
+            view_owner: viewport::Owner::new(),
             #[cfg(target_os = "macos")]
             plane_wake: None,
             backdrop: None,
@@ -6647,10 +7780,13 @@ impl GpuRenderer {
             blur_pipelines: None,
             image_cells: FxHashMap::default(),
             shadow_tile_credit: (0, 259 * 259),
+            shadow_tile_retry: None,
             shadows_tiled: false,
             // As if last recycled long ago: the first fill recycles.
             atlas_recycled_at: 0_u64.wrapping_sub(ATLAS_THRASH_FRAMES),
             blur_scratch: None,
+            blur_writes: 0,
+            kept_blur: Box::default(),
             blur_halves: None,
             effects: None,
             effect_pipelines: None,
@@ -6669,7 +7805,11 @@ impl GpuRenderer {
             backdrops: FxHashMap::default(),
             image_effect_pipeline: Default::default(),
             continuous_pipeline: Default::default(),
+            text_gradients: None,
             drew_curves: false,
+            turned: false,
+            turned_frame: 0,
+            device_texts: None,
             fill_shaders: FxHashMap::default(),
             filter_shaders: FxHashMap::default(),
             plane: None,
@@ -6825,7 +7965,7 @@ impl GpuRenderer {
                     id.number(),
                     (w * layer.uv[0]).round(),
                     (h * layer.uv[1]).round(),
-                    self.scale * f32::from_bits(layer.factor),
+                    self.scale * f32::from_bits(layer.factor).abs(),
                     layer.live_bytes() as f32 / MB,
                 ),
                 None,
@@ -7327,8 +8467,29 @@ impl GpuRenderer {
             1.
         };
         self.content_scale = content_scale;
+        if self.fonts.borrow_mut().set_device_scale(content_scale) {
+            self.text_rescaled();
+        }
         let effective = self.effective_render_scale();
         self.apply_render_scale(effective);
+    }
+    /// Text falls back to other faces at its new scale (macOS's Core Text
+    /// picks Han's by the size in device pixels, as Chrome asks it:
+    /// `FontSystem::set_device_scale`): what was shaped is given up.
+    #[cold]
+    #[inline(never)]
+    fn text_rescaled(&mut self) {
+        self.text_cache.borrow_mut().clear();
+        self.fonts_replaced();
+        self.text_rescaled = true;
+    }
+    /// Whether its scale changed the faces text falls back to since it was
+    /// last asked: lay the scene's text out again (`Scene::fonts_replaced`).
+    /// Only on macOS (Core Text's fallback), the first scale set or a
+    /// window moved to a display of another scale.
+    #[doc(hidden)]
+    pub fn take_text_rescaled(&mut self) -> bool {
+        std::mem::take(&mut self.text_rescaled)
     }
     fn effective_render_scale(&self) -> f32 {
         (self.native_target_plan().gpu_scale as f32).max(MIN_GPU_SCALE as f32)
@@ -7649,8 +8810,9 @@ impl GpuRenderer {
                 self.smoothing_epoch = smoothing;
                 // The level a colour keys to changed: each text's asked again.
                 for shaped in self.shapes.values_mut() {
-                    shaped.smoothed_for = None;
+                    shaped.smoothing = UNKEYED;
                 }
+                self.recolored_through = None;
                 self.flush_pending();
                 self.layers.clear();
                 self.fresh = true;
@@ -7667,8 +8829,15 @@ impl GpuRenderer {
             self.images_awaiting.clear();
             self.images_share();
         }
-        if self.image_frame == LAUNCH_FRAMES {
-            // An app that never goes idle checks its font cache here, once.
+        if should_run_launch_font_cache_check(
+            self.image_frame,
+            self.font_cache_checked,
+            self.full_rate_active,
+            self.scrolling_active,
+        ) {
+            // An app that never goes idle checks its font cache here, once —
+            // deferred past active scroll / full-rate frames.
+            self.font_cache_checked = true;
             font_cache_check();
         }
         let mut stats = {
@@ -7793,6 +8962,19 @@ impl GpuRenderer {
     fn render_inner(&mut self, scene: &Scene, damage: &[Rect]) -> Result<GpuStats, GpuError> {
         // For as long as this frame runs, and no longer (`images_showing`).
         self.frame_scene = Some(std::ptr::NonNull::from(scene));
+        // Boxes with a background laid over the window or their scroll
+        // content, moved against it (scrolled): drawn again, their layer
+        // staying put as they move, or moving with what they hold. (Worked
+        // out of line, the frame drawn by one call: this stays as the
+        // renderer inlines it.)
+        let moved;
+        let damage = match self.canvases.has_attached() {
+            true => {
+                moved = self.canvases.attached_moved(scene, damage);
+                &moved[..]
+            }
+            false => damage,
+        };
         let result = self.render_frame(scene, damage);
         self.frame_scene = None;
         #[cfg(target_os = "macos")]
@@ -7801,6 +8983,10 @@ impl GpuRenderer {
         }
         result
     }
+    // Inlined into `render`, as it was before `render_inner` had the
+    // `attached_moved` call: out of line, its call cost 9,600 instructions
+    // over fx_bench's frames.
+    #[inline(always)]
     fn render_frame(&mut self, scene: &Scene, damage: &[Rect]) -> Result<GpuStats, GpuError> {
         if let Some(reason) = self.context.lost() {
             return Err(GpuError::device_lost(&reason));
@@ -7847,6 +9033,13 @@ impl GpuRenderer {
         }
     }
     fn render_once(&mut self, scene: &Scene, damage: &[Rect]) -> Result<GpuStats, GpuError> {
+        // Kept texts recoloured since the last frame, keyed for their colour
+        // before anything draws them (`recolor_kept`).
+        if !self.shapes.is_empty()
+            && self.recolored_through != Some((scene.identity(), scene.text_recolor_count()))
+        {
+            self.recolor_kept(scene);
+        }
         // Layer shaders with inputs: their pipelines and this frame's passes,
         // before anything draws them.
         if scene.has_layer_inputs() {
@@ -8096,6 +9289,10 @@ impl GpuRenderer {
         let items = self.plane_items(items);
         let mut layer_stats = GpuStats::default();
         self.layer_frame += 1;
+        // Turned layers' code goes on for a frame after the last (`turned`).
+        if self.turned {
+            self.turned_frame_starts(&items);
+        }
         // Where layers drawn from another corner show: damaged whole.
         let mut shifted = Vec::new();
         for item in &items {
@@ -8129,6 +9326,10 @@ impl GpuRenderer {
                 }
             }
         }
+        // Turned layers that held still out of the damage (`device_text`).
+        if self.device_texts.is_some() {
+            self.rest_device_texts(&mut shifted);
+        }
         // The frame again with those damaged too: its layers are current
         // now, drawn from the same corners, so it goes this way once (a
         // layer drawn again there, waiting on a picture, draws from the
@@ -8140,8 +9341,10 @@ impl GpuRenderer {
             let again = self.render_once(scene, &damage);
             self.redrawing_shifted = false;
             let mut stats = again?;
+            // (`add_layer_stats` counts one repaint more, taken back: the
+            // first pass may have drawn none, its layers still out of view.)
             add_layer_stats(&mut stats, &layer_stats);
-            stats.layer_repaints += layer_stats.layer_repaints - 1;
+            stats.layer_repaints = stats.layer_repaints - 1 + layer_stats.layer_repaints;
             stats.layer_partial_repaints += layer_stats.layer_partial_repaints;
             stats.layer_texture_allocations += layer_stats.layer_texture_allocations;
             return Ok(stats);
@@ -8201,8 +9404,14 @@ impl GpuRenderer {
     /// Drop cached shapes, canvases, SVGs and textures of nodes that are gone,
     /// looking over all it keeps.
     fn prune(&mut self, scene: &Scene) {
+        if self.device_texts.is_some() {
+            self.prune_device_texts(scene);
+        }
         self.node_images.retain(|id, _| scene.contains(*id));
         self.node_ramps.retain(|id, _| scene.contains(*id));
+        if let Some(made) = &mut self.text_gradients {
+            made.retain(|id, _| scene.contains(*id));
+        }
         self.shapes.retain(|id, _| {
             scene.contains(*id)
                 && matches!(
@@ -8284,6 +9493,9 @@ impl GpuRenderer {
             if kind.is_none() {
                 self.node_images.remove(&id);
                 self.node_ramps.remove(&id);
+                if let Some(made) = &mut self.text_gradients {
+                    made.remove(&id);
+                }
             }
             if !matches!(
                 kind,
@@ -8416,7 +9628,8 @@ impl GpuRenderer {
             .map(|entry| entry.1)
             .sum();
         let mut count = self.images_gone.len();
-        if bytes <= IMAGES_GONE_BYTES && count <= IMAGES_GONE_COUNT {
+        let bound = images_gone_bytes();
+        if bytes <= bound && count <= IMAGES_GONE_COUNT {
             return;
         }
         let mut gone: Vec<(u64, u64)> = (self.images_gone.iter())
@@ -8424,7 +9637,7 @@ impl GpuRenderer {
             .collect();
         gone.sort_unstable();
         for (_, id) in gone {
-            if bytes <= IMAGES_GONE_BYTES && count <= IMAGES_GONE_COUNT {
+            if bytes <= bound && count <= IMAGES_GONE_COUNT {
                 break;
             }
             if let Some(entry) = self.images.remove(&id) {
@@ -8470,6 +9683,21 @@ impl GpuRenderer {
     /// budget has left: it then rasterizes coarser, never fails).
     /// `placing`: what says where its texels land in the target it
     /// composites into, and what of it can show there.
+    /// A popup window's renderer moved by (`dx`, `dy`) points
+    /// (`set_plane_rect`): its items, counted from its corner, are where
+    /// they were, and its kept layers' boxes, in window points, move with
+    /// it. Here, not where a layer is placed each frame: a popup moves
+    /// rarely, and every frame of every window places its layers.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn popup_moved(&mut self, dx: f32, dy: f32) {
+        for cache in self.layers.values_mut() {
+            cache.bounds.x += dx;
+            cache.bounds.y += dy;
+            cache.content.x += dx;
+            cache.content.y += dy;
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     fn prepare_layer(
         &mut self,
@@ -8493,12 +9721,19 @@ impl GpuRenderer {
         let zoom = scene.zoom(id);
         let magnification = magnified * local.magnification() * zoom;
         let magnifying = magnification > 1. && magnification.is_finite();
+        // Shown smaller, planned: at its scale exactly and on its target's
+        // pixels while still (`prepare_layer_planned`).
+        let shrinking = magnification < 1. && magnification > 0.;
         if !magnifying
+            && !shrinking
             && let Some(cache) = self.layers.get_mut(&id)
             && !cache.placement().cropped
             && cache.placement().seen.grids.is_none()
             && cache.revision == scene.layer_revision(id)
             && !cache.incomplete
+            // Gradient text's, on the window's pixels: planned, drawn again
+            // when what holds it moves it within a pixel.
+            && !(scene.has_text_gradients() && scene.text_gradient(id).is_some())
         {
             let exact = exact_around && local.is_identity();
             let step = raster_step(magnification, Some(cache.step));
@@ -8506,8 +9741,9 @@ impl GpuRenderer {
                 true => magnification,
                 false => step_scale(step),
             };
-            if cache.step == step && cache.factor == factor.to_bits() {
-                let root = scene.bounds(id);
+            // (Turned or skewed: planned, as it may rasterize finer, `tilted`.)
+            if cache.step == step && cache.factor == factor.to_bits() && upright(&local) {
+                let root = placing.item.bounds;
                 let serial = scene.flush_serial();
                 let seen = &cache.placement().seen;
                 let before = match seen.frame == serial {
@@ -8571,7 +9807,9 @@ impl GpuRenderer {
             "effect jobs left for another draw"
         );
         let revision = scene.layer_revision(id);
-        let root = scene.bounds(id);
+        // Its box as painted: on pixels where layout put it between them
+        // (`Scene::snap_kept_item`), and its texels with it.
+        let root = placing.item.bounds;
         let local = scene.local_transform(id);
         let zoom = scene.zoom(id);
         // Parked a while once it has none (`LAYER_PARK_FRAMES`).
@@ -8579,7 +9817,10 @@ impl GpuRenderer {
             || zoom != 1.
             || scene.filter_blur(id) > 0.
             || scene.mask(id).is_some();
-        let magnification = magnified * local.magnification() * zoom;
+        let tilt = self.tilt_of(&local);
+        let magnification = magnified * local.magnification() * zoom * tilt;
+        // How much finer than it shows its content draws (`GpuRenderer::fine`).
+        let fine = self.fine * tilt;
         // Zoomed (and not otherwise scaled): at its scale exactly, crisp.
         let exact = exact_around && local.is_identity();
         // Shown larger than laid out (scaled, or inside something scaled):
@@ -8587,6 +9828,10 @@ impl GpuRenderer {
         // there, rather than a smaller raster stretched soft. Smaller, it
         // keeps to steps: sampled down, a near scale shows as sharp.
         let magnifying = magnification > 1. && magnification.is_finite();
+        // Smaller, as Chrome draws it too while still: at the scale it
+        // shows at, on its target's pixels, rather than a step's raster
+        // sampled down by up to a sixth, soft. Moving, it keeps to steps.
+        let shrinking = magnification < 1. && magnification > 0. && !exact;
         // Moving (scaled, moved or turned since the frame before, or what
         // holds it was), it keeps the raster it has while that is fine
         // enough, and its texels where they were: its content drawn again
@@ -8605,6 +9850,7 @@ impl GpuRenderer {
         // when it was, or placed the frame before. Any other is planned as
         // a layer always was, at no cost of this.
         let placing_read = magnifying
+            || shrinking
             || cropped
             || cached.is_some_and(|cache| cache.placement().seen.grids.is_some());
         let (placed, moving, kept, seen) = match placing_read {
@@ -8612,7 +9858,7 @@ impl GpuRenderer {
                 placing,
                 cached,
                 magnification,
-                magnifying || cropped,
+                magnifying || shrinking || cropped,
                 serial,
             ),
             false => {
@@ -8637,7 +9883,14 @@ impl GpuRenderer {
                 )
             }
         };
+        // Turned or scaled unevenly, a layer of the window's own: its texts
+        // drawn in device space while it holds still (`device_text`).
+        let device_changed = match device_text::askew(&local) && shown.is_some() {
+            true => self.choose_device_texts(scene, placing.item, moving),
+            false => self.device_texts.is_some() && self.set_device_texts(id, None),
+        };
         let mut step = raster_step(magnification, current);
+        let shrunk = shrinking && !moving;
         let mut factor = match (exact || magnifying) && magnification != 1. {
             true if exact || !moving => magnification,
             true => match kept {
@@ -8652,6 +9905,7 @@ impl GpuRenderer {
                 // Else the next √2 step at or above it: room to grow into.
                 _ => step_scale((2. * magnification.log2() - 1e-3).ceil() as i32),
             },
+            false if shrunk => shrunk_scale(magnification),
             false => step_scale(step),
         };
         if magnifying && !exact {
@@ -8674,11 +9928,22 @@ impl GpuRenderer {
             .and_then(|placed| placed.visible)
             .filter(|_| !reaches_past(scene, id));
         let frame = self.layer_frame;
+        // Gradient text's own layer, untransformed: its texels on the
+        // window's pixels, from the pixel its box's corner rounds to (Chrome
+        // draws `background-clip: text` glyphs where plain text's are, which
+        // snap to the window's pixels), not half a texel off them where
+        // layout leaves its box between pixels. Moved to another place
+        // within a pixel, it is drawn again, as plain text's glyphs are.
+        let text_pixels = !transformed && scene.text_gradient(id).is_some();
+        let pixel_scale = self.scale;
+        let on_pixel = move |at: f32| (at * pixel_scale).round() / pixel_scale;
+        let fraction = |at: f32| at - on_pixel(at);
         // Still and at its scale, its texels on its target's pixels: drawn
         // again if they moved off them (it moved, and stopped).
-        let aligned_scale = (magnifying && !exact && !moving).then_some(self.scale * factor);
+        let aligned_scale =
+            ((magnifying || shrunk) && !exact && !moving).then_some(self.scale * factor);
         let off_pixels = |cache: &LayerCache| {
-            let Some(grid) =
+            let Some(aligned) =
                 aligned_scale.and_then(|scale| placed.and_then(|placed| placed.aligned(scale)))
             else {
                 return false;
@@ -8687,15 +9952,20 @@ impl GpuRenderer {
                 cache.bounds.x + root.x - cache.root_origin.0,
                 cache.bounds.y + root.y - cache.root_origin.1,
             );
-            let (px, py) = grid.point(corner.0, corner.1);
-            (px - px.round()).abs() > 1e-3 || (py - py.round()).abs() > 1e-3
+            let (px, py) = aligned.grid.point(corner.0, corner.1);
+            (aligned.x && (px - px.round()).abs() > 1e-3)
+                || (aligned.y && (py - py.round()).abs() > 1e-3)
         };
         if let Some(cache) = self.layers.get_mut(&id)
             && cache.revision == revision
             && !cache.incomplete
+            && !device_changed
             && cache.step == step
-            && cache.factor == factor.to_bits()
+            && cache.factor == drawn_factor(factor, fine)
             && !off_pixels(cache)
+            && (!text_pixels
+                || ((fraction(root.x) - fraction(cache.root_origin.0)).abs() < 1e-4
+                    && (fraction(root.y) - fraction(cache.root_origin.1)).abs() < 1e-4))
             // Drawn in part: that part still holds all that shows.
             && (!cache.placement().cropped
                 || visible.is_some_and(|visible| {
@@ -8769,7 +10039,7 @@ impl GpuRenderer {
         }
         let fits = |factor: f32| fits(factor, area);
         // Too large at the scale it shows at: the finest step that fits.
-        let at_scale = (exact || magnifying) && fits(factor);
+        let at_scale = (exact || magnifying || shrunk) && fits(factor);
         let exact = exact && at_scale;
         let mut coarser = false;
         if !at_scale {
@@ -8810,7 +10080,7 @@ impl GpuRenderer {
         let kept_phase = self
             .layers
             .get(&id)
-            .filter(|cache| moving && cache.factor == factor.to_bits())
+            .filter(|cache| moving && cache.factor == drawn_factor(factor, fine))
             .map(|cache| cache.placement().phase);
         let phase = kept_phase.unwrap_or((0., 0.));
         // The grid's line at or before `edge`, from `from` (the box's
@@ -8828,7 +10098,7 @@ impl GpuRenderer {
                 on_grid(bounds.x, root.x, phase.0),
                 on_grid(bounds.y, root.y, phase.1),
             ),
-            (false, Some(grid)) => {
+            (false, Some(Aligned { grid, x, y })) => {
                 // Back from the texel corner to the pixel corner before it.
                 let back = |at: f32, by: f32| {
                     let fraction = match by > 0. {
@@ -8838,7 +10108,39 @@ impl GpuRenderer {
                     fraction / by.abs()
                 };
                 let (px, py) = grid.point(bounds.x, bounds.y);
-                (bounds.x - back(px, grid.a), bounds.y - back(py, grid.d))
+                // An axis it isn't scaled along by as much: as it would be
+                // aligned along neither.
+                let other = |edge: f32, from: f32, phase: f32| match magnifying {
+                    true => on_grid(edge, from, phase),
+                    false => edge,
+                };
+                (
+                    match x {
+                        true => bounds.x - back(px, grid.a),
+                        false => other(bounds.x, root.x, phase.0),
+                    },
+                    match y {
+                        true => bounds.y - back(py, grid.d),
+                        false => other(bounds.y, root.y, phase.1),
+                    },
+                )
+            }
+            // Else counted from its box's corner too, which pixel snapping
+            // puts on a pixel: it composites on whole pixels, as Chrome's
+            // compositor puts a layer placed by a translation alone, rather
+            // than its texels half a pixel off them, each edge smeared over
+            // two. What translates it moves it whole, as one picture. Scaled
+            // (its own transform, a zoom or what holds it), its texels aren't
+            // the window's pixels: they stay counted from its content.
+            // Gradient text's own layer, whose box layout leaves between
+            // pixels (at 1.25x), counts from the pixel its corner rounds to
+            // (`on_text_pixels`), as plain text's glyphs snap there.
+            (false, None) if magnification == 1. && local.is_identity() => {
+                let (from_x, from_y) = match text_pixels {
+                    true => (on_pixel(root.x), on_pixel(root.y)),
+                    false => (root.x, root.y),
+                };
+                (on_grid(bounds.x, from_x, 0.), on_grid(bounds.y, from_y, 0.))
             }
             (false, None) => (bounds.x, bounds.y),
         };
@@ -8849,6 +10151,15 @@ impl GpuRenderer {
         let width = (width * scale).ceil().max(1.) as u32;
         let height = (height * scale).ceil().max(1.) as u32;
         let bounds = Rect::new(x, y, width as f32 / scale, height as f32 / scale);
+        // Its grid the window's (the arm above that counts from the pixel
+        // its corner rounds to).
+        let on_window = text_pixels
+            && !(exact && factor != 1.)
+            && aligned.is_none()
+            && !magnifying
+            && magnification == 1.
+            && local.is_identity();
+        let snapped = on_window.then(|| (on_pixel(root.x) - bounds.x, on_pixel(root.y) - bounds.y));
         let phase = kept_phase.unwrap_or_else(|| {
             let within = |at: f32, from: f32| {
                 let off = at - from;
@@ -8873,9 +10184,10 @@ impl GpuRenderer {
             .and_then(|shown| {
                 let cache = self.layers.get(&id)?;
                 let kept = !cache.parked
+                    && !device_changed
                     && cache.watched.is_some()
                     && cache.step == step
-                    && cache.factor == factor.to_bits()
+                    && cache.factor == drawn_factor(factor, fine)
                     && cache.bounds == bounds
                     && cache.root_origin == (root.x, root.y);
                 let inverse = shown.map.inverse()?;
@@ -8903,6 +10215,9 @@ impl GpuRenderer {
         let mut items = scene.layer_items(Some(id));
         let banding = self.band_capable() && scene.take_painted_fades();
         self.plane_filter(&mut items);
+        if self.device_texts.is_some() {
+            self.leave_device_texts(id, &mut items);
+        }
         // A layer nested in it drawn from another corner differs anywhere
         // in it, and so does it.
         let mut shifted = false;
@@ -8952,16 +10267,27 @@ impl GpuRenderer {
                 cache.bounds.x - cache.root_origin.0,
                 cache.bounds.y - cache.root_origin.1,
             ) != (bounds.x - root.x, bounds.y - root.y)
-                && !(moving && cache.factor != factor.to_bits())
+                && !(moving && cache.factor != drawn_factor(factor, fine))
         });
-        self.layer_shifted = shifted;
+        // Its texts come out of it or go back in (`device_text`): the window
+        // shows it otherwise wherever it lies, damaged there as when drawn
+        // from another corner.
+        self.layer_shifted = shifted | device_changed;
         self.prepare_effects(scene, &items, (0., 0.))?;
         if let Some(damage) = partial {
             let mut cache = self.layers.remove(&id).expect("kept above");
             cache.placement_mut().seen = seen;
             self.banding = banding;
-            let (texture, result) =
-                self.paint_layer(scene, items, bounds, cache.texture, scale, &damage, false);
+            let (texture, result) = self.paint_layer_on(
+                scene,
+                items,
+                bounds,
+                cache.texture,
+                scale,
+                &damage,
+                false,
+                snapped,
+            );
             self.layers.insert(
                 id,
                 LayerCache {
@@ -9080,7 +10406,7 @@ impl GpuRenderer {
         let coarser_glyphs = magnifying && factor > 1.;
         let outer = std::mem::replace(&mut self.layer_glyph_too_large, (0., coarser_glyphs));
         let (texture, result) =
-            self.paint_layer(scene, items, bounds, texture, scale, &whole, true);
+            self.paint_layer_on(scene, items, bounds, texture, scale, &whole, true, snapped);
         let (too_large, _) = std::mem::replace(&mut self.layer_glyph_too_large, outer);
         let result = result?;
         add_layer_stats(stats, &result);
@@ -9099,7 +10425,7 @@ impl GpuRenderer {
                 bytes,
                 uv,
                 step,
-                factor: factor.to_bits(),
+                factor: drawn_factor(factor, fine),
                 exact: exact && factor != 1.,
                 placement: Some({
                     let mut placement = placement.unwrap_or_else(|| Box::new(PLACEMENT));
@@ -9135,6 +10461,25 @@ impl GpuRenderer {
             return again;
         }
         Ok(())
+    }
+    /// `paint_layer`, gradient text's corner at `snapped` in it when its
+    /// texels are on the window's pixels (`root_on_pixels`).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_layer_on(
+        &mut self,
+        scene: &Scene,
+        items: Vec<zgx::scene::PaintItem<'_>>,
+        bounds: Rect,
+        texture: wgpu::Texture,
+        scale: f32,
+        damage: &[Rect],
+        fresh: bool,
+        snapped: Option<(f32, f32)>,
+    ) -> (wgpu::Texture, Result<GpuStats, GpuError>) {
+        let outer = std::mem::replace(&mut self.root_on_pixels, snapped);
+        let painted = self.paint_layer(scene, items, bounds, texture, scale, damage, fresh);
+        self.root_on_pixels = outer;
+        painted
     }
     /// Draw `items` into a layer's `texture` at `scale`, its content's
     /// corner at `bounds`' (nested layers find theirs from it): where
@@ -9174,10 +10519,35 @@ impl GpuRenderer {
         // separately so the same texture can be composed into any ancestor layer.
         let old_origin = std::mem::replace(&mut self.layer_origin, (bounds.x, bounds.y));
         let in_layer = std::mem::replace(&mut self.in_layer, true);
+        // Turned off the right angles, it rasterizes finer than it shows
+        // (`tilted`): its text still goes on the pixels it shows on, counted
+        // from its own box (`on_fine_grid`).
+        let tilt = match items.first() {
+            Some(item) => tilted(&scene.local_transform(item.id)),
+            None => 1.,
+        };
+        let fine = self.fine;
+        self.fine = fine * tilt;
+        // Its texts shaped as finely (`refine_shapes`).
+        let like = match self.fine != 1. || !self.fine_shapes.is_empty() {
+            true => self.refine_shapes(&items),
+            false => None,
+        };
+        let grid_origin = std::mem::replace(
+            &mut self.grid_origin,
+            items
+                .first()
+                .map_or((0., 0.), |item| (item.bounds.x, item.bounds.y)),
+        );
         let root = std::mem::replace(&mut self.layer_root, items.first().map(|item| item.id));
         let result = self.render_flat::<FRAME>(scene, items, damage, None, false);
+        if let Some(like) = like {
+            self.shaped_like = like;
+        }
         self.layer_root = root;
         self.in_layer = in_layer;
+        self.fine = fine;
+        self.grid_origin = grid_origin;
         self.layer_origin = old_origin;
         let texture = std::mem::replace(&mut self.target, target);
         self.view = old_view;
@@ -9249,6 +10619,23 @@ impl GpuRenderer {
             _ => None,
         }
     }
+    /// A text's box origin and glyph origin (`bounds`, its glyphs `inset`
+    /// in) in a layer turned and rasterized finer than it shows (`fine`):
+    /// on whole pixels of the scale it shows at, counted from the layer's
+    /// own box (`grid_origin`), as drawn unturned, so its lines and glyphs
+    /// lie where Chrome's, laid out in the turned box, do.
+    #[cold]
+    #[inline(never)]
+    fn on_fine_grid(&self, bounds: Rect, inset: f32) -> (f32, f32, f32) {
+        let grid = self.scale / self.fine;
+        let (x, y) = self.grid_origin;
+        let snap = |value: f32, from: f32| from + ((value - from) * grid).round() / grid;
+        (
+            snap(bounds.x, x),
+            snap(bounds.y, y),
+            snap(bounds.x + inset, x),
+        )
+    }
     /// Compile the image effects' pipeline if not yet.
     fn prepare_image_effects(&self) {
         self.image_effect_pipeline.get_or_init(|| {
@@ -9256,7 +10643,7 @@ impl GpuRenderer {
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("image effects"),
-                    source: wgpu::ShaderSource::Wgsl(image_effect_source().into()),
+                    source: parsed_module(IMAGE_EFFECTS_MODULE, || image_effect_source().into()),
                 });
             fill_pipeline(
                 &self.device,
@@ -9320,6 +10707,81 @@ impl GpuRenderer {
             self.canvases.forget_curved();
         }
     }
+    /// `tilted` for a layer prepared this frame, which turned is noted
+    /// (`turned`).
+    #[inline(always)]
+    fn tilt_of(&mut self, local: &zgx::scene::LocalTransform) -> f32 {
+        match upright(local) {
+            true => 1.,
+            false => self.turned_tilt(local),
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn turned_tilt(&mut self, local: &zgx::scene::LocalTransform) -> f32 {
+        let tilt = tilted_factor(local);
+        if tilt > 1. {
+            self.turned = true;
+            self.turned_frame = self.layer_frame;
+        }
+        tilt
+    }
+    /// A frame while a layer is turned (`turned`): turned layers' code goes
+    /// on for a frame after the last, the window's own texts drawn as they
+    /// show (`refine_shapes`).
+    #[cold]
+    #[inline(never)]
+    fn turned_frame_starts(&mut self, items: &[zgx::scene::PaintItem<'_>]) {
+        match self.layer_frame > self.turned_frame + 1 {
+            true => self.turned_ended(),
+            false => drop(self.refine_shapes(items)),
+        }
+    }
+    /// `items` about to draw `fine` times finer than they show (`fine`):
+    /// their texts' shapes made at another fineness go, and they are noted
+    /// (`fine_shapes`). Finer, none of them is another text's twin, nor any
+    /// text's twin theirs (`shaped_like`): the twins kept elsewhere, to be
+    /// put back once they are drawn.
+    #[cold]
+    #[inline(never)]
+    fn refine_shapes(
+        &mut self,
+        items: &[zgx::scene::PaintItem<'_>],
+    ) -> Option<FxHashMap<u64, NodeId>> {
+        let fine = self.fine;
+        for item in items {
+            if self.fine_shapes.get(&item.id).copied().unwrap_or(1.) != fine
+                && let Some(shaped) = self.shapes.remove(&item.id)
+            {
+                self.shaped_bytes -= shaped.bytes();
+            }
+            match fine != 1. {
+                true => self.fine_shapes.insert(item.id, fine),
+                false => self.fine_shapes.remove(&item.id),
+            };
+        }
+        if fine == 1. {
+            return None;
+        }
+        let fine_shapes = &self.fine_shapes;
+        self.shaped_like
+            .retain(|_, id| !fine_shapes.contains_key(id));
+        Some(std::mem::take(&mut self.shaped_like))
+    }
+    /// The scene's layers are no longer turned (`turned`): the shapes its
+    /// texts made finer go, so the copy without turned layers' code
+    /// (`render_flat_taking::<_, false>`) never meets one.
+    #[cold]
+    #[inline(never)]
+    fn turned_ended(&mut self) {
+        self.turned = false;
+        for (id, _) in std::mem::take(&mut self.fine_shapes) {
+            if let Some(shaped) = self.shapes.remove(&id) {
+                self.shaped_bytes -= shaped.bytes();
+            }
+        }
+    }
+
     /// The pipeline for continuous corners, compiled or compiling: before the
     /// first quad asking for them is drawn, as the choice of path below reads.
     /// Whether it can draw: else started compiling on the shader-compile
@@ -9339,7 +10801,8 @@ impl GpuRenderer {
         slot.get().is_some()
     }
     /// A shader's pipeline from WGSL `source`, built by `build(vertex,
-    /// fragment)`, or none if it fails. `apps`: an app's own shader, which
+    /// fragment)`, or none if it fails: none from WGSL that isn't valid
+    /// (`validated_module`, whose module wgpu takes as parsed). `apps`: an app's own shader, which
     /// no gate has compiled: on Direct3D 12 with FXC its fragment stage
     /// compiles in a process of its own (`app_fragment`), so one FXC can't
     /// survive fails alone, drawing nothing.
@@ -9352,6 +10815,7 @@ impl GpuRenderer {
         layout: AppLayout,
         build: impl FnOnce(&wgpu::ShaderModule, &wgpu::ShaderModule) -> wgpu::RenderPipeline,
     ) -> Option<wgpu::RenderPipeline> {
+        let module = validated_module(source)?;
         #[cfg(windows)]
         let fragment =
             match apps.then(|| Self::app_fragment(device, backend, source, entry, layout)) {
@@ -9368,7 +10832,7 @@ impl GpuRenderer {
             None
         };
         shader_pipeline(device, || {
-            let module = single_use_module(device, "shader", source);
+            let module = single_use_module(device, "shader", source, module);
             build(&module, fragment.as_ref().unwrap_or(&module))
         })
     }
@@ -9486,6 +10950,51 @@ impl GpuRenderer {
         self.start_fill(shader);
         self.prepare_fill(shader)
     }
+    /// A gradient along one axis (`axis_gradient`) as a quad of the built-in
+    /// linear fill (`linear_shader`) and its shading: its colour worked out
+    /// per pixel and dithered as Skia's (`zgx_dither`), as Chrome draws it,
+    /// where a ramp's texels round it a level off every other pixel. `None`
+    /// where the fill can't take it (more than three stops, inset shadows,
+    /// which draw with another pipeline) or isn't compiled yet: the ramp
+    /// draws it.
+    #[cold]
+    #[inline(never)]
+    fn axis_fill(
+        &mut self,
+        clips: &mut Vec<Region>,
+        style: &zgx::scene::QuadStyle,
+        bounds: Rect,
+        fade: [f32; 4],
+        opacity: f32,
+        edge_fade: f32,
+    ) -> Option<(Quad, Shading)> {
+        let detail = style.decoration.as_deref()?;
+        if detail
+            .inset_shadows
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
+        {
+            return None;
+        }
+        let params = axis_fill_params(style, bounds)?;
+        let shader = linear_shader();
+        if !self.prepare_fill(&shader) {
+            return None;
+        }
+        let uniforms = Region::uniforms(zgx::decoration::ShaderUniforms { time: 0., params });
+        let record = region_index(clips, Some(uniforms));
+        let quad = Quad {
+            rect: fade,
+            uv: [0.; 4],
+            color: [1., 1., 1., opacity],
+            fade,
+            options: [edge_fade, 0., 0., 1.],
+            shape: [0., 0., 0., 1.],
+            border: decoration::shadow_corners(style, bounds.width, bounds.height, 0.),
+            mask: [0., record, 0., 0.],
+        };
+        Some((quad, Shading::Fill(shader.id())))
+    }
     /// Start compiling `shader`'s fill off the frame, if not yet.
     #[cold]
     fn start_fill(&mut self, shader: &Arc<zgx::decoration::FillShader>) {
@@ -9497,23 +11006,18 @@ impl GpuRenderer {
         let backend = self.info.backend;
         // An app's own shader (not the built-in radial one): on Direct3D 12
         // with FXC its fragment stage compiles in a process of its own.
-        let apps = shader.source() != zgx::decoration::radial_shader().source();
+        let apps = shader.source() != zgx::decoration::radial_shader().source()
+            && shader.source() != linear_shader().source();
         let slot = compile::start(self.waits_for_shaders(), move || {
-            fill_validates(&source)
-                .then(|| {
-                    Self::app_built(
-                        &device,
-                        backend,
-                        apps,
-                        &source,
-                        "zgx_fill",
-                        AppLayout::Quads,
-                        |vertex, fragment| {
-                            fill_pipeline(&device, vertex, fragment, &layout, "zgx_fill")
-                        },
-                    )
-                })
-                .flatten()
+            Self::app_built(
+                &device,
+                backend,
+                apps,
+                &source,
+                "zgx_fill",
+                AppLayout::Quads,
+                |vertex, fragment| fill_pipeline(&device, vertex, fragment, &layout, "zgx_fill"),
+            )
         });
         self.fill_shaders.insert(shader.id(), shader.clone());
         (self.fill_pipelines).insert(shader.id(), compile::Compiled::Pending(slot));
@@ -9567,21 +11071,17 @@ impl GpuRenderer {
             let source = filter_source(shader.source());
             let backend = self.info.backend;
             let slot = compile::start(self.waits_for_shaders(), move || {
-                fill_validates(&source)
-                    .then(|| {
-                        Self::app_built(
-                            &device,
-                            backend,
-                            apps,
-                            &source,
-                            "zgx_filter",
-                            AppLayout::Quads,
-                            |vertex, fragment| {
-                                fill_pipeline(&device, vertex, fragment, &layout, "zgx_filter")
-                            },
-                        )
-                    })
-                    .flatten()
+                Self::app_built(
+                    &device,
+                    backend,
+                    apps,
+                    &source,
+                    "zgx_filter",
+                    AppLayout::Quads,
+                    |vertex, fragment| {
+                        fill_pipeline(&device, vertex, fragment, &layout, "zgx_filter")
+                    },
+                )
             });
             self.filter_shaders.insert(shader.id(), shader.clone());
             (self.filter_pipelines).insert(shader.id(), compile::Compiled::Pending(slot));
@@ -9650,21 +11150,15 @@ impl GpuRenderer {
             let device = self.device.clone();
             let backend = self.info.backend;
             let slot = compile::start(self.waits_for_shaders(), move || {
-                fill_validates(&source)
-                    .then(|| {
-                        Self::app_built(
-                            &device,
-                            backend,
-                            apps,
-                            &source,
-                            entry,
-                            AppLayout::Blend,
-                            |vertex, fragment| {
-                                blend_pipeline(&device, vertex, fragment, &layout, entry)
-                            },
-                        )
-                    })
-                    .flatten()
+                Self::app_built(
+                    &device,
+                    backend,
+                    apps,
+                    &source,
+                    entry,
+                    AppLayout::Blend,
+                    |vertex, fragment| blend_pipeline(&device, vertex, fragment, &layout, entry),
+                )
             });
             self.blend_pipelines
                 .insert(key, compile::Compiled::Pending(slot));
@@ -10716,6 +12210,46 @@ impl GpuRenderer {
         made.patched_items = counts.iter().sum();
         Ok(Some(made))
     }
+    /// Kept texts whose colour changed since the last frame
+    /// (`Scene::text_recolors`): their glyphs keyed for it (`smooth_glyphs`),
+    /// so the frame's loop asks a kept text nothing of its colour. Every
+    /// kept text's when some went unread, in another scene, or with macOS's
+    /// smoothing changed.
+    #[cold]
+    #[inline(never)]
+    fn recolor_kept(&mut self, scene: &Scene) {
+        let identity = scene.identity();
+        let from = match self.recolored_through {
+            Some((seen, through)) if seen == identity => Some(through),
+            _ => None,
+        };
+        let (count, since) = scene.text_recolors(from);
+        self.recolored_through = Some((identity, count));
+        // (Rich text is drawn in white, its glyphs keyed by its runs'.)
+        let color_of = |id: NodeId| match scene.contains(id).then(|| scene.kind(id)) {
+            Some(NodeKind::Text { color, .. }) => Some(*color),
+            Some(NodeKind::RichText { .. }) => Some(zgx::scene::Color(255, 255, 255, 255)),
+            _ => None,
+        };
+        match since {
+            Some(ids) => {
+                for &id in ids {
+                    if let Some(shaped) = self.shapes.get_mut(&id)
+                        && let Some(color) = color_of(id)
+                    {
+                        smooth_glyphs(shaped, color);
+                    }
+                }
+            }
+            None => {
+                for (&id, shaped) in &mut self.shapes {
+                    if let Some(color) = color_of(id) {
+                        smooth_glyphs(shaped, color);
+                    }
+                }
+            }
+        }
+    }
     /// `merged`: `damage` merged into regions already (`merge_damage`).
     fn render_flat<const MODE: u8>(
         &mut self,
@@ -10736,22 +12270,377 @@ impl GpuRenderer {
                 .collect(),
         };
         // A scene with continuous corners, or with radii of a box's own per
-        // corner, draws with the copy that asks each box for its corners;
-        // any other with the one that has no such code.
+        // corner, draws with the copy that asks each box for its corners, and
+        // one with turned layers (`turned`) with it too, which asks each layer
+        // and text whether they rasterize finer; any other with the one that
+        // has no such code.
         let curves = scene.has_corner_curves();
         if self.drew_curves != curves {
             self.curves_changed(curves);
         }
-        let result = match curves || scene.has_corner_radii() {
-            false => self.render_flat_taking::<MODE, false>(scene, items, damage, merged, record),
-            true => self.render_flat_taking::<MODE, true>(scene, items, damage, merged, record),
-        };
+        // Texts with a line part way into a device pixel, moved by a
+        // fraction since their lines were placed: placed again.
+        if TEXT_PHASES_KEPT.get() {
+            self.place_moved_texts(&items);
+        }
+        // And a renderer holding no text (an effects scene) with the copy
+        // drawing text out of its loop (`text_item`).
+        let result =
+            match (
+                curves || scene.has_corner_radii() || self.turned,
+                !self.shapes.is_empty(),
+            ) {
+                (false, true) => self
+                    .render_flat_taking::<MODE, false, true>(scene, items, damage, merged, record),
+                (true, true) => self
+                    .render_flat_taking::<MODE, true, true>(scene, items, damage, merged, record),
+                (false, false) => self
+                    .render_flat_taking::<MODE, false, false>(scene, items, damage, merged, record),
+                (true, false) => self
+                    .render_flat_taking::<MODE, true, false>(scene, items, damage, merged, record),
+            };
         if result.is_err() {
             self.forget_slots(&planned);
         }
         result
     }
-    fn render_flat_taking<const MODE: u8, const CURVES: bool>(
+    /// Where the text `id`, its top at `y`, is about to be shaped: its lines
+    /// are placed with its phase (`text::begin_line_phase`), and kept by it
+    /// once placed (`shape_text`, `keep_phase`). Out of line, called once
+    /// where a text is shaped: the frame's code (`render_flat_taking`) is as
+    /// it was but for this call.
+    // (`extern "C"`: a panic in it aborts rather than unwinding through the
+    // frame's code, which then keeps no cleanup for it.)
+    #[allow(improper_ctypes_definitions)]
+    #[inline(never)]
+    extern "C" fn begin_phase(&mut self, _id: NodeId, y: f32) {
+        text::begin_line_phase(i32::from(y_phase(y, self.scale)));
+    }
+    /// The text `id` whose top is at `y`, its lines just placed
+    /// (`begin_phase`): whether one of them lay part way into a device
+    /// pixel, it then kept by its phase (`TextPhases`). Most texts' lines
+    /// lie on whole pixels while no text is kept: one look each.
+    #[inline]
+    fn keep_phase(&self, id: NodeId, y: f32) -> bool {
+        let moves = text::end_line_phase().is_some();
+        if moves || TEXT_PHASES_KEPT.get() {
+            self.keep_phase_in(id, y, moves);
+        }
+        moves
+    }
+    /// `keep_phase`'s look at the texts kept: `id` kept by its phase, or
+    /// forgotten.
+    #[cold]
+    #[inline(never)]
+    fn keep_phase_in(&self, id: NodeId, y: f32, moves: bool) {
+        let key = (self.renderer_key(), id);
+        TEXT_PHASES.with(|phases| {
+            let mut kept = phases.kept.borrow_mut();
+            match moves {
+                true => kept.insert(key, y_phase(y, self.scale)),
+                false => kept.remove(&key),
+            };
+            TEXT_PHASES_KEPT.set(!kept.is_empty());
+        });
+    }
+    /// Texts of `items` with a line part way into a device pixel whose
+    /// phase changed since their lines were placed (`begin_phase`): their
+    /// shapes dropped, so they are shaped again.
+    #[cold]
+    #[inline(never)]
+    fn place_moved_texts(&mut self, items: &[zgx::scene::PaintItem<'_>]) {
+        let key = self.renderer_key();
+        let moved: Vec<NodeId> = TEXT_PHASES.with(|phases| {
+            let mut kept = phases.kept.borrow_mut();
+            // Those no longer shaped (gone, or trimmed) forgotten.
+            if kept.len() > 2 * self.shapes.len() + 64 {
+                kept.retain(|(at, id), _| *at != key || self.shapes.contains_key(id));
+            }
+            TEXT_PHASES_KEPT.set(!kept.is_empty());
+            items
+                .iter()
+                .filter(|item| {
+                    kept.get(&(key, item.id))
+                        .is_some_and(|phase| *phase != y_phase(item.bounds.y, self.scale))
+                })
+                .map(|item| item.id)
+                .collect()
+        });
+        for id in moved {
+            if let Some(old) = self.shapes.remove(&id) {
+                self.shaped_bytes -= old.bytes();
+            }
+        }
+    }
+    /// This renderer, among a thread's (`TextPhases`).
+    fn renderer_key(&self) -> usize {
+        std::ptr::from_ref(&self.shapes) as usize
+    }
+    /// A text item's shape made afresh (`render_flat_taking`, its old one
+    /// stale or none): out of the frame's loop, which asks it of only the
+    /// text that changed.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn shape_text<const MODE: u8, const CURVES: bool>(
+        &mut self,
+        item: &zgx::scene::PaintItem<'_>,
+        text: &Arc<str>,
+        rich: &Option<Arc<zgx::rich_text::RichText>>,
+        color: zgx::scene::Color,
+        font_size: f32,
+        wrap: f32,
+        bounds: Rect,
+        phase: f32,
+    ) -> Shaped {
+        // The old shape's glyphs and quads hold the new one's:
+        // a changed value is as many allocations fewer.
+        let (mut spare_glyphs, mut spare_quads) = (Vec::new(), Vec::new());
+        if let Some(old) = self.shapes.remove(&item.id) {
+            self.shaped_bytes -= old.bytes();
+            (spare_glyphs, spare_quads) = (old.glyphs, old.quads);
+            spare_glyphs.clear();
+            spare_quads.clear();
+        }
+        let mut fonts = self.fonts.borrow_mut();
+        // Default-option rich text: the prepared lines layout
+        // measured with, laid out at this width, no reshaping.
+        let prepared = rich
+            .as_ref()
+            .filter(|rich| prepared::TextCache::handles(rich));
+        let plain = rich.is_none()
+            && item.text_options == Default::default()
+            && prepared::TextCache::handles_plain(text, font_size);
+        // Text the prepared cache doesn't lay out (with clamping
+        // or an ellipsis): another node's shape of the same
+        // inputs, copied rather than shaped again (a list moved
+        // by a row shows in each what the next showed).
+        let content = (!plain && prepared.is_none()).then(|| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = rustc_hash::FxHasher::default();
+            text.hash(&mut hasher);
+            font_size.to_bits().hash(&mut hasher);
+            wrap.to_bits().hash(&mut hasher);
+            bounds.height.to_bits().hash(&mut hasher);
+            hasher.finish()
+        });
+        // (A twin's quads come with whether they hold colour glyphs,
+        // and its glyphs with how they are thickened.)
+        let mut twin_colored = false;
+        // (Else its glyphs are keyed for `color` as they're made:
+        // `glyphs_of`.)
+        let mut twin_smoothing = (
+            match rich {
+                Some(_) => PER_RUN,
+                None => text::smoothing(color),
+            },
+            color_word(color),
+        );
+        // (A twin's glyphs are laid out at its phase, placed at this text's
+        // as it is placed: `phase_glyphs`.)
+        #[cfg(not(windows))]
+        let mut twin_phase = phase;
+        let twin = content
+            .and_then(|content| self.shaped_like.get(&content))
+            .and_then(|id| self.shapes.get(id))
+            .filter(|twin| {
+                twin.text == *text
+                    && twin.size == font_size
+                    && twin.width == wrap
+                    && twin.height == bounds.height
+                    && twin.scale == self.scale
+                    && twin.text_options == item.text_options
+                    && twin.font == *item.font
+                    && twin.rich == *rich
+            })
+            .map(|twin| {
+                spare_glyphs.extend_from_slice(&twin.glyphs);
+                twin_smoothing = (twin.smoothing, twin.smoothed_for);
+                #[cfg(not(windows))]
+                {
+                    twin_phase = twin.phase;
+                }
+                let placed = twin.atlas_epoch == self.atlas_epoch;
+                if placed {
+                    spare_quads.extend_from_slice(&twin.quads);
+                    twin_colored = twin.colored;
+                }
+                (twin.decorations.clone(), placed.then_some(twin.atlas_epoch))
+            });
+        let b = if let Some((decorations, epoch)) = twin {
+            Err((std::mem::take(&mut spare_glyphs), decorations, None, epoch))
+        } else if plain {
+            let mut cache = self.text_cache.borrow_mut();
+            let laid = cache.layout_plain(&mut fonts, text, font_size, item.font, Some(wrap));
+            // Plain text has one run: no line starts to find it by.
+            let glyphs = glyphs_of::<CURVES>(
+                std::mem::take(&mut spare_glyphs),
+                laid.runs(Some(bounds.height)),
+                &[],
+                None,
+                self.scale,
+                self.fine,
+                phase,
+                Some(color),
+                item.font,
+            );
+            let underlines = item.font.underline.map_or_else(Vec::new, |line| {
+                text::plain_underlines(laid.runs(Some(bounds.height)), font_size, line, self.scale)
+            });
+            Err((glyphs, underlines, Some(laid.key()), None))
+        } else if let Some(rich) = prepared {
+            let mut cache = self.text_cache.borrow_mut();
+            let laid = cache.layout(&mut fonts, rich, Some(wrap));
+            let starts = laid.line_starts();
+            let glyphs = glyphs_of::<CURVES>(
+                std::mem::take(&mut spare_glyphs),
+                laid.runs(Some(bounds.height)),
+                &starts,
+                Some(rich),
+                self.scale,
+                self.fine,
+                phase,
+                Some(color),
+                item.font,
+            );
+            let decorations = text::rich_decorations_in(
+                laid.runs(Some(bounds.height)),
+                &starts,
+                rich,
+                &mut fonts,
+                self.scale,
+            );
+            Err((glyphs, decorations, Some(laid.key()), None))
+        } else if let Some(rich) = rich {
+            Ok(text::rich_buffer(
+                &mut fonts,
+                rich,
+                Some(wrap),
+                Some(bounds.height),
+            ))
+        } else if item.text_options != Default::default() {
+            Ok(text::display_buffer(
+                &mut fonts,
+                text,
+                item.font,
+                font_size,
+                Some(wrap),
+                Some(bounds.height),
+                item.text_options,
+            ))
+        } else {
+            let mut b = Buffer::new_empty(Metrics::new(
+                font_size.max(1.),
+                text::line_pitch(&mut fonts, item.font, font_size),
+            ));
+            b.set_size(text::wrap_width(Some(wrap)), Some(bounds.height));
+            text::set_buffer_text(&mut fonts, &mut b, text, item.font, font_size.max(1.));
+            b.shape_until_scroll(&mut fonts, false);
+            Ok(b)
+        };
+        let (glyphs, decorations, prepared, epoch) = match b {
+            Err(made) => made,
+            Ok(b) => (
+                glyphs_of::<CURVES>(
+                    std::mem::take(&mut spare_glyphs),
+                    b.layout_runs(),
+                    &text::line_starts(&b),
+                    rich.as_deref(),
+                    self.scale,
+                    self.fine,
+                    phase,
+                    Some(color),
+                    item.font,
+                ),
+                match (rich, item.font.underline) {
+                    (Some(rich), _) => text::rich_decorations(&b, rich, &mut fonts, self.scale),
+                    (None, Some(line)) => {
+                        text::plain_underlines(b.layout_runs(), font_size, line, self.scale)
+                    }
+                    (None, None) => Vec::new(),
+                },
+                None,
+                None,
+            ),
+        };
+        let shaped = Shaped {
+            decorations,
+            rich: rich.clone(),
+            text_options: item.text_options,
+            font: item.font.clone(),
+            text: text.clone(),
+            size: font_size,
+            width: wrap,
+            height: bounds.height,
+            scale: self.scale,
+            glyphs,
+            quads: spare_quads,
+            colored: twin_colored,
+            smoothing: twin_smoothing.0,
+            smoothed_for: twin_smoothing.1,
+            #[cfg(not(windows))]
+            phase: twin_phase,
+            #[cfg(not(windows))]
+            placed_at: f32::NAN,
+            #[cfg(not(windows))]
+            placed_whole: 0.,
+            atlas_epoch: epoch.unwrap_or(0),
+            last_used: self.frame,
+            prepared,
+        };
+        // A text with a line part way into a pixel is no other's twin: its
+        // lines are its own phase's.
+        if self.keep_phase(item.id, bounds.y) {
+            self.shaped_like.retain(|_, id| *id != item.id);
+        } else if let Some(content) = content {
+            if self.shaped_like.len() >= SHAPED_LIKE {
+                self.shaped_like.clear();
+            }
+            insert_in::<MODE, _, _>(&mut self.shaped_like, content, item.id);
+        }
+        shaped
+    }
+    /// A text item drawn out of `render_flat_taking`'s loop: its copy for
+    /// frames of a renderer holding no text yet (`TEXT` false), whose loop
+    /// is then compiled without it.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[cold]
+    #[inline(never)]
+    fn text_item<const MODE: u8, const CURVES: bool>(
+        &mut self,
+        scene: &Scene,
+        item: &zgx::scene::PaintItem<'_>,
+        kind: &NodeKind,
+        (bounds, clip, viewport, fade): (Rect, Rect, Rect, [f32; 4]),
+        quads_out: &mut Vec<Quad>,
+        stats_out: &mut GpuStats,
+    ) -> Result<Option<(bool, (u32, u32), Option<GradientText>)>, GpuError> {
+        let (mut quads, mut stats) = (std::mem::take(quads_out), std::mem::take(stats_out));
+        let mut glyphs_alone;
+        let mut shadow_quads = (0u32, 0u32);
+        let mut gradient_text: Option<GradientText> = None;
+        text_arm!(
+            self,
+            scene,
+            item,
+            kind,
+            bounds,
+            clip,
+            viewport,
+            fade,
+            quads,
+            stats,
+            glyphs_alone,
+            shadow_quads,
+            gradient_text,
+            {
+                (*quads_out, *stats_out) = (quads, stats);
+                return Ok(None);
+            }
+        );
+        (*quads_out, *stats_out) = (quads, stats);
+        Ok(Some((glyphs_alone, shadow_quads, gradient_text)))
+    }
+    fn render_flat_taking<const MODE: u8, const CURVES: bool, const TEXT: bool>(
         &mut self,
         scene: &Scene,
         items: Vec<zgx::scene::PaintItem<'_>>,
@@ -10763,7 +12652,8 @@ impl GpuRenderer {
         // The copy for scenes whose boxes may want the corners module asks
         // each box whether it does: continuous corners, radii of its own
         // per corner reaching past its middle, or rounded corners where sides
-        // of two widths meet (`corners_reach`). The other
+        // of two widths meet (`corners_reach`), and each layer and text
+        // whether it is turned and rasterizes finer (`turned`). The other
         // copy asks nothing.
         let continuous = CURVES && scene.has_corner_curves();
         let reach = CURVES && scene.has_corner_radii();
@@ -11142,6 +13032,20 @@ impl GpuRenderer {
                         m.tx += (x * self.scale).round() / self.scale - x;
                         m.ty += (y * self.scale).round() / self.scale - y;
                     }
+                    // Turned, rasterized finer (`tilted`): four samples a
+                    // pixel, through the image effects' pipeline (`image_effects.wgsl`'s
+                    // `supersampled`).
+                    let fine = CURVES
+                        && matrix.is_some()
+                        && !projective
+                        && effect.is_none()
+                        && shadow.is_none()
+                        && filter.is_none()
+                        && blend.is_none()
+                        && tilted(&scene.local_transform(item.id)) > 1.;
+                    if fine {
+                        self.prepare_image_effects();
+                    }
                     quads.push(Quad {
                         rect: [bounds.x, bounds.y, bounds.width, bounds.height],
                         uv,
@@ -11154,13 +13058,13 @@ impl GpuRenderer {
                         ],
                         options: [
                             item.effects.edge_fade,
-                            2.,
+                            if fine { 3. } else { 2. },
                             match (matrix.is_some(), projective) {
                                 (_, true) => 2.,
                                 (true, false) => 1.,
                                 (false, false) => 0.,
                             },
-                            0.,
+                            if fine { -2. } else { 0. },
                         ],
                         shape: match matrix {
                             Some(_) => [m.a, m.c, m.b, m.d],
@@ -11228,7 +13132,10 @@ impl GpuRenderer {
                             (Some((shader, _)), Some(_)) => Shading::FilterBlend(shader.id()),
                             (None, Some(_)) => Shading::Blend,
                             (Some((shader, _)), None) => Shading::Filter(shader.id()),
-                            (None, None) => Shading::Full,
+                            (None, None) => match fine {
+                                true => Shading::ImageEffect,
+                                false => Shading::Full,
+                            },
                         },
                         start,
                         end: quads.len() as u32,
@@ -11248,6 +13155,17 @@ impl GpuRenderer {
                             ))
                         }),
                     });
+                    // Its texts drawn in device space, over it (`device_text`).
+                    if self.device_texts.is_some() {
+                        self.push_device_texts(
+                            item.id,
+                            item.bounds,
+                            m,
+                            clip,
+                            (&mut quads, &mut draws),
+                            &mut stats,
+                        )?;
+                    }
                     continue;
                 }
                 let bounds = item.bounds;
@@ -11262,7 +13180,7 @@ impl GpuRenderer {
                 let mut glyphs_alone = false;
                 // A gradient text in its own layer: its gradient's image, where
                 // its glyphs start and its selected glyphs (`gradient_text_quads`).
-                let mut gradient_text: Option<(u64, usize, Vec<Quad>)> = None;
+                let mut gradient_text: Option<GradientText> = None;
                 // A canvas drawn in tiles: each tile's image and where its
                 // quads end (`canvas_tiles`, in `tile_runs`).
                 let mut canvas_tiled = false;
@@ -11427,7 +13345,8 @@ impl GpuRenderer {
                             } else {
                                 32
                             };
-                            for shadow in style.shadows().iter().take(shown) {
+                            // CSS's order: the first on top, so it draws last.
+                            for shadow in style.shadows().iter().take(shown).rev() {
                                 // A negative spread shrinks the box, as CSS's does.
                                 let spread =
                                     shadow.spread.max(-bounds.width.min(bounds.height) * 0.5);
@@ -11438,8 +13357,12 @@ impl GpuRenderer {
                                     core.width,
                                     core.height,
                                 );
-                                // Three sigmas out (`blur_radius` is the sigma).
-                                let outer = core.expand(shadow.blur_radius.max(0.) * 3.);
+                                // Three sigmas out (`blur_radius` is the sigma), a
+                                // device pixel at least: a sharp one's far edge
+                                // on a pixel's centre covers half of it, which
+                                // a quad ending there wouldn't draw.
+                                let outer = core
+                                    .expand((shadow.blur_radius.max(0.) * 3.).max(1. / self.scale));
                                 let corners = decoration::shadow_corners(
                                     style,
                                     core.width,
@@ -11544,9 +13467,11 @@ impl GpuRenderer {
                                         .as_deref()
                                         .and_then(|d| d.background.as_ref())
                                     && let Some(quad) = background_quad(
-                                        image, *fit, style, bounds, opacity, edge_fade,
+                                        scene, item.id, image, *fit, style, bounds, opacity,
+                                        edge_fade,
                                     )
                                     && self.ensure_shown_image(
+                                        scene,
                                         item.id,
                                         image,
                                         Some((
@@ -11623,43 +13548,53 @@ impl GpuRenderer {
                                 if let Some(old) = self.node_images.remove(&item.id) {
                                     self.images.remove(&old);
                                 }
-                                let ramp = match get_in::<MODE, _, _>(&mut self.ramps, &key) {
-                                    Some(ramp) => ramp.clone(),
-                                    None => {
-                                        let ramp = Arc::new(ramp_image(&key)?);
-                                        self.ramps.insert(key.clone(), ramp.clone());
-                                        ramp
+                                // Dithered as Chrome's, computed per pixel (a
+                                // fill, `axis_fill`), where it can be; else
+                                // the ramp.
+                                if let Some((quad, shading)) = self
+                                    .axis_fill(&mut clips, style, bounds, fade, opacity, edge_fade)
+                                {
+                                    quads.push(quad);
+                                    fill_shading = Some(shading);
+                                } else {
+                                    let ramp = match get_in::<MODE, _, _>(&mut self.ramps, &key) {
+                                        Some(ramp) => ramp.clone(),
+                                        None => {
+                                            let ramp = Arc::new(ramp_image(&key)?);
+                                            self.ramps.insert(key.clone(), ramp.clone());
+                                            ramp
+                                        }
+                                    };
+                                    if !self.images.contains_key(&ramp.id()) {
+                                        self.upload_image(&ramp)?;
+                                        stats.image_uploads += 1;
                                     }
-                                };
-                                if !self.images.contains_key(&ramp.id()) {
-                                    self.upload_image(&ramp)?;
-                                    stats.image_uploads += 1;
-                                }
-                                insert_in::<MODE, _, _>(&mut self.node_ramps, item.id, key);
-                                canvas_image = Some(ramp.id());
-                                quads.push(Quad {
-                                    rect: fade,
-                                    uv,
-                                    color: [1., 1., 1., opacity],
-                                    fade,
-                                    options: [edge_fade, 2., 0., 1.],
-                                    shape: [0., 0., 0., 1.],
-                                    border: decoration::shadow_corners(
+                                    insert_in::<MODE, _, _>(&mut self.node_ramps, item.id, key);
+                                    canvas_image = Some(ramp.id());
+                                    quads.push(Quad {
+                                        rect: fade,
+                                        uv,
+                                        color: [1., 1., 1., opacity],
+                                        fade,
+                                        options: [edge_fade, 2., 0., 1.],
+                                        shape: [0., 0., 0., 1.],
+                                        border: decoration::shadow_corners(
+                                            style,
+                                            bounds.width,
+                                            bounds.height,
+                                            0.,
+                                        ),
+                                        mask: NO_MASK,
+                                    });
+                                    polylines |= push_insets(
+                                        &mut quads,
+                                        &mut points,
                                         style,
-                                        bounds.width,
-                                        bounds.height,
-                                        0.,
-                                    ),
-                                    mask: NO_MASK,
-                                });
-                                polylines |= push_insets(
-                                    &mut quads,
-                                    &mut points,
-                                    style,
-                                    bounds,
-                                    opacity,
-                                    edge_fade,
-                                );
+                                        bounds,
+                                        opacity,
+                                        edge_fade,
+                                    );
+                                }
                                 if ring && !later {
                                     quads.push(ring_quad(style, bounds, opacity, edge_fade));
                                 }
@@ -11703,16 +13638,47 @@ impl GpuRenderer {
                                 let before = self.canvases.rasterizations();
                                 let (width, height, scale) =
                                     (bounds.width, bounds.height, self.scale);
+                                // Where its gradients' dither starts, against
+                                // its raster: the page's pixels, or its own
+                                // (`decoration::dither_origin`).
+                                let origin = match decoration::dither_origin(&drawn, width, height)
+                                {
+                                    Some((x, y)) => {
+                                        (-(x * scale).round() as i32, -(y * scale).round() as i32)
+                                    }
+                                    None => (
+                                        (bounds.x * scale).round() as i32,
+                                        (bounds.y * scale).round() as i32,
+                                    ),
+                                };
                                 let id = match continuous {
                                     false => self.canvas_texture(item.id, &mut stats, |cache| {
-                                        cache.get_decoration(item.id, &drawn, width, height, scale)
+                                        canvas::placed_at(origin, || {
+                                            cache.get_decoration_on(
+                                                item.id,
+                                                &drawn,
+                                                None,
+                                                width,
+                                                height,
+                                                scale,
+                                                Some(scene),
+                                            )
+                                        })
                                     })?,
                                     true => {
                                         let curve = scene.corner_curve(item.id);
                                         self.canvas_texture(item.id, &mut stats, |cache| {
-                                            cache.get_decoration_on(
-                                                item.id, &drawn, curve, width, height, scale,
-                                            )
+                                            canvas::placed_at(origin, || {
+                                                cache.get_decoration_on(
+                                                    item.id,
+                                                    &drawn,
+                                                    Some(curve),
+                                                    width,
+                                                    height,
+                                                    scale,
+                                                    Some(scene),
+                                                )
+                                            })
                                         })?
                                     }
                                 };
@@ -11916,7 +13882,13 @@ impl GpuRenderer {
                             bounds.width * self.scale * stretch,
                             bounds.height * self.scale * stretch,
                         );
-                        if !self.ensure_shown_image(item.id, image, Some(drawn), &mut stats)? {
+                        if !self.ensure_shown_image(
+                            scene,
+                            item.id,
+                            image,
+                            Some(drawn),
+                            &mut stats,
+                        )? {
                             continue;
                         }
                         let transform = image.paint_transform(bounds);
@@ -11972,657 +13944,37 @@ impl GpuRenderer {
                         }
                     }
                     kind @ (NodeKind::Text { .. } | NodeKind::RichText { .. }) => {
-                        let rich = match kind {
-                            NodeKind::RichText { text } => Some(text.clone()),
-                            _ => None,
-                        };
-                        let rich_content = rich.as_ref().map(|r| r.text_arc());
-                        let (text, color, font_size) = match kind {
-                            NodeKind::Text {
-                                text,
-                                color,
-                                font_size,
-                            } => (text, *color, *font_size),
-                            NodeKind::RichText { .. } => (
-                                rich_content.as_ref().unwrap(),
-                                zgx::scene::Color(255, 255, 255, 255),
-                                16.,
-                            ),
-                            _ => unreachable!(),
-                        };
-                        if !font_size.is_finite() || font_size <= 0. {
-                            self.warn("text with a font size not finite and positive isn't drawn");
-                            continue;
-                        }
-                        // One lookup for both: a colour-only rich change (fades,
-                        // highlights) keeps glyph positions, so the cached shape
-                        // is recoloured instead of re-shaped; then whether it is
-                        // stale.
-                        // Its lines wrap at its box's width, or narrower if
-                        // they are balanced.
-                        let (wrap, inset) = scene.text_wrap(item.id, bounds.width);
-                        let stale = self.shapes.get_mut(&item.id).is_none_or(|shaped| {
-                            if let Some(new) = &rich
-                                && let Some(old) = &shaped.rich
-                                && !Arc::ptr_eq(old, new)
-                                && old.same_shape(new)
-                                && shaped.width == wrap
-                                && shaped.height == bounds.height
-                                && shaped.text_options == item.text_options
-                                && shaped.font == *item.font
-                            {
-                                for decoration in &mut shaped.decorations {
-                                    decoration.color = decoration.color_in(new);
-                                }
-                                shaped.rich = Some(new.clone());
-                                #[cfg(target_os = "macos")]
-                                {
-                                    shaped.smoothing = None;
-                                }
-                                shaped.atlas_epoch = self.atlas_epoch.wrapping_sub(1);
-                            }
-                            shaped.rich != rich
-                                || shaped.text_options != item.text_options
-                                || shaped.text != *text
-                                || shaped.font != *item.font
-                                || shaped.size != font_size
-                                || shaped.width != wrap
-                                || shaped.height != bounds.height
-                                || shaped.scale != self.scale
-                        });
-                        // A shape made this frame, held here until placed: into
-                        // the map once, not in and out again to place it.
-                        let mut fresh = None;
-                        if stale {
-                            // The old shape's glyphs and quads hold the new one's:
-                            // a changed value is as many allocations fewer.
-                            let (mut spare_glyphs, mut spare_quads) = (Vec::new(), Vec::new());
-                            if let Some(old) = self.shapes.remove(&item.id) {
-                                self.shaped_bytes -= old.bytes();
-                                (spare_glyphs, spare_quads) = (old.glyphs, old.quads);
-                                spare_glyphs.clear();
-                                spare_quads.clear();
-                            }
-                            let mut fonts = self.fonts.borrow_mut();
-                            // Default-option rich text: the prepared lines layout
-                            // measured with, laid out at this width, no reshaping.
-                            let prepared = rich
-                                .as_ref()
-                                .filter(|rich| prepared::TextCache::handles(rich));
-                            let plain = rich.is_none()
-                                && item.text_options == Default::default()
-                                && prepared::TextCache::handles_plain(text, font_size);
-                            // Text the prepared cache doesn't lay out (with clamping
-                            // or an ellipsis): another node's shape of the same
-                            // inputs, copied rather than shaped again (a list moved
-                            // by a row shows in each what the next showed).
-                            let content = (!plain && prepared.is_none()).then(|| {
-                                use std::hash::{Hash, Hasher};
-                                let mut hasher = rustc_hash::FxHasher::default();
-                                text.hash(&mut hasher);
-                                font_size.to_bits().hash(&mut hasher);
-                                wrap.to_bits().hash(&mut hasher);
-                                bounds.height.to_bits().hash(&mut hasher);
-                                hasher.finish()
-                            });
-                            // (A twin's quads come with whether they hold colour glyphs,
-                            // and its glyphs with how they are thickened.)
-                            let mut twin_colored = false;
-                            #[cfg(target_os = "macos")]
-                            let mut twin_smoothing = (None, None);
-                            let twin = content
-                                .and_then(|content| self.shaped_like.get(&content))
-                                .and_then(|id| self.shapes.get(id))
-                                .filter(|twin| {
-                                    twin.text == *text
-                                        && twin.size == font_size
-                                        && twin.width == wrap
-                                        && twin.height == bounds.height
-                                        && twin.scale == self.scale
-                                        && twin.text_options == item.text_options
-                                        && twin.font == *item.font
-                                        && twin.rich == rich
-                                })
-                                .map(|twin| {
-                                    spare_glyphs.extend_from_slice(&twin.glyphs);
-                                    #[cfg(target_os = "macos")]
-                                    {
-                                        twin_smoothing = (twin.smoothing, twin.smoothed_for);
-                                    }
-                                    let placed = twin.atlas_epoch == self.atlas_epoch;
-                                    if placed {
-                                        spare_quads.extend_from_slice(&twin.quads);
-                                        twin_colored = twin.colored;
-                                    }
-                                    (twin.decorations.clone(), placed.then_some(twin.atlas_epoch))
-                                });
-                            let b = if let Some((decorations, epoch)) = twin {
-                                Err((std::mem::take(&mut spare_glyphs), decorations, None, epoch))
-                            } else if plain {
-                                let mut cache = self.text_cache.borrow_mut();
-                                let laid = cache.layout_plain(
-                                    &mut fonts,
-                                    text,
-                                    font_size,
-                                    item.font,
-                                    Some(wrap),
-                                );
-                                // Plain text has one run: no line starts to find it by.
-                                let glyphs = glyphs_of(
-                                    std::mem::take(&mut spare_glyphs),
-                                    laid.runs(Some(bounds.height)),
-                                    &[],
-                                    None,
-                                    self.scale,
-                                );
-                                let underlines =
-                                    item.font.underline.map_or_else(Vec::new, |line| {
-                                        text::plain_underlines(
-                                            laid.runs(Some(bounds.height)),
-                                            font_size,
-                                            line,
-                                        )
-                                    });
-                                Err((glyphs, underlines, Some(laid.key()), None))
-                            } else if let Some(rich) = prepared {
-                                let mut cache = self.text_cache.borrow_mut();
-                                let laid = cache.layout(&mut fonts, rich, Some(wrap));
-                                let starts = laid.line_starts();
-                                let glyphs = glyphs_of(
-                                    std::mem::take(&mut spare_glyphs),
-                                    laid.runs(Some(bounds.height)),
-                                    &starts,
-                                    Some(rich),
-                                    self.scale,
-                                );
-                                let decorations = text::rich_decorations_in(
-                                    laid.runs(Some(bounds.height)),
-                                    &starts,
-                                    rich,
-                                    &mut fonts,
-                                );
-                                Err((glyphs, decorations, Some(laid.key()), None))
-                            } else if let Some(rich) = &rich {
-                                Ok(text::rich_buffer(
-                                    &mut fonts,
-                                    rich,
-                                    Some(wrap),
-                                    Some(bounds.height),
-                                ))
-                            } else if item.text_options != Default::default() {
-                                Ok(text::display_buffer(
-                                    &mut fonts,
-                                    text,
-                                    item.font,
-                                    font_size,
-                                    Some(wrap),
-                                    Some(bounds.height),
-                                    item.text_options,
-                                ))
-                            } else {
-                                let mut b = Buffer::new_empty(Metrics::new(
-                                    font_size.max(1.),
-                                    text::line_pitch(&mut fonts, item.font, font_size),
-                                ));
-                                b.set_size(text::wrap_width(Some(wrap)), Some(bounds.height));
-                                text::set_buffer_text(
-                                    &mut fonts,
-                                    &mut b,
-                                    text,
-                                    item.font,
-                                    font_size.max(1.),
-                                );
-                                b.shape_until_scroll(&mut fonts, false);
-                                Ok(b)
-                            };
-                            let (glyphs, decorations, prepared, epoch) = match b {
-                                Err(made) => made,
-                                Ok(b) => (
-                                    glyphs_of(
-                                        std::mem::take(&mut spare_glyphs),
-                                        b.layout_runs(),
-                                        &text::line_starts(&b),
-                                        rich.as_deref(),
-                                        self.scale,
-                                    ),
-                                    match (&rich, item.font.underline) {
-                                        (Some(rich), _) => {
-                                            text::rich_decorations(&b, rich, &mut fonts)
-                                        }
-                                        (None, Some(line)) => {
-                                            text::plain_underlines(b.layout_runs(), font_size, line)
-                                        }
-                                        (None, None) => Vec::new(),
-                                    },
-                                    None,
-                                    None,
-                                ),
-                            };
-                            let shaped = Shaped {
-                                decorations,
-                                rich: rich.clone(),
-                                text_options: item.text_options,
-                                font: item.font.clone(),
-                                text: text.clone(),
-                                size: font_size,
-                                width: wrap,
-                                height: bounds.height,
-                                scale: self.scale,
-                                glyphs,
-                                quads: spare_quads,
-                                colored: twin_colored,
-                                #[cfg(target_os = "macos")]
-                                smoothing: twin_smoothing.0,
-                                #[cfg(target_os = "macos")]
-                                smoothed_for: twin_smoothing.1,
-                                atlas_epoch: epoch.unwrap_or(0),
-                                last_used: self.frame,
-                                prepared,
-                            };
-                            fresh = Some(shaped);
-                            stats.shaped_nodes += 1;
-                            if let Some(content) = content {
-                                if self.shaped_like.len() >= SHAPED_LIKE {
-                                    self.shaped_like.clear();
-                                }
-                                insert_in::<MODE, _, _>(&mut self.shaped_like, content, item.id);
-                            }
-                        }
-                        // On macOS, its glyphs thickened as its colour has macOS's
-                        // own text thickened: a new colour, new glyphs. Compiled
-                        // only there, so elsewhere this function is as it was.
-                        #[cfg(target_os = "macos")]
-                        {
-                            let held = match fresh.as_mut() {
-                                Some(shaped) => Some(shaped),
-                                None => self.shapes.get_mut(&item.id),
-                            };
-                            if let Some(shaped) = held {
-                                smooth_glyphs(shaped, color);
-                            }
-                        }
-                        let snap = |value: f32| (value * self.scale).round() / self.scale;
-                        let (x, y) = (snap(bounds.x), snap(bounds.y));
-                        // Its glyphs' origin: right of its box's, its lines
-                        // balanced and centred or right-aligned.
-                        let glyph_x = snap(bounds.x + inset);
-                        // Partly outside its clip (a long document scrolled in a
-                        // view): its lines that reach the clip, as quads made this
-                        // frame (`visible_glyphs`), rather than every glyph's.
-                        // (Its box against its clip and the viewport, not their
-                        // intersection with it: an edge worked out again can be
-                        // a rounding off the box's.)
-                        let holds = |outer: Rect| {
-                            outer.x <= bounds.x
-                                && outer.y <= bounds.y
-                                && outer.x + outer.width >= bounds.x + bounds.width
-                                && outer.y + outer.height >= bounds.y + bounds.height
-                        };
-                        let whole =
-                            !self.cull_glyphs || (holds(viewport) && item.clip.is_none_or(holds));
-                        // Find's marks, under the selection.
-                        let marks = scene.text_marks(item.id);
-                        if !marks.is_empty() {
-                            let cull = (!whole).then(|| snap_out(clip, self.scale));
-                            push_marks(&mut quads, scene, &item, bounds, (x, y), self.scale, cull);
-                        }
-                        // A text selection, under the glyphs.
-                        let highlight = scene.text_highlight(item.id);
-                        if let Some(highlight) = highlight {
-                            let cull = (!whole).then(|| snap_out(clip, self.scale));
-                            if highlight.radius > 0. {
-                                push_highlight(
-                                    &mut quads,
-                                    highlight,
-                                    (x, y),
-                                    self.scale,
-                                    item.effects.opacity,
-                                    item.effects.edge_fade,
-                                    cull,
-                                );
-                            } else {
-                                quads.extend(highlight.rects.iter().filter_map(|r| {
-                                    let rect = Rect::new(
-                                        bounds.x + r.x,
-                                        bounds.y + r.y,
-                                        r.width,
-                                        r.height,
-                                    );
-                                    if let Some(limit) = cull
-                                        && rect_outside(rect, limit)
-                                    {
-                                        return None;
-                                    }
-                                    Some(Quad {
-                                        rect: [rect.x, rect.y, rect.width, rect.height],
-                                        uv: [0.; 4],
-                                        color: rgba(highlight.color, item.effects.opacity),
-                                        fade,
-                                        options: [item.effects.edge_fade, 0., 0., 0.],
-                                        shape: [0.; 4],
-                                        border: [0.; 4],
-                                        mask: NO_MASK,
-                                    })
-                                }));
-                            }
-                        }
-                        // Its selected glyphs, in the selected-text colour.
-                        let selected = highlight.filter(|h| h.text_color.is_some());
-                        // On whole device pixels, as a browser draws text: an
-                        // atlas bitmap drawn a fraction off is sampled between
-                        // its texels, and a hinted one-pixel stroke (a minus
-                        // sign) turns into two rows at half strength.
-                        // Plain text's one colour, worked out once for its glyphs.
-                        let plain_color = rgba(color, item.effects.opacity);
-                        // Its quads from the shape's, placed and coloured.
-                        // (One extend, written straight into the room it makes: a
-                        // push a glyph would check that room each time.)
-                        // Its shadows, under it: the last lowest (CSS's list),
-                        // each its glyphs again, moved on whole device pixels.
-                        let shadows = scene.text_shadows(item.id);
-                        let scale = self.scale;
-                        // Blurred: all its shadows placed after, under its glyphs
-                        // (`place_blurred_shadows`), from where they start.
-                        let blurred = shadows.iter().any(|shadow| shadow.blur > 0.);
-                        // Where its shadows' quads went, to be drawn apart.
-                        let shadows_at = std::cell::Cell::new((usize::MAX, 0));
-                        // Rounded span backgrounds (inline code chips): each
-                        // piece rounds on its own box (`round_own_boxes`).
-                        let rounded_spans = rich
-                            .as_ref()
-                            .is_some_and(|rich| rich.runs().iter().any(|run| run.radius > 0.));
-                        // Holding colour glyphs (`COLOR_GLYPH`): its shadows are
-                        // their alphas, as blurred ones are (`place_blurred_shadows`).
-                        let colored_at = std::cell::Cell::new(false);
-                        // Filled with a gradient, as its layer's root: its glyphs
-                        // a mask, its selected ones again above (`gradient_text_quads`).
-                        let filled = match scene.has_text_gradients()
-                            && self.layer_root == Some(item.id)
-                            && item.effects.blur_radius <= 0.
-                        {
-                            true => self.gradient_text_image(scene, item.id, &mut stats)?,
-                            false => None,
-                        };
-                        let glyphs_from = std::cell::Cell::new(0);
-                        let selected_glyphs = std::cell::RefCell::new(Vec::new());
-                        let place = |quads: &mut Vec<Quad>, source: &[TextQuad], colored: bool| {
-                            let from = quads.len();
-                            colored_at.set(colored);
-                            if !shadows.is_empty() {
-                                shadows_at.set((quads.len(), quads.len()));
-                            }
-                            for shadow in shadows.iter().rev().filter(|_| !blurred && !colored) {
-                                let shadow_color = rgba(shadow.color, item.effects.opacity);
-                                place_text_quads(
-                                    quads,
-                                    source,
-                                    x + (shadow.offset.x * scale).round() / scale,
-                                    y + (shadow.offset.y * scale).round() / scale,
-                                    fade,
-                                    item.effects.edge_fade,
-                                    |_| shadow_color,
-                                );
-                            }
-                            if !shadows.is_empty() {
-                                shadows_at.set((shadows_at.get().0, quads.len()));
-                            }
-                            glyphs_from.set(quads.len());
-                            if filled.is_some() {
-                                let mask = [1., 1., 1., item.effects.opacity];
-                                let edge_fade = item.effects.edge_fade;
-                                place_text_quads(
-                                    quads,
-                                    source,
-                                    glyph_x,
-                                    y,
-                                    fade,
-                                    edge_fade,
-                                    |_| mask,
-                                );
-                                if let Some(highlight) = selected {
-                                    let mut chosen = selected_glyphs.borrow_mut();
-                                    place_text_quads(
-                                        &mut chosen,
-                                        source,
-                                        glyph_x,
-                                        y,
-                                        fade,
-                                        edge_fade,
-                                        |cached| {
-                                            (cached.paint[1] > 0.5)
-                                                .then(|| {
-                                                    highlight.glyph_color(
-                                                        inset
-                                                            + cached.rect[0]
-                                                            + cached.rect[2] * 0.5,
-                                                        cached.rect[1] + cached.rect[3] * 0.5,
-                                                    )
-                                                })
-                                                .flatten()
-                                                .map_or([0.; 4], |color| {
-                                                    rgba(color, item.effects.opacity)
-                                                })
-                                        },
-                                    );
-                                    chosen.retain(|quad| quad.color[3] > 0.);
-                                }
-                            // Plain and unselected: one colour, chosen once.
-                            } else if selected.is_none() && rich.is_none() && !colored {
-                                place_text_quads(
-                                    quads,
-                                    source,
-                                    glyph_x,
-                                    y,
-                                    fade,
-                                    item.effects.edge_fade,
-                                    |_| plain_color,
-                                );
-                            } else {
-                                place_text_quads(
-                                    quads,
-                                    source,
-                                    glyph_x,
-                                    y,
-                                    fade,
-                                    item.effects.edge_fade,
-                                    |cached| {
-                                        // A colour glyph keeps its colours, selected
-                                        // or not, with its text's alpha.
-                                        if cached.paint[2] == COLOR_GLYPH {
-                                            let alpha = match rich.is_some() {
-                                                true => cached.color[3] * item.effects.opacity,
-                                                false => plain_color[3],
-                                            };
-                                            return [1., 1., 1., alpha];
-                                        }
-                                        let recolor = selected
-                                            .filter(|_| cached.paint[1] > 0.5)
-                                            .and_then(|h| {
-                                                h.glyph_color(
-                                                    inset + cached.rect[0] + cached.rect[2] * 0.5,
-                                                    cached.rect[1] + cached.rect[3] * 0.5,
-                                                )
-                                            });
-                                        if let Some(color) = recolor {
-                                            rgba(color, item.effects.opacity)
-                                        } else if rich.is_some() {
-                                            [
-                                                cached.color[0],
-                                                cached.color[1],
-                                                cached.color[2],
-                                                cached.color[3] * item.effects.opacity,
-                                            ]
-                                        } else {
-                                            plain_color
-                                        }
-                                    },
-                                );
-                            }
-                            if rounded_spans {
-                                round_own_boxes(&mut quads[from..]);
-                            }
-                        };
-                        // Its shape as it was, inside its clip and with the atlas it
-                        // was placed in: its quads, borrowed where they are kept.
-                        if whole
-                            && let Some(mut shaped) =
-                                fresh.take_if(|shaped| shaped.atlas_epoch == self.atlas_epoch)
-                        {
-                            // (A twin's, placed in this atlas already.)
-                            place(&mut quads, &shaped.quads, shaped.colored);
-                            glyphs_alone = marks.is_empty()
-                                && highlight.is_none()
-                                && shaped.decorations.is_empty();
-                            shaped.last_used = self.frame;
-                            self.shaped_bytes += shaped.bytes();
-                            self.shapes.insert(item.id, shaped);
-                        } else if whole
-                            && fresh.is_none()
-                            && let Some(shaped) = self.shapes.get_mut(&item.id)
-                            && shaped.atlas_epoch == self.atlas_epoch
-                        {
-                            place(&mut quads, &shaped.quads, shaped.colored);
-                            glyphs_alone = marks.is_empty()
-                                && highlight.is_none()
-                                && shaped.decorations.is_empty();
-                            shaped.last_used = self.frame;
-                        } else {
-                            let mut shaped = match fresh {
-                                Some(shaped) => shaped,
-                                None => {
-                                    let shaped = self.shapes.remove(&item.id).unwrap();
-                                    self.shaped_bytes -= shaped.bytes();
-                                    shaped
-                                }
-                            };
-                            let partial = !whole
-                                && self.visible_lines(
-                                    &shaped,
-                                    clip,
-                                    (x, glyph_x, y, bounds),
-                                    shadows,
-                                    font_size,
-                                    &mut stats,
-                                )?;
-                            if !partial && shaped.atlas_epoch != self.atlas_epoch {
-                                shaped.quads.clear();
-                                shaped.quads.extend(
-                                    shaped
-                                        .decorations
-                                        .iter()
-                                        .filter(|d| d.background)
-                                        .map(rich_decoration_quad),
-                                );
-                                shaped.quads.reserve(shaped.glyphs.len());
-                                shaped.colored = false;
-                                #[cfg(target_os = "macos")]
-                                self.end_ahead();
-                                for glyph in &shaped.glyphs {
-                                    #[cfg(target_os = "macos")]
-                                    let ahead = glyphs_after(&shaped.glyphs, glyph);
-                                    #[cfg(not(target_os = "macos"))]
-                                    let ahead = ();
-                                    if let Some(a) =
-                                        self.glyph::<MODE>(glyph.key, ahead, &mut stats)?
-                                    {
-                                        shaped.colored |= a.color;
-                                        shaped.quads.push(TextQuad {
-                                            rect: [
-                                                (glyph.x + a.left as f32) / self.scale,
-                                                (glyph.y - a.top as f32) / self.scale,
-                                                a.width as f32 / self.scale,
-                                                a.height as f32 / self.scale,
-                                            ],
-                                            uv: [
-                                                a.x as f32 / self.atlas_size as f32,
-                                                a.y as f32 / self.atlas_size as f32,
-                                                a.width as f32 / self.atlas_size as f32,
-                                                a.height as f32 / self.atlas_size as f32,
-                                            ],
-                                            color: shaped.rich.as_ref().map_or([0.; 4], |rich| {
-                                                rgba(rich.runs()[glyph.run].color, 1.)
-                                            }),
-                                            paint: [
-                                                0.,
-                                                glyph_texture(a.color, self.scale),
-                                                if a.color { COLOR_GLYPH } else { 0. },
-                                                0.,
-                                            ],
-                                        });
-                                    }
-                                }
-                                #[cfg(target_os = "macos")]
-                                self.end_ahead();
-                                for decoration in
-                                    shaped.decorations.iter().filter(|d| !d.background)
-                                {
-                                    self.line_quads(
-                                        decoration,
-                                        shaped.rich.as_deref(),
-                                        &mut shaped.quads,
-                                        &mut stats,
-                                    )?;
-                                }
-                                shaped.atlas_epoch = self.atlas_epoch;
-                                stats.geometry_rebuilds += 1;
-                            }
-                            let visible = std::mem::take(&mut self.visible_glyphs);
-                            let colored = match partial {
-                                true => self.visible_colored,
-                                false => shaped.colored,
-                            };
-                            place(
+                        if !TEXT {
+                            let Some((alone, shadows, gradient)) = self.text_item::<MODE, CURVES>(
+                                scene,
+                                &item,
+                                kind,
+                                (bounds, clip, viewport, fade),
                                 &mut quads,
-                                if partial { &visible } else { &shaped.quads },
-                                colored,
-                            );
-                            glyphs_alone = marks.is_empty()
-                                && highlight.is_none()
-                                && shaped.decorations.is_empty();
-                            self.visible_glyphs = visible;
-                            shaped.last_used = self.frame;
-                            let bytes = shaped.bytes();
-                            if bytes <= SHAPE_BUDGET {
-                                let mut used = self.shaped_bytes;
-                                while self.shapes.len() >= 1024 || used + bytes > SHAPE_BUDGET {
-                                    let Some(id) = self
-                                        .shapes
-                                        .iter()
-                                        .min_by_key(|(_, s)| s.last_used)
-                                        .map(|(id, _)| *id)
-                                    else {
-                                        break;
-                                    };
-                                    used -= self.shapes.remove(&id).unwrap().bytes();
-                                }
-                                self.shaped_bytes = used + bytes;
-                                self.shapes.insert(item.id, shaped);
-                            }
-                        }
-                        let (at, mut end) = shadows_at.get();
-                        if at != usize::MAX {
-                            if blurred || colored_at.get() {
-                                end = at
-                                    + self.place_blurred_shadows(
-                                        &mut quads,
-                                        at,
-                                        (item.id, stale),
-                                        shadows,
-                                        (x, y, fade),
-                                        (item.effects.edge_fade, item.effects.opacity),
-                                        &mut stats,
-                                    )?;
-                            }
-                            shadow_quads = (at as u32, end as u32);
-                        }
-                        if let Some(image) = filled {
-                            // (Blurred shadows went in where its glyphs started.)
-                            let glyphs = match shadow_quads.1 > shadow_quads.0 {
-                                true => shadow_quads.1 as usize,
-                                false => glyphs_from.get(),
+                                &mut stats,
+                            )?
+                            else {
+                                continue;
                             };
-                            gradient_text = Some((image, glyphs, selected_glyphs.into_inner()));
-                            glyphs_alone = false;
+                            (glyphs_alone, shadow_quads, gradient_text) =
+                                (alone, shadows, gradient);
+                        } else {
+                            text_arm!(
+                                self,
+                                scene,
+                                item,
+                                kind,
+                                bounds,
+                                clip,
+                                viewport,
+                                fade,
+                                quads,
+                                stats,
+                                glyphs_alone,
+                                shadow_quads,
+                                gradient_text,
+                                continue
+                            );
                         }
                     }
                     NodeKind::Container(_) => {}
@@ -12669,29 +14021,33 @@ impl GpuRenderer {
                 // it would cut, transformed quads and filters keep the scissor.
                 // (The kept quads' bounds, when the clip culls on the CPU.)
                 // A gradient text's runs, in their order (under the scissor).
-                let filled_runs = gradient_text.take().map(|(image, glyphs, selected)| {
-                    let gradient = Quad {
-                        rect: fade,
-                        uv: [0., 0., 1., 1.],
-                        color: [1.; 4],
-                        fade,
-                        options: [item.effects.edge_fade, 2., 0., 0.],
-                        shape: [0.; 4],
-                        border: [0.; 4],
-                        mask: NO_MASK,
-                    };
-                    let runs = gradient_text_quads(&mut quads, (start, glyphs), gradient, selected);
-                    (image, runs)
-                });
+                let filled_runs = gradient_text
+                    .take()
+                    .map(|((image, rect), glyphs, selected)| {
+                        let gradient = Quad {
+                            rect,
+                            uv: [0., 0., 1., 1.],
+                            color: [1.; 4],
+                            fade: rect,
+                            options: [item.effects.edge_fade, 2., 0., 0.],
+                            shape: [0.; 4],
+                            border: [0.; 4],
+                            mask: NO_MASK,
+                        };
+                        let runs =
+                            gradient_text_quads(&mut quads, (start, glyphs), gradient, selected);
+                        (image, runs)
+                    });
                 let (draw_clip, culled_bounds) = match item.effects.blur_radius <= 0. {
                     true if filled_runs.is_some() || canvas_tiled => (clip, None),
-                    true if glyphs_alone => cull_glyphs(
+                    true if glyphs_alone => text_glyphs_clip(
                         &mut quads,
                         start as usize,
                         clip,
                         viewport,
                         self.scale,
                         self.cull_glyphs,
+                        (item.bounds, item.clip),
                     ),
                     true => cull_on_cpu(
                         &mut quads,
@@ -13160,6 +14516,23 @@ impl GpuRenderer {
             .iter()
             .map(|(_, members)| self.plan_blur(&batch_filters(&draws, &regions, members)))
             .collect();
+        // Nothing drawn back from the shown surface (only a window's own
+        // surfaces have one to draw back from).
+        #[cfg(own_surfaces)]
+        let caught_up = catch_up.is_none();
+        #[cfg(not(own_surfaces))]
+        let caught_up = true;
+        // Its blur as the last frame left it in the atlas: drawn back alone.
+        let kept_blur = batches.len() == 1
+            && self.blur_kept(
+                &quads,
+                &draws,
+                &bands,
+                &batches,
+                plans[0].as_ref(),
+                &stats,
+                caught_up && effect_jobs.is_empty() && reads.is_empty(),
+            );
         let bytes: &[u8] = bytemuck::cast_slice(&quads);
         let align = self.storage_align;
         // Each part at an aligned offset in the buffer.
@@ -13189,6 +14562,14 @@ impl GpuRenderer {
             pad_blur_records(bytes.len(), &mut records, &mut ranges);
         }
         let needed = bytes.len() + records.len();
+        #[cfg(target_os = "macos")]
+        if self
+            .mapped
+            .as_ref()
+            .is_some_and(|mapped| !mapped.borrow().has_ready(needed as u64))
+        {
+            self.finish_direct();
+        }
         let vertices = if let Some(mapped) = &mut self.mapped {
             let mapped = mapped.get_mut();
             let parts = [bytes, &records];
@@ -13485,7 +14866,8 @@ impl GpuRenderer {
                             .as_ref()
                             .zip(ranges[batch])
                             .and_then(|(plan, ranges)| {
-                                self.blur(&mut encoder, plan, &vertices, ranges, &mut stats)
+                                let kept = kept_blur;
+                                self.blur(&mut encoder, plan, &vertices, ranges, kept, &mut stats)
                             });
                 }
                 (at, None) => {
@@ -13596,6 +14978,18 @@ impl GpuRenderer {
                 Some((plan, slots, rects, halved))
             })
             .collect();
+        // Its blur as the last frame left it in the atlas: drawn back alone.
+        let kept_blur = batches.len() == 1
+            && self.blur_kept(
+                &quads,
+                &draws,
+                bands,
+                batches,
+                plans[0].as_ref().map(|plan| &plan.0),
+                &stats,
+                catch_up.is_none() && effect_jobs.is_empty(),
+            );
+        let mut blurs_written = 0;
         let committed = {
             let frame = self
                 .metal_frame
@@ -13769,25 +15163,28 @@ impl GpuRenderer {
                     blurs: bytemuck::cast_slice(&plan.blurs),
                     slots: bytemuck::cast_slice(slots),
                 };
-                let blur = blur_atlas.as_ref().expect("planned");
-                let halves = (blur_halves.as_ref())
-                    .filter(|_| halved.iter().any(Option::is_some))
-                    .map(|halves| (&**halves, &halved[..]));
-                pass.blur(
-                    frame,
-                    &target,
-                    [&blur[0], &blur[1]],
-                    halves,
-                    &records,
-                    rects,
-                );
-                pass.resume(&target);
-                pass.texture(&atlas);
-                sampled = TextureSource::Atlas;
-                stats.draw_calls += 3 * rects.iter().filter(|r| r.2 > 0 && r.3 > 0).count();
-                stats.render_passes += 4 + usize::from(halves.is_some());
-                stats.draw_calls += halved.iter().flatten().count();
-                stats.blur_passes += 3;
+                if !kept_blur {
+                    let blur = blur_atlas.as_ref().expect("planned");
+                    let halves = (blur_halves.as_ref())
+                        .filter(|_| halved.iter().any(Option::is_some))
+                        .map(|halves| (&**halves, &halved[..]));
+                    pass.blur(
+                        frame,
+                        &target,
+                        [&blur[0], &blur[1]],
+                        halves,
+                        &records,
+                        rects,
+                    );
+                    pass.resume(&target);
+                    pass.texture(&atlas);
+                    sampled = TextureSource::Atlas;
+                    stats.draw_calls += 3 * rects.iter().filter(|r| r.2 > 0 && r.3 > 0).count();
+                    stats.render_passes += 4 + usize::from(halves.is_some());
+                    stats.draw_calls += halved.iter().flatten().count();
+                    stats.blur_passes += 3;
+                    blurs_written += 1;
+                }
                 blurred = Some((plan, slots, rects, halved));
                 from = end;
             }
@@ -13829,6 +15226,7 @@ impl GpuRenderer {
             )
         };
         *self.metal_inflight.get_mut() = Some(committed);
+        self.blur_writes += blurs_written;
         self.metal_frames += 1;
         stats.render_passes += 1;
         self.fresh = false;
@@ -13932,6 +15330,7 @@ impl GpuRenderer {
                 (
                     _,
                     Shading::Full
+                    | Shading::Plain
                     | Shading::Basic
                     | Shading::Opaque
                     | Shading::Polyline
@@ -14191,6 +15590,21 @@ impl GpuRenderer {
             .iter()
             .map(|(_, members)| self.plan_blur(&batch_filters(&draws, regions, members)))
             .collect();
+        // Its blur as the last frame left it in the atlas: drawn back alone,
+        // as `render_flat` and `render_direct` draw it.
+        let mut kept_blur = batches.len() == 1
+            && self.blur_kept(
+                &quads,
+                &draws,
+                bands,
+                batches,
+                plans[0].as_ref(),
+                &stats,
+                catch_up.is_none()
+                    && effect_jobs.is_empty()
+                    && reads.is_empty()
+                    && copies.is_empty(),
+            );
         let atlas_size = self.blur_scratch.as_ref().map(|scratch| {
             let texture = &scratch.atlas[0];
             (texture.width(), texture.height())
@@ -14285,6 +15699,7 @@ impl GpuRenderer {
                 .is_none_or(|a| (a[0].width, a[0].height) != (atlas_width, atlas_height))
         {
             state.blur_atlas = Some(device.blur_atlas(atlas_width, atlas_height)?);
+            kept_blur = false;
         }
         // The halves where a batch reduces a slot by 8, of Direct3D 12's size.
         if let Some((halves_width, halves_height)) = halves_size.filter(|_| {
@@ -14378,6 +15793,8 @@ impl GpuRenderer {
         // at the first draw (a popup's glass) leaves `from` at 0, and its blur
         // drawn back must not be cleared again.
         let mut cleared = false;
+        // Blurs written into the atlas this frame (`blur_kept`).
+        let mut blurs_written = 0;
         for &(at, batch) in cuts.iter().chain(std::iter::once(&(draws.len(), None))) {
             for (index, (region, region_scissor)) in regions.iter().enumerate() {
                 frame.scissor(*region_scissor);
@@ -14411,9 +15828,14 @@ impl GpuRenderer {
                 let records = [&records[0], &records[1]];
                 let backdrop = state.popup_backdrop.as_ref();
                 let halves = state.blur_halves.as_ref();
-                let drawn = frame.blur(target, backdrop, atlas, halves, records, &slots, copies)
-                    && frame.blur_back(target, &atlas[0], records, &plan.draws, plan.mixed);
-                if drawn {
+                let blurred = kept_blur
+                    || frame.blur(target, backdrop, atlas, halves, records, &slots, copies);
+                let drawn =
+                    blurred && frame.blur_back(target, &atlas[0], records, &plan.draws, plan.mixed);
+                blurs_written += u64::from(blurred && !kept_blur);
+                if drawn && kept_blur {
+                    stats.draw_calls += plan.draws.len();
+                } else if drawn {
                     // With the halves pass where a slot reduces by 8.
                     let halved = (slots.iter()).filter(|slot| slot.halves.is_some()).count()
                         * usize::from(halves.is_some());
@@ -14500,6 +15922,7 @@ impl GpuRenderer {
             frame.end();
         }
         drop(views);
+        self.blur_writes += blurs_written;
         let state = self.d3d11.as_mut().expect("checked by the caller");
         state.ring.submitted(&device.context);
         // Layers dropped, or made again at another size, leave their
@@ -14828,7 +16251,7 @@ impl GpuRenderer {
             }
             let quads = &self.context.inner.quads;
             let picks = Picks {
-                full: quads.get(Shading::Full),
+                full: quads.get(Shading::Plain),
                 clear: quads.clear(false),
                 basic: quads.get(Shading::Basic),
                 opaque: quads.get(Shading::Opaque),
@@ -15003,7 +16426,10 @@ impl GpuRenderer {
                     &inner.quad_layout,
                     blend.then_some(OVER),
                     Some(format),
-                    basic,
+                    match basic {
+                        true => Stage::Basic,
+                        false => Stage::Plain,
+                    },
                 )
             };
             let direct = |blend, basic| {
@@ -15439,7 +16865,9 @@ impl GpuRenderer {
                                 open.pixels
                             } + if merged == shading { 0. } else { pixels };
                             let budget = match merged {
-                                Shading::Full | Shading::Continuous => PROMOTED_FULL_PIXELS,
+                                Shading::Full | Shading::Plain | Shading::Continuous => {
+                                    PROMOTED_FULL_PIXELS
+                                }
                                 _ => PROMOTED_PIXELS,
                             };
                             (promoted <= budget).then_some((merged, promoted))
@@ -15562,6 +16990,111 @@ impl GpuRenderer {
         }
         true
     }
+    /// Whether this frame's one batch of backdrop filters (`batches`,
+    /// `plan`) would blur what the last frame's did into the atlas, still
+    /// there: the same plan over the same quads and draws beneath it (`fade`
+    /// the bands' too), with nothing they sample drawn anew this frame
+    /// (`quiet`, and `stats`' uploads, repaints and copies) and nothing
+    /// written to the atlas since. Then its passes can go: what it mixes
+    /// over the target is in the atlas. A window's frame only, glanced at
+    /// first (how many quads lie beneath, and three of them) so a frame
+    /// that scrolls what lies beneath pays next to nothing for asking.
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn blur_kept(
+        &mut self,
+        quads: &[Quad],
+        draws: &[Draw],
+        fade: &[bands::BandPhase<'_>],
+        batches: &[(usize, Vec<usize>)],
+        plan: Option<&BlurPlan>,
+        stats: &GpuStats,
+        quiet: bool,
+    ) -> bool {
+        let kept = &mut *self.kept_blur;
+        let (Some(plan), [(at, _)]) = (plan, batches) else {
+            kept.whole = false;
+            return false;
+        };
+        let end = draws
+            .get(*at)
+            .map_or(quads.len(), |draw| draw.start as usize);
+        let glance = (end > 0).then(|| {
+            (
+                end,
+                [quads[0].rect, quads[end / 2].rect, quads[end - 1].rect],
+            )
+        });
+        let quiet = quiet
+            && !self.in_layer
+            && self.backdrop.is_none()
+            && stats.image_uploads == 0
+            && stats.native_surface_imports == 0
+            && stats.native_surface_conversions == 0
+            && stats.canvas_rasterizations == 0
+            && stats.svg_rasterizations == 0
+            && stats.layer_repaints == 0
+            && stats.layer_partial_repaints == 0
+            && stats.scroll_copies == 0
+            && stats.effect_passes == 0
+            && !self.views.as_deref().is_some_and(viewport::Views::drew);
+        let seen = |a: &Glance, b: &Glance| match (a, b) {
+            (Some((n, a)), Some((m, b))) => {
+                n == m && bytemuck::bytes_of(a) == bytemuck::bytes_of(b)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !quiet || !seen(&kept.glance, &glance) {
+            kept.glance = glance;
+            kept.whole = false;
+            return false;
+        }
+        let meta = |draw: &Draw| {
+            (
+                draw.shading,
+                draw.source,
+                [draw.clip.x, draw.clip.y, draw.clip.width, draw.clip.height].map(f32::to_bits),
+                draw.start,
+                draw.end,
+            )
+        };
+        let faded = fade.iter().flat_map(|band| &band.draws);
+        let same = kept.whole
+            && kept.writes == self.blur_writes
+            && bytemuck::cast_slice::<Quad, u8>(&kept.quads)
+                == bytemuck::cast_slice::<Quad, u8>(&quads[..end])
+            && kept
+                .draws
+                .iter()
+                .copied()
+                .eq(draws[..*at].iter().chain(faded.clone()).map(meta))
+            && kept.faded.len() == fade.iter().map(|band| band.draws.len()).sum::<usize>()
+            && kept.faded.iter().zip(faded.clone()).all(|(kept, draw)| {
+                bytemuck::cast_slice::<Quad, u8>(kept)
+                    == bytemuck::cast_slice::<Quad, u8>(
+                        &quads[draw.start as usize..draw.end as usize],
+                    )
+            })
+            && kept.plan[..] == plan_bytes(plan)[..];
+        if same {
+            return true;
+        }
+        // Noted as its passes are about to leave it in the atlas.
+        kept.quads.clear();
+        kept.quads.extend_from_slice(&quads[..end]);
+        kept.draws.clear();
+        kept.draws
+            .extend(draws[..*at].iter().chain(faded.clone()).map(meta));
+        kept.faded = faded
+            .map(|draw| quads[draw.start as usize..draw.end as usize].to_vec())
+            .collect();
+        kept.plan = plan_bytes(plan);
+        kept.writes = self.blur_writes + 1;
+        kept.whole = true;
+        false
+    }
     /// Plan a batch of backdrop filters (see blur.wgsl): each one's levels
     /// as slots of the atlas, packed, the atlas grown to hold them.
     fn plan_blur(&mut self, filters: &[Filter]) -> Option<BlurPlan> {
@@ -15647,13 +17180,15 @@ impl GpuRenderer {
                     };
                     band(area, edges, near, far)
                 };
+                // Past the area too, its pixels mirrored there (`fs_reduce`):
+                // the blur mirrors at the area's edges, not at its slot's.
                 let reach = ((3. * level / factor).ceil() + 1.) * factor;
                 let [x0, y0, x1, y1] = region.map_or([area[0], area[1], area[0], area[1]], |r| {
                     [
-                        (r[0] - reach).max(area[0]).floor(),
-                        (r[1] - reach).max(area[1]).floor(),
-                        (r[2] + reach).min(area[2]).ceil(),
-                        (r[3] + reach).min(area[3]).ceil(),
+                        (r[0] - reach).floor(),
+                        (r[1] - reach).floor(),
+                        (r[2] + reach).ceil(),
+                        (r[3] + reach).ceil(),
                     ]
                 });
                 let size = (
@@ -15752,7 +17287,10 @@ impl GpuRenderer {
         // Its views and groups kept while its atlas is.
         self.blur_scratch = Some(match kept {
             Some(kept) if kept.atlas == atlas => kept,
-            _ => BlurScratch::new(atlas),
+            _ => {
+                self.blur_writes += 1;
+                BlurScratch::new(atlas)
+            }
         });
         Some(BlurPlan {
             blurs,
@@ -15825,6 +17363,7 @@ impl GpuRenderer {
         plan: &BlurPlan,
         buffer: &wgpu::Buffer,
         ranges: [(u64, u64); 2],
+        kept: bool,
         stats: &mut GpuStats,
     ) -> Option<VerticalBlur> {
         let BlurPlan {
@@ -15858,7 +17397,12 @@ impl GpuRenderer {
                 "blur reduce",
                 &pipelines.reduce,
                 // After a factor-8 batch's halves pass, reading them.
-                halves_pass(encoder, pipelines, halves, slots, groups, &offsets, stats),
+                match kept {
+                    true => &groups.from_source,
+                    false => {
+                        halves_pass(encoder, pipelines, halves, slots, groups, &offsets, stats)
+                    }
+                },
                 &views[0],
                 backdrop.is_some(),
                 false,
@@ -15880,7 +17424,13 @@ impl GpuRenderer {
                 copies,
             ),
         ];
-        for (label, pipeline, group, target, blurred_only, keep) in &passes {
+        // Kept from the last frame (`blur_kept`): what they would draw is
+        // in the atlas.
+        let passes = match kept {
+            true => &passes[..0],
+            false => &passes[..],
+        };
+        for (label, pipeline, group, target, blurred_only, keep) in passes {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -15911,7 +17461,8 @@ impl GpuRenderer {
         }
         stats.render_passes += passes.len();
         stats.blur_passes += passes.len();
-        if backdrop.is_some() && copies {
+        self.blur_writes += u64::from(!kept);
+        if backdrop.is_some() && copies && !kept {
             let group = groups.from_frame.as_ref().expect("made with a backdrop");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("blur originals"),
@@ -16001,6 +17552,8 @@ impl GpuRenderer {
                     label: Some("pixelated images"),
                     mag_filter: wgpu::FilterMode::Nearest,
                     min_filter: wgpu::FilterMode::Nearest,
+                    // Of the image's own texels: never a mip level's.
+                    lod_max_clamp: 0.,
                     ..Default::default()
                 }),
                 binds: FxHashMap::default(),
@@ -16046,14 +17599,14 @@ impl GpuRenderer {
         stats: &mut GpuStats,
     ) -> Result<(u64, Quad), GpuError> {
         let outer = outline.outer(bounds);
-        let canvas = Arc::new(decoration::outline_canvas(
+        let scale = self.scale;
+        let canvas = Arc::new(decoration::outline_canvas_at(
             style,
             outline,
             outline_style,
-            bounds.width,
-            bounds.height,
+            (bounds.width, bounds.height),
+            scale,
         )?);
-        let scale = self.scale;
         let rasters = self.outlines.get_or_insert_default();
         let mut found = rasters
             .cache
@@ -16089,23 +17642,116 @@ impl GpuRenderer {
         };
         Ok((found.id, quad))
     }
-    /// Gradient text `node`'s gradient image (`Scene::text_gradient_image`),
-    /// uploaded if it is new, the one it replaced let go: its id, or `None`
-    /// to draw the text as plain text. Out of line: plain text never comes
-    /// here.
+    /// Gradient text `node`'s gradient image over its box `bounds`, uploaded
+    /// if it is new, the one it replaced let go: its id and where it lies,
+    /// or `None` to draw the text as plain text. At device pixels, dithered
+    /// as Chrome's (`dithered_text_gradient`), where it can be; else the
+    /// scene's (`Scene::text_gradient_image`), a texel a point. Out of line:
+    /// plain text never comes here.
     #[cold]
     #[inline(never)]
     fn gradient_text_image(
         &mut self,
         scene: &Scene,
         node: NodeId,
+        bounds: Rect,
         stats: &mut GpuStats,
-    ) -> Result<Option<u64>, GpuError> {
-        let Some(image) = scene.text_gradient_image(node) else {
+    ) -> Result<Option<(u64, [f32; 4])>, GpuError> {
+        let Some(source) = scene.text_gradient_image(node) else {
             return Ok(None);
         };
+        let (image, rect) = match scene
+            .text_gradient(node)
+            .and_then(|gradient| self.dithered_text_gradient(node, gradient, source.id(), bounds))
+        {
+            Some(made) => made,
+            None => (
+                source.clone(),
+                [bounds.x, bounds.y, bounds.width, bounds.height],
+            ),
+        };
         self.retire_node_image(node, image.id());
-        Ok(self.ensure_image(image, None, stats)?.then(|| image.id()))
+        Ok(self
+            .ensure_image(&image, None, stats)?
+            .then(|| (image.id(), rect)))
+    }
+    /// Gradient text `node`'s `gradient` over its box `bounds`, at the
+    /// device pixels the box touches: each pixel's colour at its centre,
+    /// dithered (`canvas::dithered_pixels`) in phase with the pixel its
+    /// box's corner rounds to (where its glyphs start, `root_on_pixels`),
+    /// as Chrome draws a `background-clip: text` gradient (into a layer of
+    /// the box's), where the scene's
+    /// image (a texel a point, `source` its id) rounds every texel and is
+    /// sampled between them. Made again when the gradient, the box or its
+    /// place changes; `None` past `MAX_TEXT_GRADIENT` pixels a side, and for
+    /// a radial gradient.
+    #[cold]
+    #[inline(never)]
+    fn dithered_text_gradient(
+        &mut self,
+        node: NodeId,
+        gradient: &zgx::decoration::Gradient,
+        source: u64,
+        bounds: Rect,
+    ) -> Option<(Arc<zgx::image::ImageData>, [f32; 4])> {
+        let scale = self.scale;
+        let (x0, y0) = ((bounds.x * scale).floor(), (bounds.y * scale).floor());
+        let (x1, y1) = (
+            ((bounds.x + bounds.width) * scale).ceil(),
+            ((bounds.y + bounds.height) * scale).ceil(),
+        );
+        let (width, height) = (x1 - x0, y1 - y0);
+        if !(width >= 1. && height >= 1.)
+            || width > MAX_TEXT_GRADIENT as f32
+            || height > MAX_TEXT_GRADIENT as f32
+        {
+            return None;
+        }
+        let rect = [x0 / scale, y0 / scale, width / scale, height / scale];
+        let key = (
+            source,
+            [bounds.x, bounds.y, bounds.width, bounds.height].map(f32::to_bits),
+            scale.to_bits(),
+        );
+        let made = self.text_gradients.get_or_insert_default();
+        if let Some((held, image)) = made.get(&node)
+            && *held == key
+        {
+            return Some((image.clone(), rect));
+        }
+        // As `Gradient::colors` lays it over the box: from its centre
+        // along the angle, over half the box's extent that way each side,
+        // at device pixel (x, y) `at + across * x + down * y`. (A radial
+        // one keeps the scene's image: its stops aren't zgx-gpu's to read.)
+        let zgx::decoration::Gradient::Linear { angle, stops } = gradient else {
+            return None;
+        };
+        let (w, h) = (bounds.width, bounds.height);
+        let (sin, cos) = angle.sin_cos();
+        let span = w * cos.abs() + h * sin.abs();
+        if span.is_nan() || span <= 0. || stops.len() < 2 {
+            return None;
+        }
+        let (centre_x, centre_y) = (bounds.x + w * 0.5, bounds.y + h * 0.5);
+        let plane = (
+            0.5 - (centre_x * cos + centre_y * sin) / span,
+            cos / (scale * span),
+            sin / (scale * span),
+        );
+        // (From the pixel its corner rounds to: at 1.25x, 0.24 of mean off
+        // Chrome's where its first pixel, half a pixel up, is 0.27.)
+        let phase = ((bounds.x * scale).round(), (bounds.y * scale).round());
+        let pixels = canvas::dithered_pixels(
+            stops,
+            (x0 as i32, y0 as i32, x1 as i32, y1 as i32),
+            plane,
+            (phase.0 as i32, phase.1 as i32),
+        );
+        let image = Arc::new(
+            zgx::image::ImageData::new_premultiplied(width as u32, height as u32, pixels).ok()?,
+        );
+        made.insert(node, (key, image.clone()));
+        Some((image, rect))
     }
     /// A canvas drawn in tiles (`canvas_tiles`): a draw a tile, each of its
     /// own image, as `draw` would be. Out of line, as `canvas_tiles`.
@@ -16321,16 +17967,100 @@ impl GpuRenderer {
     /// `ensure_image` for `image` drawn as what `node` shows, counted while
     /// it shows it (`drew_image`). Out of line: the frame's draw loop calls
     /// it where it called `ensure_image`, and runs as it did.
+    /// Drawn pixelated (`image_source`), it is held whole: each point takes
+    /// the nearest of its own pixels, as Chrome's do, where drawn smaller
+    /// too, not of pixels averaged down to the size drawn.
     #[inline(never)]
     fn ensure_shown_image(
         &mut self,
+        scene: &Scene,
         node: NodeId,
         image: &zgx::image::ImageData,
         drawn: Option<(f32, f32)>,
         stats: &mut GpuStats,
     ) -> Result<bool, GpuError> {
         self.drew_image(node, image.id());
-        self.ensure_image(image, drawn, stats)
+        let pixelated = scene.has_image_rendering()
+            && scene.image_rendering(node) == zgx::image::ImageRendering::Pixelated;
+        let drawn = drawn.filter(|_| !pixelated);
+        let shown = self.ensure_image(image, drawn, stats)?;
+        if shown
+            && let Some(drawn) = drawn
+            && self.image_wants_mips(image, drawn)
+        {
+            return self.mip_image(scene, image, stats);
+        }
+        Ok(shown)
+    }
+    /// Whether `image`, drawn at `drawn` device pixels, is held in a texture
+    /// of one level over √2 times that on both sides: one GPU sampling would
+    /// take a smaller mip level of (`mip_image`).
+    fn image_wants_mips(&self, image: &zgx::image::ImageData, drawn: (f32, f32)) -> bool {
+        let Some((_, _, Some(texture), held)) = self.images.get(&image.id()) else {
+            return false;
+        };
+        let over = |side: u32, drawn: f32| side as f32 > (drawn * std::f32::consts::SQRT_2).ceil();
+        *held != IMAGE_OUTGOING
+            && texture.mip_level_count() == 1
+            && over(texture.width(), drawn.0)
+            && over(texture.height(), drawn.1)
+            && image.gpu_frame().is_none()
+    }
+    /// `image` drawn smaller than its texture holds it by one of the nodes
+    /// showing it (a photo and its thumbnail): uploaded again with its mip
+    /// levels, averaged down a half at a time, so the smaller draw samples
+    /// the level at least its size, as Chrome's draws do, rather than
+    /// skipping texels and shimmering. Kept as it uploads again
+    /// (`upload_image_at`), and only where the budget has room for them.
+    /// One node alone drawing it smaller than it once did (a photo zoomed
+    /// into and back) keeps the one level it has: no upload, nor memory, for
+    /// a size it may come back to.
+    ///
+    /// `draw.wgsl` samples textures half a level down (`textureSampleBias`,
+    /// −0.5): a draw takes the level at least its size, as Chrome's does,
+    /// not the nearest. With one level, as every texture but these has, the
+    /// same texels.
+    #[cold]
+    #[inline(never)]
+    fn mip_image(
+        &mut self,
+        scene: &Scene,
+        image: &zgx::image::ImageData,
+        stats: &mut GpuStats,
+    ) -> Result<bool, GpuError> {
+        // Counted from here on, as `prune` counts them once there are
+        // textures to keep (`SceneImages`).
+        let images = self.scene_images.get_or_insert_default();
+        if !images.counted {
+            images.walk(scene);
+        }
+        if images.users.get(&image.id()).is_none_or(|users| *users < 2) {
+            return Ok(true);
+        }
+        let Some((_, bytes, Some(texture), _)) = self.images.get(&image.id()) else {
+            return Ok(true);
+        };
+        let (bytes, held) = (*bytes, (texture.width(), texture.height()));
+        // No room for its levels (a photo zoomed into and back): drawn from
+        // the one it has, not uploaded again each frame.
+        let others = (self.images.iter())
+            .filter(|(id, _)| **id != image.id() && !self.images_outgoing.contains_key(*id))
+            .map(|(_, entry)| entry.1)
+            .sum::<usize>();
+        if bytes / 3 * 4 + others + self.images_decoding > self.image_budget() {
+            return Ok(true);
+        }
+        match self.upload_image_levels(image, held, true) {
+            Ok(()) => stats.image_uploads += 1,
+            // Its pixels decoding again: drawn as it is until they are.
+            Err(error) if error.0 == IMAGE_PENDING => {}
+            Err(error) if IMAGE_MISSES.contains(&error.0.as_str()) => {
+                self.warn(&format!("{}: not drawn", error.0));
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(true)
     }
     /// `drew_image` for a native surface's frame. Out of line, as
     /// `ensure_shown_image`: the draw loop runs as it did.
@@ -16421,8 +18151,17 @@ impl GpuRenderer {
     /// The bytes image textures may hold: four of this window's frames, and
     /// at least `IMAGE_TEXTURES`. With images held at the size they are
     /// drawn, what shows at once is bounded by the window, not the files.
+    /// And as much as kept files' decoded copies may hold, once a host bounds
+    /// them (`zgx::image::set_decoded_budget`): a scroll through more pictures
+    /// than four frames show draws them again from their textures, not
+    /// uploading each again from its copy. At rest the textures go back to
+    /// those near the window (`trim_images`), as the copies go.
     fn image_budget(&self) -> usize {
-        (self.width as usize * self.height as usize * 4 * 4).max(IMAGE_TEXTURES)
+        let frames = (self.width as usize * self.height as usize * 4 * 4).max(IMAGE_TEXTURES);
+        match zgx::image::decoded_budget() {
+            usize::MAX => frames,
+            decoded => frames.max(decoded),
+        }
     }
     /// Whether a frame's budget has anything to share (`images_to_share`).
     fn images_share(&mut self) {
@@ -16606,6 +18345,16 @@ impl GpuRenderer {
         image: &zgx::image::ImageData,
         wanted: (u32, u32),
     ) -> Result<(), GpuError> {
+        self.upload_image_levels(image, wanted, false)
+    }
+    /// `upload_image_at`, with mip levels where `mips` or its texture had
+    /// them (`mip_image`).
+    fn upload_image_levels(
+        &mut self,
+        image: &zgx::image::ImageData,
+        wanted: (u32, u32),
+        mips: bool,
+    ) -> Result<(), GpuError> {
         if let Some(frame) = image.gpu_frame() {
             return self.render_view(image, frame);
         }
@@ -16664,6 +18413,22 @@ impl GpuRenderer {
             self.images_share();
         }
         let wants_whole = bytes(whole);
+        // Mip levels where asked, where its texture had them, and where this
+        // frame drew it already from one under 1/√2 the size (drawn smaller
+        // before larger: `mip_image` asked as that draw came, too early).
+        let drawn_now = self.image_drawn.get(&image.id()) == Some(&self.image_frame);
+        let over =
+            |side: u32, held: u32| side as f32 > (held as f32 * std::f32::consts::SQRT_2).ceil();
+        let mipped = mips
+            || (self.images.get(&image.id()))
+                .and_then(|entry| entry.2.as_ref())
+                .is_some_and(|texture| {
+                    texture.mip_level_count() > 1
+                        || drawn_now
+                            && over(width, texture.width())
+                            && over(height, texture.height())
+                });
+        let bytes_of = bytes;
         let bytes = bytes((width, height));
         if self.images.len() >= self.max_images && !self.images.contains_key(&image.id()) {
             // Images not drawn this frame give way, the longest gone first;
@@ -16698,7 +18463,6 @@ impl GpuRenderer {
             },
             false => None,
         };
-        let texture = sampled_texture(&self.device, self.unified, width, height, "image");
         let (mut pixels, (mut w, mut h)) = match &source {
             // Premultiplied already, at least its size.
             Some(source) => (source.pixels.to_vec(), (source.width, source.height)),
@@ -16714,14 +18478,40 @@ impl GpuRenderer {
         drop(source);
         // Halved while still at least its size, averaging premultiplied
         // texels four to one (mip levels), then to its size exactly by area:
-        // as sharp as it is drawn, without shimmer.
+        // as sharp as it is drawn, without shimmer. With mip levels, its own
+        // level at least that size and those below it, as Chrome's levels
+        // are: a level of the image, not of its size drawn (a third more of
+        // up to four times the bytes, for images drawn smaller too).
         while w.div_ceil(2) >= width && h.div_ceil(2) >= height && (w, h) != (1, 1) {
             (pixels, w, h) = halve(&pixels, w, h);
         }
-        if (w, h) != (width, height) {
-            pixels = shrink(&pixels, w, h, (width, height));
-        }
-        self.write_texels(&texture, (0, 0, width, height), &mut pixels);
+        let texture = match mipped {
+            false => {
+                if (w, h) != (width, height) {
+                    pixels = shrink(&pixels, w, h, (width, height));
+                }
+                let texture = image_texture(&self.device, self.unified, width, height, 1);
+                self.write_texels(&texture, (0, 0, width, height), &mut pixels);
+                texture
+            }
+            true => {
+                // Its own level past the room the budget leaves (or the
+                // texture limit): its size's, by area, and levels below that.
+                if bytes_of((w, h)) / 3 * 4 + held > budget || w > limit || h > limit {
+                    pixels = shrink(&pixels, w, h, (width, height));
+                    (w, h) = (width, height);
+                }
+                let levels = w.max(h).ilog2() + 1;
+                let texture = image_texture(&self.device, self.unified, w, h, levels);
+                self.write_mips(&texture, pixels);
+                texture
+            }
+        };
+        let (width, height) = (texture.width(), texture.height());
+        let bytes = match mipped {
+            false => bytes,
+            true => bytes_of((width, height)) / 3 * 4,
+        };
         // Its decoded pixels may go now (`take_images_uploaded`).
         self.images_uploaded |= image.keeps_file();
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -16757,6 +18547,82 @@ impl GpuRenderer {
         self.image_drawn.insert(image.id(), self.image_frame);
         Ok(())
     }
+    /// Premultiplied RGBA texels, `texture`'s size, to its first level, and
+    /// each level after it averaged from the one before (`halve`, or by area
+    /// where a side is odd: a level is half the last, rounded down).
+    #[cold]
+    #[inline(never)]
+    fn write_mips(&mut self, texture: &wgpu::Texture, mut pixels: Vec<u8>) {
+        let (mut w, mut h) = (texture.width(), texture.height());
+        for level in 0..texture.mip_level_count() {
+            let next = ((w / 2).max(1), (h / 2).max(1));
+            let smaller = match level + 1 < texture.mip_level_count() {
+                true if (w % 2, h % 2) == (0, 0) => halve(&pixels, w, h).0,
+                true => shrink(&pixels, w, h, next),
+                false => Vec::new(),
+            };
+            self.write_level(texture, level, (w, h), &mut pixels);
+            (pixels, (w, h)) = (smaller, next);
+        }
+    }
+    /// Premultiplied RGBA texels to all of mip `level` of an `image_texture`
+    /// (`width` by `height`), which no submitted frame samples.
+    fn write_level(
+        &mut self,
+        target: &wgpu::Texture,
+        level: u32,
+        (width, height): (u32, u32),
+        rgba: &mut [u8],
+    ) {
+        #[cfg(target_os = "macos")]
+        if self.mapped.is_some() {
+            upload::write_texels(target, level, (0, 0, width, height), rgba);
+            return;
+        }
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        // Direct3D 11: the texture standing for the image's, with as many
+        // levels, made as its first is written.
+        #[cfg(d3d11)]
+        if let Some(state) = &mut self.d3d11 {
+            let surface = match state.textures.remove(target) {
+                Some(surface) => surface,
+                None => match (state.device).mipped_surface(
+                    target.width(),
+                    target.height(),
+                    target.mip_level_count(),
+                ) {
+                    Ok(made) => made,
+                    Err(error) => return eprintln!("zgx: no Direct3D 11 texture: {error}"),
+                },
+            };
+            state
+                .device
+                .write_level(&surface, level, (0, 0, width, height), rgba);
+            state.textures.insert(target.clone(), surface);
+            return;
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: target,
+                mip_level: level,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
     /// Write premultiplied RGBA texels to `(x, y, width, height)` of a
     /// `sampled_texture`, which no submitted frame samples there.
     fn write_texels(
@@ -16767,7 +18633,7 @@ impl GpuRenderer {
     ) {
         #[cfg(target_os = "macos")]
         if self.mapped.is_some() {
-            upload::write_texels(target, (x, y, width, height), rgba);
+            upload::write_texels(target, 0, (x, y, width, height), rgba);
             return;
         }
         // Direct3D 11: into its atlas, or the texture standing for an
@@ -16889,13 +18755,11 @@ impl GpuRenderer {
             .map(|e| u64::from(e.width + 2) * u64::from(e.height + 2))
             .sum()
     }
-    /// macOS: whether most of the atlas's glyphs no text holds are those of
-    /// glyphs it does hold at another font smoothing level (a colour
-    /// animating through the levels, its text the same): given back, they
-    /// leave the room they took, as no new text would. Off macOS there are
-    /// no levels.
+    /// macOS, Windows and Linux: whether most of the atlas's glyphs no text
+    /// holds are those of glyphs it does hold at another smoothing level (a
+    /// colour animating through the levels, its text the same): given back,
+    /// they leave the room they took, as no new text would.
     fn levels_replaced(&self) -> bool {
-        #[cfg(target_os = "macos")]
         {
             let level = |key: &AtlasKey| AtlasKey {
                 words: [
@@ -16922,8 +18786,6 @@ impl GpuRenderer {
             }
             replaced * 2 >= unheld && unheld > 0
         }
-        #[cfg(not(target_os = "macos"))]
-        false
     }
     /// The glyphs of the text the renderer holds (`shapes`).
     fn held_glyphs(&self) -> FxHashSet<AtlasKey> {
@@ -17001,70 +18863,159 @@ impl GpuRenderer {
             out.push(rich_decoration_quad(d));
             return Ok(());
         }
+        // In device pixels, as Blink strokes it (`DrawLineAsStroke`,
+        // `PaintWavyTextDecoration`): its rows and thickness whole already
+        // (`text::rich_decorations`), its ends on whole pixels.
         let b = d.bounds;
-        let thick = b.height.max(0.5);
+        let s = self.scale;
+        let thick = (b.height * s).round().max(1.);
+        let top = (b.y * s).round();
+        let (start, end) = ((b.x * s).trunc(), ((b.x + b.width) * s).trunc());
         let color = rgba(d.color, 1.);
-        let piece = |x: f32, y: f32, width: f32, height: f32, radius: f32| TextQuad {
-            rect: [x, y, width, height],
-            color,
+        // A box in device pixels as a quad in points, its colour's alpha
+        // `cover`.
+        let piece = |x: f32, width: f32, cover: f32| TextQuad {
+            rect: [x / s, top / s, width / s, thick / s],
+            color: [color[0], color[1], color[2], color[3] * cover],
             uv: [0.; 4],
-            paint: if radius > 0. {
-                [radius, 0., 0., 1.]
-            } else {
-                [0.; 4]
-            },
-        };
-        let right = b.x + b.width;
-        // A row of `length`s, `step` apart, the last cut at the run's end.
-        let row = |length: f32, step: f32, radius: f32, out: &mut Vec<TextQuad>| {
-            for k in 0..LINE_PIECES {
-                let x = b.x + k as f32 * step;
-                if x >= right {
-                    break;
-                }
-                out.push(piece(x, b.y, length.min(right - x), thick, radius));
-            }
+            paint: [0.; 4],
         };
         match style {
+            // The second line a device pixel past the first, as Blink's
+            // `ComputeLineData` puts it (its thickness and a pixel on).
             LineStyle::Double => {
-                out.push(piece(b.x, b.y, b.width, thick, 0.));
-                out.push(piece(b.x, b.y + 2. * thick, b.width, thick, 0.));
+                out.push(rich_decoration_quad(d));
+                out.push(rich_decoration_quad(&text::RichDecoration {
+                    bounds: Rect {
+                        y: b.y + b.height + 1. / s,
+                        ..b
+                    },
+                    ..*d
+                }));
             }
-            LineStyle::Dotted => row(thick, 2. * thick, thick / 2., out),
-            LineStyle::Dashed => row(3. * thick, 5. * thick, 0., out),
-            _ => {
-                // One period, in pixels: seamless, its gutter wrapping round.
-                let line = (thick * self.scale).max(1.);
-                let (period, height) = ((line * 6.).round() as u32, (line * 4.).ceil() as u32 + 2);
-                let key = WAVE_CELL | (line * 16.).round() as u64;
+            LineStyle::Dotted if thick > 3. => {
+                // Round dots, from a tile in the atlas: a disc as wide as
+                // the line, antialiased, a texel of room round it.
+                let side = thick as u32 + 2;
+                let key = WAVE_CELL | 1 << 40 | (thick * 16.).round() as u64;
                 let (x, y) = match self.image_cells.get(&key) {
                     Some(&(x, y, _, _)) => (x, y),
                     None => {
-                        let cell = self.atlas_cell(period, height, |rgba| {
-                            let row = (period + 2) as usize * 4;
-                            let (amplitude, middle) = (line, height as f32 / 2. + 0.5);
-                            let wave = std::f32::consts::TAU / period as f32;
+                        let cell = self.atlas_cell(side, side, |rgba| {
+                            let row = (side + 2) as usize * 4;
+                            let middle = (side + 2) as f32 / 2.;
                             for (k, texel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                                let (cx, cy) = (k * 4 % row / 4, k * 4 / row);
-                                let px = cx as f32 - 0.5;
-                                let distance = (cy as f32 + 0.5
-                                    - middle
-                                    - amplitude * (px * wave).sin())
-                                .abs()
-                                    / (1. + (amplitude * wave * (px * wave).cos()).powi(2)).sqrt();
-                                let coverage = (0.5 + line / 2. - distance).clamp(0., 1.);
+                                let (cx, cy) = ((k * 4 % row / 4) as f32, (k * 4 / row) as f32);
+                                let distance = (cx + 0.5 - middle).hypot(cy + 0.5 - middle);
+                                let coverage = (thick / 2. + 0.5 - distance).clamp(0., 1.);
                                 texel.fill((coverage * 255.).round() as u8);
                             }
                         })?;
-                        self.image_cells
-                            .insert(key, (cell.0, cell.1, period, height));
+                        self.image_cells.insert(key, (cell.0, cell.1, side, side));
                         stats.glyph_uploads += 1;
                         cell
                     }
                 };
-                let (tile, tall) = (period as f32 / self.scale, height as f32 / self.scale);
                 let atlas = self.atlas_size as f32;
-                let top = b.y + thick / 2. - tall / 2.;
+                let half = side as f32 / 2.;
+                for (centre, ..) in
+                    decoration::line_dashes(true, thick, end - start).take(LINE_PIECES)
+                {
+                    out.push(TextQuad {
+                        rect: [
+                            (start + centre - half) / s,
+                            (top + thick / 2. - half) / s,
+                            side as f32 / s,
+                            side as f32 / s,
+                        ],
+                        color,
+                        uv: [
+                            x as f32 / atlas,
+                            y as f32 / atlas,
+                            side as f32 / atlas,
+                            side as f32 / atlas,
+                        ],
+                        paint: [0., 2., 0., 0.],
+                    });
+                }
+            }
+            LineStyle::Dotted | LineStyle::Dashed => {
+                // Square dots and dashes, their ends antialiased as Skia
+                // fills a rect: whole pixels solid, a partly covered pixel at
+                // either end at the share it covers.
+                for (x, width, _) in
+                    decoration::line_dashes(style == LineStyle::Dotted, thick, end - start)
+                        .take(LINE_PIECES)
+                {
+                    let (from, to) = (start + x, start + x + width);
+                    let (inner, outer) = (from.ceil(), to.floor());
+                    if outer < inner {
+                        out.push(piece(outer, 1., to - from));
+                        continue;
+                    }
+                    if outer > inner {
+                        out.push(piece(inner, outer - inner, 1.));
+                    }
+                    if from < inner {
+                        out.push(piece(inner - 1., 1., inner - from));
+                    }
+                    if to > outer {
+                        out.push(piece(outer, 1., to - outer));
+                    }
+                }
+            }
+            _ => {
+                // Blink's wave (`MakeWave`): a cubic a period long, its
+                // control points half along and `reach` above and below its
+                // middle, stroked `thick` wide, its middle a half pixel down
+                // the row past the line's thickness and a pixel (an
+                // underline's `wavy_offset`), or on its row (a line-through's).
+                let period = 1. + 2. * (2. * thick + 0.5).round();
+                let reach = 0.5 + (3. * thick + 0.5).round();
+                let middle = top + 0.5 + if d.strike { 0. } else { thick + 1. };
+                // An odd number of rows round the middle, which is half a
+                // pixel down one, so the tile starts on a whole row.
+                let rows = 2 * ((0.29 * reach + thick / 2.).ceil() as u32 + 1) + 1;
+                let key = WAVE_CELL | (thick * 16.).round() as u64;
+                let (x, y) = match self.image_cells.get(&key) {
+                    Some(&(x, y, _, _)) => (x, y),
+                    None => {
+                        let width = period as u32;
+                        let curve = wave_curve(period, reach);
+                        let cell = self.atlas_cell(width, rows, |rgba| {
+                            // Each texel's distance from the curve, wrapping
+                            // round a period, as an antialiased stroke's edge.
+                            let row = (width + 2) as usize * 4;
+                            for (k, texel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                                let (cx, cy) = (k * 4 % row / 4, k * 4 / row);
+                                // (A texel of gutter round the cell.)
+                                let px = cx as f32 - 0.5;
+                                let py = cy as f32 - 0.5 - rows as f32 / 2.;
+                                let distance = [-period, 0., period]
+                                    .iter()
+                                    .flat_map(|shift| {
+                                        curve.windows(2).map(move |w| {
+                                            segment_distance(
+                                                (px, py),
+                                                (w[0].0 + shift, w[0].1),
+                                                (w[1].0 + shift, w[1].1),
+                                            )
+                                        })
+                                    })
+                                    .fold(f32::INFINITY, f32::min);
+                                let coverage = (0.5 + thick / 2. - distance).clamp(0., 1.);
+                                texel.fill((coverage * 255.).round() as u8);
+                            }
+                        })?;
+                        self.image_cells.insert(key, (cell.0, cell.1, width, rows));
+                        stats.glyph_uploads += 1;
+                        cell
+                    }
+                };
+                let atlas = self.atlas_size as f32;
+                let (tile, tall) = (period / s, rows as f32 / s);
+                let tile_top = (middle - rows as f32 / 2.) / s;
+                let right = b.x + b.width;
                 for k in 0..LINE_PIECES {
                     let left = b.x + k as f32 * tile;
                     if left >= right {
@@ -17072,13 +19023,13 @@ impl GpuRenderer {
                     }
                     let part = ((right - left) / tile).min(1.);
                     out.push(TextQuad {
-                        rect: [left, top, tile * part, tall],
+                        rect: [left, tile_top, tile * part, tall],
                         color,
                         uv: [
                             x as f32 / atlas,
                             y as f32 / atlas,
-                            period as f32 * part / atlas,
-                            height as f32 / atlas,
+                            period * part / atlas,
+                            rows as f32 / atlas,
                         ],
                         paint: [0., 2., 0., 0.],
                     });
@@ -17320,6 +19271,34 @@ impl GpuRenderer {
         ahead: Ahead<'_>,
         stats: &mut GpuStats,
     ) -> Result<Option<AtlasEntry>, GpuError> {
+        // Glyphs' coverage kept for their other classes (`text::glyph_coverage`),
+        // out of the swash cache while one is lent from it; once glyphs of
+        // two classes are drawn (`glyph_classes`): text all in one keeps none.
+        let level = (key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6;
+        self.glyph_classes |= 1 << (level & 31);
+        let mut kept = (!self.glyph_classes.is_power_of_two())
+            .then(|| std::mem::take(&mut self.swash.image_cache));
+        let entry = self.raster_glyph_from(key, ahead, stats, kept.as_mut());
+        if let Some(kept) = kept {
+            self.swash.image_cache = kept;
+        }
+        entry
+    }
+    /// `raster_glyph` with its kept coverage.
+    #[inline(always)]
+    fn raster_glyph_from(
+        &mut self,
+        key: CacheKey,
+        ahead: Ahead<'_>,
+        stats: &mut GpuStats,
+        kept: Option<
+            &mut std::collections::HashMap<
+                CacheKey,
+                Option<cosmic_text::SwashImage>,
+                impl std::hash::BuildHasher,
+            >,
+        >,
+    ) -> Result<Option<AtlasEntry>, GpuError> {
         if self.entries.len() >= 8192 {
             self.warn("more than 8192 glyphs in a frame: the rest aren't drawn");
             return Ok(None);
@@ -17332,16 +19311,18 @@ impl GpuRenderer {
         }
         #[cfg(target_os = "macos")]
         let image = match self.drawn_ahead.remove(&AtlasKey::from(key)) {
-            Some(drawn) => drawn,
-            None => text::glyph_image(&mut self.swash, &mut self.fonts.borrow_mut(), key),
+            Some(drawn) => drawn.map(|image| (std::borrow::Cow::Owned(image), None)),
+            None => text::glyph_coverage(&mut self.swash, &mut self.fonts.borrow_mut(), key, kept),
         };
-        // Elsewhere one at a time, as they're met.
+        // Elsewhere one at a time, as they're met. (A mask's coverage comes
+        // with the table giving it Chrome's contrast, taken as it's copied
+        // into the atlas: `text::glyph_coverage`.)
         #[cfg(not(target_os = "macos"))]
         let (image, ()) = (
-            text::glyph_image(&mut self.swash, &mut self.fonts.borrow_mut(), key),
+            text::glyph_coverage(&mut self.swash, &mut self.fonts.borrow_mut(), key, kept),
             ahead,
         );
-        let Some(image) = image else {
+        let Some((image, contrast)) = image else {
             self.entries.insert(AtlasKey::from(key), None);
             return Ok(None);
         };
@@ -17356,16 +19337,12 @@ impl GpuRenderer {
         let cell = self.atlas_cell(p.width, p.height, |rgba| {
             let row_start = |row: u32| ((row + 1) * cell_width + 1) as usize * 4;
             match image.content {
-                SwashContent::Mask => {
-                    for (row, alphas) in image.data.chunks_exact(p.width as usize).enumerate() {
-                        let start = row_start(row as u32);
-                        for (texel, alpha) in
-                            rgba[start..].as_chunks_mut::<4>().0.iter_mut().zip(alphas)
-                        {
-                            texel.copy_from_slice(&[255, 255, 255, *alpha]);
-                        }
+                SwashContent::Mask => match contrast {
+                    Some(table) => {
+                        mask_texels(rgba, &image.data, p.width, |a| table[usize::from(a)]);
                     }
-                }
+                    None => mask_texels(rgba, &image.data, p.width, |a| a),
+                },
                 SwashContent::Color => {
                     let bytes = p.width as usize * 4;
                     for (row, texels) in image.data.chunks_exact(bytes).enumerate() {
@@ -17729,19 +19706,24 @@ impl GpuRenderer {
                 // atlas room): in frames one after another, new tiles take a
                 // quarter of the atlas at most (or one of the largest, 2 × 128
                 // texels and their gutter), and past it shadows take the
-                // erfc's cover (0) until a frame wants none. The atlas never
+                // erfc's cover (0) until a frame wants none, or one wants it
+                // again the frame after (`retry_shadow_tile`). The atlas never
                 // starts over for them, glyphs and all.
                 let (wanted, credit) = self.shadow_tile_credit;
+                let fresh = (self.atlas_size.max(INITIAL_ATLAS).pow(2) / 4).max(259 * 259);
                 let credit = match self.frame.wrapping_sub(wanted) > 1 {
-                    true => (self.atlas_size.max(INITIAL_ATLAS).pow(2) / 4).max(259 * 259),
+                    true => fresh,
                     false => credit,
                 };
                 let texels = (2 * side + 3).pow(2);
                 if texels > credit {
                     self.shadow_tile_credit = (self.frame, 0);
-                    return (0., [0.; 2]);
+                    if !self.retry_shadow_tile(key, texels, fresh) {
+                        return (0., [0.; 2]);
+                    }
+                } else {
+                    self.shadow_tile_credit = (self.frame, credit - texels);
                 }
-                self.shadow_tile_credit = (self.frame, credit - texels);
                 let tile = match small {
                     None => decoration::shadow_tile(corners, sigma, side, false),
                     Some((width, height)) => {
@@ -17780,6 +19762,42 @@ impl GpuRenderer {
         };
         self.shadows_tiled = true;
         ((side - 1) as f32, [-(x as f32 + 0.5), -(y as f32 + 0.5)])
+    }
+    /// Whether a shadow's tile `key` of `texels`, refused new tiles' credit,
+    /// is made all the same: wanted again the frame after it was refused, it
+    /// is a shadow's holding still, not a blur moving frame by frame (each
+    /// frame's a new tile), and such tiles have a credit of their own, as
+    /// much again each frame. Otherwise it is noted for the frame after,
+    /// and a frame is asked for (drawn whole: the shadow's box changed
+    /// nothing) when this is the first frame refusing any, or the tile was
+    /// refused the frame before too: a still scene with more shadows than a
+    /// frame's credit gets them all over a few frames, while a moving blur's
+    /// frames, drawn anyway, ask for none.
+    #[cold]
+    #[inline(never)]
+    fn retry_shadow_tile(&mut self, key: u64, texels: u32, fresh: u32) -> bool {
+        let frame = self.frame;
+        let retry = self.shadow_tile_retry.get_or_insert_default();
+        if retry.frame != frame {
+            retry.last = match retry.frame.wrapping_add(1) == frame {
+                true => std::mem::take(&mut retry.now),
+                false => Vec::new(),
+            };
+            retry.now.clear();
+            retry.credit = fresh;
+            retry.frame = frame;
+        }
+        let again = retry.last.contains(&key);
+        if again && texels <= retry.credit {
+            retry.credit -= texels;
+            return true;
+        }
+        retry.now.push(key);
+        if again || retry.last.is_empty() {
+            self.images_awaited = true;
+            zgx::image::wake_waiting();
+        }
+        false
     }
     /// A cell of the atlas as `atlas_cell` takes one, its texels from an
     /// even column and row: `fill` pushes the cell's texels, its `rows` of
@@ -17941,7 +19959,7 @@ impl GpuRenderer {
         // target; the renderer's own surfaces go but the one shown (it brings
         // the drawable up to date), and out of full rate, the drawables do.
         let drawable = if present.drawable_frame() {
-            present.attach(self.surface.as_ref())?;
+            present.attach(self.surface.as_ref(), &self.device)?;
             present.retain_buffers(|_, buffer| buffer.drawable);
             // Presented feedback while the trial reads it, or a log does.
             let wants_feedback =
@@ -17950,17 +19968,30 @@ impl GpuRenderer {
             // before wgpu is called again.
             let device = unsafe { self.device.as_hal::<wgpu::hal::api::Metal>() }
                 .map(|hal| hal.raw_device().clone());
-            // When the host began this frame, in host seconds (the drawables'
-            // presented times' clock).
-            let frame_started = self
-                .frame_started
-                .map(|at| present_log::now_ns() as f64 / 1e9 - at.elapsed().as_secs_f64());
+            // When the host began this frame, its display-link refresh, and its
+            // newest applied input, in host seconds (the drawables' presented
+            // times' clock).
+            let now_host = present_log::now_ns() as f64 / 1e9;
+            let to_host = |at: std::time::Instant| now_host - at.elapsed().as_secs_f64();
+            let frame_started = self.frame_started.map(to_host);
+            let refresh_started = self.refresh_started.map(to_host);
+            let input_started = self.input_started.take().map(to_host);
             let next = device.and_then(|device| {
                 present
                     .layer
                     .as_mut()
                     .expect("attached above")
-                    .next_drawable(&device, width, height, wants_feedback, frame_started)
+                    .next_drawable(
+                        &device,
+                        width,
+                        height,
+                        wants_feedback,
+                        layer_present::DrawableTiming {
+                            started: frame_started,
+                            refresh_started,
+                            input_at: input_started,
+                        },
+                    )
             });
             next.map(|(texture, surface)| {
                 let id = surface.id();
@@ -18103,7 +20134,7 @@ impl GpuRenderer {
         before_present: impl FnOnce(),
     ) -> Result<PresentationStatus, GpuError> {
         let mut present = self.layer_present.take().expect("layer presenting");
-        if let Err(error) = present.attach(self.surface.as_ref()) {
+        if let Err(error) = present.attach(self.surface.as_ref(), &self.device) {
             self.layer_present = Some(present);
             return Err(error);
         }
@@ -18133,16 +20164,54 @@ impl GpuRenderer {
             && present.buffers[index].0.drawable
             && !pending_drawable
             && direct_presented;
+        // A GPU view's plane moving with this frame: the frame's drawable
+        // presents in the transaction too, so the two show together.
+        let planes_moved = self
+            .views
+            .as_ref()
+            .is_some_and(|views| views.planes_moved());
+        // Steady-state drawable frames encoded through wgpu (e.g. visible
+        // `layer_shader` or blend mode): Metal's serial command queue runs
+        // `present_drawable`'s `presentDrawable:` strictly after `queue.submit`,
+        // so blocking in `PollType::Wait` here would stall the main thread for
+        // the full GPU render every frame. Transactional frames (`plain -> drawable`
+        // handover when `!drawables_shown`, or moving GPU view planes) still wait
+        // so `drawable.present()` inside `CATransaction` never shows incomplete pixels.
+        let async_wgpu_drawable = wgpu_pending
+            && pending_drawable
+            && !planes_moved
+            && present
+                .layer
+                .as_ref()
+                .is_some_and(|layer| layer.drawables_shown());
         // The window server reads the surface from its next composite: the
         // frame must be complete by then.
-        // (A drawable's direct frame is not waited for: it presents itself.)
+        // (A steady-state drawable frame is not waited for: Metal presents it once done.)
         if presented || (!wgpu_pending && self.finish_direct()) {
+            *self.wgpu_inflight.get_mut() = None;
             // wgpu still frees what was dropped once its own work is done.
             if present.frame.is_multiple_of(64) {
                 let _ = self.device.poll(wgpu::PollType::Poll);
             }
+        } else if async_wgpu_drawable {
+            let encoder = self
+                .pending
+                .get_mut()
+                .take()
+                .expect("async_wgpu_drawable requires pending encoder");
+            let submission = self.queue.submit([encoder.finish()]);
+            *self.wgpu_inflight.get_mut() = Some(submission);
+            self.belt.get_mut().recall();
+            self.submitted();
+            if let Some(mapped) = self.mapped.as_mut() {
+                mapped.get_mut().submitted();
+            }
+            if present.frame.is_multiple_of(8) {
+                let _ = self.device.poll(wgpu::PollType::Poll);
+            }
         } else {
             self.finish_direct();
+            *self.wgpu_inflight.get_mut() = None;
             let encoder = self
                 .pending
                 .get_mut()
@@ -18201,12 +20270,6 @@ impl GpuRenderer {
         });
         let layer = present.layer.as_mut().expect("attached above");
         let buffer = &present.buffers[index].0;
-        // A GPU view's plane moving with this frame: the frame's drawable
-        // presents in the transaction too, so the two show together.
-        let planes_moved = self
-            .views
-            .as_ref()
-            .is_some_and(|views| views.planes_moved());
         let show = |layer: &mut layer_present::Layer| {
             if buffer.drawable {
                 // SAFETY: The raw queue is only retained; the guard is dropped at once.
@@ -18486,9 +20549,14 @@ impl GpuRenderer {
         {
             let line = || {
                 let (shown, skipped, median, p99, late) = feedback.summary();
+                let (_, p95, _, max) = feedback.gap_percentiles();
                 let (latency, latency_p99) = feedback.latency().unwrap_or_default();
+                let input_str = feedback
+                    .input_latency()
+                    .map(|(i50, i99)| format!(" input_to_shown_p50={i50:.2}ms p99={i99:.2}ms"))
+                    .unwrap_or_default();
                 format!(
-                    "drawables shown={shown} skipped={skipped} gap_p50={median:.2}ms gap_p99={p99:.2}ms late={late} start_to_shown_p50={latency:.2}ms p99={latency_p99:.2}ms"
+                    "drawables shown={shown} skipped={skipped} gap_p50={median:.2}ms gap_p95={p95:.2}ms gap_p99={p99:.2}ms gap_max={max:.2}ms late={late} start_to_shown_p50={latency:.2}ms p99={latency_p99:.2}ms{input_str}"
                 )
             };
             present_log::log(line);
@@ -18665,12 +20733,18 @@ impl GpuRenderer {
     pub fn shown_frame(&self) -> Option<ShownFrame> {
         let present = self.layer_present.as_ref()?;
         let (buffer, _) = present.buffers.get(present.shown?)?;
+        let wgpu_pending = buffer
+            .drawable
+            .then(|| self.wgpu_inflight.borrow().clone())
+            .flatten()
+            .map(|submission| (self.device.clone(), submission));
         Some(ShownFrame {
             surface: buffer.surface.clone(),
             pending: buffer
                 .drawable
                 .then(|| self.metal_inflight.borrow().clone())
                 .flatten(),
+            wgpu_pending,
             over: self.over_frames(),
         })
     }
@@ -18708,7 +20782,8 @@ impl GpuRenderer {
     /// server still holds both others as the next frame starts (with
     /// `ZGX_PRESENT_VIDEO`, the video layer's queue does); slower frames make
     /// do with two. Elsewhere ignored.
-    pub fn set_full_rate(&mut self, #[allow(unused)] full: bool) {
+    pub fn set_full_rate(&mut self, full: bool) {
+        self.full_rate_active = full;
         #[cfg(target_os = "macos")]
         if let Some(present) = &mut self.layer_present {
             if present.full_rate && !full {
@@ -18723,7 +20798,8 @@ impl GpuRenderer {
     /// fling): on macOS, with `ZGX_SCROLL_DRAWABLES=1`, its full-rate frames
     /// then draw into drawables, which Metal presents once their GPU work is
     /// done, so the main thread never waits for that work. Elsewhere ignored.
-    pub fn set_scrolling(&mut self, #[allow(unused)] scrolling: bool) {
+    pub fn set_scrolling(&mut self, scrolling: bool) {
+        self.scrolling_active = scrolling;
         #[cfg(target_os = "macos")]
         if let Some(present) = &mut self.layer_present {
             const SCROLL_LINGER: std::time::Duration = std::time::Duration::from_millis(750);
@@ -18735,24 +20811,34 @@ impl GpuRenderer {
             present.scrolling = scrolling;
         }
     }
-    /// Whether the frame just rendered presents itself (macOS): drawn into a
-    /// drawable its own command buffer presents, it shows once the GPU is
-    /// done whatever the main thread does, so there is nothing to hand over
-    /// at a set time.
+    /// Whether the frame just rendered presents itself asynchronously (macOS):
+    /// drawn into a steady-state drawable (direct Metal or wgpu), Metal shows it
+    /// once the GPU finishes whatever the main thread does, so `align_wait`
+    /// would only stall the main thread and next frame's input.
     pub fn frame_presents_itself(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            self.pending.borrow().is_none()
-                && self.direct_presented.get()
-                && self.layer_present.as_ref().is_some_and(|present| {
-                    present
-                        .current
-                        .is_some_and(|index| present.buffers[index].0.drawable)
-                        && !present
-                            .layer
-                            .as_ref()
-                            .is_some_and(|layer| layer.has_pending_drawable())
-                })
+            let direct = self.pending.borrow().is_none() && self.direct_presented.get();
+            let planes_moved = self
+                .views
+                .as_ref()
+                .is_some_and(|views| views.planes_moved());
+            self.layer_present.as_ref().is_some_and(|present| {
+                let drawable = present
+                    .current
+                    .is_some_and(|index| present.buffers[index].0.drawable);
+                let layer = present.layer.as_ref();
+                if direct {
+                    drawable && !layer.is_some_and(|layer| layer.has_pending_drawable())
+                } else {
+                    drawable
+                        && !planes_moved
+                        && self.pending.borrow().is_some()
+                        && layer.is_some_and(|layer| {
+                            layer.drawables_shown() && layer.has_pending_drawable()
+                        })
+                }
+            })
         }
         #[cfg(not(target_os = "macos"))]
         false
@@ -19258,6 +21344,48 @@ impl GpuRenderer {
         }
         Ok(PresentationStatus::Presented)
     }
+    /// At rest, give back the textures of pictures no node shows within
+    /// `margin` of being seen (a screen past the window, each way): a list
+    /// scrolled through keeps its pictures' textures while it scrolls (up
+    /// to their budget), and only those a scroll would come back to first
+    /// stay once it stops. One shown again uploads again (decoded again
+    /// first, once its pixels went too). The bytes given back.
+    #[doc(hidden)]
+    pub fn trim_images(&mut self, scene: &Scene, margin: f32) -> usize {
+        // Walked here, once a rest: what nodes show now, wherever they are.
+        let mut near = FxHashSet::default();
+        let mut shown = FxHashSet::default();
+        for item in scene.paint_items() {
+            let Some(id) = shown_image(item.kind) else {
+                continue;
+            };
+            shown.insert(id);
+            if !near.contains(&id)
+                && scene.layout_visible(item.id)
+                && scene.shows_within(item.id, margin)
+            {
+                near.insert(id);
+            }
+        }
+        let far: Vec<u64> = (self.images.keys())
+            .filter(|id| shown.contains(*id) && !near.contains(*id))
+            .filter(|id| !self.images_outgoing.contains_key(*id))
+            .copied()
+            .collect();
+        let mut freed = 0;
+        for id in far {
+            self.image_drawn.remove(&id);
+            if let Some(entry) = self.images.remove(&id) {
+                freed += entry.1;
+            }
+        }
+        if freed > 0 {
+            let images = &self.images;
+            self.images_softer.retain(|id, _| images.contains_key(id));
+            self.images_share();
+        }
+        freed
+    }
     /// Release memory that only animation needs: filter scratch textures,
     /// idle vertex buffers and, on macOS, Core Animation's pool of window-sized
     /// drawables (two of three, ~13 MB each at 5K). The window keeps showing
@@ -19266,8 +21394,10 @@ impl GpuRenderer {
     pub fn trim(&mut self) {
         // Glyphs no text holds any more: given up, their cells free.
         self.free_glyphs();
-        // Hinted outlines, kept for a glyph rasterized again.
+        // Hinted outlines, kept for a glyph rasterized again, and glyphs'
+        // coverage, kept for their other colours' (`text::glyph_image`).
         self.swash.release_hinted();
+        self.swash.image_cache = Default::default();
         self.backdrop = None;
         #[cfg(d3d11)]
         if let Some(state) = &mut self.d3d11 {
@@ -19292,6 +21422,7 @@ impl GpuRenderer {
         // Fade bands' textures: a window at rest shows none being drawn.
         self.release_bands();
         // The font cache read at launch, checked as the host first goes idle.
+        self.font_cache_checked = true;
         font_cache_check();
         self.blur_scratch = None;
         self.blur_halves = None;
@@ -19397,6 +21528,9 @@ impl GpuRenderer {
         // Core Text's fonts, and the glyphs it keeps with them.
         #[cfg(target_os = "macos")]
         zgx_text::rest_core_text_glyphs();
+        // DirectWrite's faces.
+        #[cfg(windows)]
+        zgx_text::rest_direct_write_glyphs();
         self.text_cache
             .borrow_mut()
             .rest(self.shapes.values().filter_map(|shaped| shaped.prepared));
@@ -19602,6 +21736,19 @@ impl GpuRenderer {
     #[cfg(target_os = "macos")]
     pub fn set_frame_start(&mut self, at: std::time::Instant) {
         self.frame_started = Some(at);
+    }
+    /// Refresh start (`CADisplayLink.timestamp`), newest input applied to this
+    /// frame, and display refresh period (ms) for closed-loop pipeline control
+    /// and `input_to_shown` telemetry (macOS).
+    #[cfg(target_os = "macos")]
+    pub fn set_frame_timing(
+        &mut self,
+        refresh_started: Option<std::time::Instant>,
+        input_started: Option<std::time::Instant>,
+        _refresh_ms: f64,
+    ) {
+        self.refresh_started = refresh_started;
+        self.input_started = input_started;
     }
     /// Whether full-rate frames present as drawables now (macOS): the host
     /// paces them on the view's own display link then.
@@ -20142,6 +22289,8 @@ pub struct ShownFrame {
     /// The frame's work, if it may still run: a drawable's frame is not
     /// waited for as it presents (`render_direct`), so reading waits.
     pending: Option<metal_frame::CommandBuffer>,
+    /// Async wgpu drawable submission, if any, waited for before reading pixels.
+    wgpu_pending: Option<(wgpu::Device, wgpu::SubmissionIndex)>,
     /// What layers show over it: a read shows what the window does.
     pub(crate) over: Vec<loops::OverFrame>,
 }
@@ -20160,6 +22309,12 @@ impl ShownFrame {
         if let Some(pending) = &self.pending {
             use objc2_metal::MTLCommandBuffer;
             pending.waitUntilCompleted();
+        }
+        if let Some((device, submission)) = &self.wgpu_pending {
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: Some(submission.clone()),
+                timeout: None,
+            });
         }
         let surface = objc2_core_foundation::CFRetained::as_ptr(&self.surface)
             .as_ptr()
@@ -20439,9 +22594,39 @@ fn sampled_texture(
 ) -> wgpu::Texture {
     #[cfg(target_os = "macos")]
     if cpu_writes {
-        return upload::shared_texture(device, width, height, label);
+        return upload::shared_texture(device, width, height, 1, label);
     }
     texture(device, width, height, label)
+}
+/// An image's `sampled_texture`, with `levels` mip levels (`mip_image`).
+fn image_texture(
+    device: &wgpu::Device,
+    cpu_writes: bool,
+    width: u32,
+    height: u32,
+    levels: u32,
+) -> wgpu::Texture {
+    if levels == 1 {
+        return sampled_texture(device, cpu_writes, width, height, "image");
+    }
+    #[cfg(target_os = "macos")]
+    if cpu_writes {
+        return upload::shared_texture(device, width, height, levels, "image");
+    }
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("image"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
 }
 /// Clear a new target through wgpu, so wgpu knows it is written: frames drawn
 /// with Metal directly (`render_direct`) write it behind wgpu's back, and wgpu
@@ -20735,8 +22920,31 @@ fn push_image_slices(
 /// very long run goes without.
 const LINE_PIECES: usize = 4096;
 /// Where wave tiles sit among `image_cells`, whose ids count up from 1: this
-/// bit and the wave's thickness in sixteenths of a pixel.
+/// bit and the wave's thickness in sixteenths of a pixel (with `1 << 40`, a
+/// dotted line's round dot that thick).
 const WAVE_CELL: u64 = 1 << 63;
+/// Points along one period of Blink's wave (`WavyCenterlinePath`), `period`
+/// long and down `reach` and up again at its control points: from its middle
+/// down, then up, back to its middle.
+fn wave_curve(period: f32, reach: f32) -> Vec<(f32, f32)> {
+    (0..=48)
+        .map(|k| {
+            let t = k as f32 / 48.;
+            let u = 1. - t;
+            (
+                period * (1.5 * t * u + t * t * t),
+                3. * reach * t * u * (u - t),
+            )
+        })
+        .collect()
+}
+/// How far `p` is from the segment from `a` to `b`.
+fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let along =
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0., 1.);
+    (p.0 - a.0 - along * dx).hypot(p.1 - a.1 - along * dy)
+}
 /// Where shadows' corner tiles sit among `image_cells`: this bit and a hash
 /// of their corners and sigma.
 const SHADOW_CELL: u64 = 1 << 62;
@@ -20779,17 +22987,21 @@ fn rich_decoration_quad(d: &text::RichDecoration) -> TextQuad {
 /// the quad shader's whole module) goes once that pipeline is made, where
 /// wgpu would keep it with the pipeline (zgx's wgpu-hal patch,
 /// `zgx_single_use_next_module`): the module keeps `source`, and a second
-/// pipeline from it parses that again.
+/// pipeline from it parses that again. `module` is `source` as naga parsed
+/// it (`validated_module`), so wgpu doesn't parse it a second time.
 pub(crate) fn single_use_module(
     device: &wgpu::Device,
     label: &str,
     source: &str,
+    module: wgpu::naga::Module,
 ) -> wgpu::ShaderModule {
     #[cfg(all(target_os = "macos", zgx_wgpu_hal_patched))]
     wgpu::hal::metal::zgx_single_use_next_module(Some(source.to_owned()));
+    #[cfg(not(all(target_os = "macos", zgx_wgpu_hal_patched)))]
+    let _ = source;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
     });
     // (Taken back if wgpu made no module of it.)
     #[cfg(all(target_os = "macos", zgx_wgpu_hal_patched))]
@@ -20799,18 +23011,30 @@ pub(crate) fn single_use_module(
 /// A shader fill's module: the quad shader (draw.wgsl), the `FillInput` its
 /// `fill` takes, the user's source and the fragment entry `zgx_fill`, which
 /// shades a quad carrying uniforms (`mask.y`: their record in the region
-/// table, plus one) with `fill`'s colour and the rest as `shade` does.
+/// table, plus one) with `fill`'s colour and the rest as `shade` does (a box
+/// shadow's, its sigma in `shape.z`, holds its spread in `mask.y`).
+/// `zgx_dither` dithers a premultiplied colour at the pixel being filled as
+/// Skia dithers gradients (`canvas::dither`): the built-in radial
+/// gradient's (`zgx::decoration::radial_shader`).
 pub(crate) fn fill_source(user: &str) -> String {
-    fill_source_of(wgsl!("draw.wgsl"), user)
+    fill_source_of(DRAW_SHARED, user)
 }
 /// [`fill_source`], `draw` the quad shader or what stands for it
 /// (`shader_check`).
 pub(crate) fn fill_source_of(draw: &str, user: &str) -> String {
     format!(
-        "{}\nstruct FillInput {{ p:vec2<f32>, size:vec2<f32>, time:f32, scale:f32, params:array<vec4<f32>,4> }}\n{user}\n{}",
+        "{}\nstruct FillInput {{ p:vec2<f32>, size:vec2<f32>, time:f32, scale:f32, params:array<vec4<f32>,4> }}\n{}\n{user}\n{}",
         draw,
+        "var<private> zgx_pixel:vec2<u32>;
+fn zgx_dither(c:vec4<f32>)->vec4<f32> {
+ let x=zgx_pixel.x&7u; let y=zgx_pixel.y&7u;
+ let m=((y&1u)<<5u)|((x&1u)<<4u)|((y&2u)<<2u)|((x&2u)<<1u)|((y&4u)>>1u)|((x&4u)>>2u);
+ let d=(floor((f32(m)/64.+1./128.)*255.+.5)/255.-.5)/255.;
+ return vec4(clamp(c.rgb+d,vec3(0.),vec3(c.a)),c.a);
+}",
         "@fragment fn zgx_fill(input:Out)->@location(0) vec4<f32> {
- if input.mask.y<.5 {return shade(input);}
+ if input.mask.y<.5||input.shape.z>0. {return shade(input);}
+ zgx_pixel=vec2<u32>(input.position.xy);
  let u=regions[u32(input.mask.y)-1u]; var v=input;
  let point=select(v.position.xy/viewport.z,v.point,v.options.z>0.5);
  let c=fill(FillInput(point-v.fade.xy,v.fade.zw,u.round0.x,viewport.z,array<vec4<f32>,4>(u.radii0,u.round1,u.radii1,u.fade_box)));
@@ -20842,7 +23066,7 @@ fn layer_frame((rect, uv): (Rect, [f32; 4]), node: Rect) -> [f32; 4] {
 /// `layer` and shades the result as `shade` does. The quad's `fade` is the
 /// node's box and `point` its untransformed position, so `p` is the node's.
 pub(crate) fn filter_source(user: &str) -> String {
-    filter_source_of(wgsl!("draw.wgsl"), wgsl!("blend.wgsl"), user)
+    filter_source_of(DRAW_SHARED, wgsl!("blend.wgsl"), user)
 }
 /// [`filter_source`], `draw` and `blend` the quad shader and blend.wgsl or
 /// what stands for them (`shader_check`).
@@ -20896,7 +23120,7 @@ fn zgx_backdrop(p:vec2<f32>)->vec4<f32> {
  zgx_pixels=inverse;
  zgx_origin=v.position.xy-inverse*p;
  let c=clamp(layer(LayerInput(zgx_sample(p),p,v.fade.zw,u.round0.x,viewport.z,array<vec4<f32>,4>(u.radii0,u.round1,u.radii1,u.fade_box),u.fade)),vec4f(),vec4(1.));
- return shade_texel(v,vec4(c.rgb*c.a,c.a),true);
+ return shade_texel(v,vec4(c.rgb*c.a,c.a),true,true);
 }
 @fragment fn zgx_filter(input:Out)->@location(0) vec4<f32> { return zgx_filtered(input); }
 @fragment fn zgx_filter_blended(input:Out)->@location(0) vec4<f32> {
@@ -21036,24 +23260,24 @@ const BLEND_PLAIN: u64 = 0;
 pub(crate) fn blend_source() -> String {
     format!(
         "{}\n{}\n{}",
-        wgsl!("draw.wgsl"),
+        DRAW_SHARED,
         wgsl!("blend.wgsl"),
         "@fragment fn zgx_blended(input:Out)->@location(0) vec4<f32> {
  return zgx_blend(shade(input),zgx_beneath(input.position),u32(input.mask.z));
 }"
     )
 }
-/// Whether `source` (a shader fill's whole module) is valid WGSL.
-pub(crate) fn fill_validates(source: &str) -> bool {
-    let Ok(module) = wgpu::naga::front::wgsl::parse_str(source) else {
-        return false;
-    };
+/// `source` (a shader fill's whole module) parsed by naga, if valid WGSL:
+/// what `single_use_module` hands wgpu, which then doesn't parse it again.
+pub(crate) fn validated_module(source: &str) -> Option<wgpu::naga::Module> {
+    let module = wgpu::naga::front::wgsl::parse_str(source).ok()?;
     wgpu::naga::valid::Validator::new(
         wgpu::naga::valid::ValidationFlags::all(),
         wgpu::naga::valid::Capabilities::empty(),
     )
     .validate(&module)
-    .is_ok()
+    .ok()
+    .map(|_| module)
 }
 /// A background `image` placed in `bounds` as `fit` has it (centred), the
 /// part inside them, cut to `style`'s rounded corners (the quad shader's
@@ -21134,8 +23358,86 @@ fn axis_gradient(style: &zgx::scene::QuadStyle, bounds: Rect) -> Option<(RampKey
         .collect();
     Some((RampKey { vertical, stops }, uv))
 }
+/// The built-in fill a gradient along one axis draws with (`axis_fill`):
+/// `params[0]` where offset 0 lies along its axis and how far on 1 lies, in
+/// points from the box's top left, whether that axis runs down, and where its
+/// middle stop lies; `params[1..4]` its three colours, mixed premultiplied
+/// and dithered (`zgx_dither`) as Chrome's are. One for a thread: its
+/// pipeline is made once.
+fn linear_shader() -> Arc<zgx::decoration::FillShader> {
+    thread_local! {
+        static SHADER: Arc<zgx::decoration::FillShader> = zgx::decoration::FillShader::new(
+            "fn fill(input: FillInput) -> vec4<f32> {
+    let g = input.params[0];
+    let t = clamp((select(input.p.x, input.p.y, g.z > 0.5) - g.x) / g.y, 0.0, 1.0);
+    let a = vec4(input.params[1].rgb * input.params[1].a, input.params[1].a);
+    let b = vec4(input.params[2].rgb * input.params[2].a, input.params[2].a);
+    let c = vec4(input.params[3].rgb * input.params[3].a, input.params[3].a);
+    let m = select(
+        mix(b, c, (t - g.w) / max(1.0 - g.w, 0.00001)),
+        mix(a, b, t / max(g.w, 0.00001)),
+        t < g.w,
+    );
+    let d = zgx_dither(m);
+    return vec4(d.rgb / max(d.a, 0.00001), d.a);
+}",
+            None,
+        );
+    }
+    SHADER.with(Arc::clone)
+}
+/// `linear_shader`'s parameters for `style`'s gradient along one axis of
+/// `bounds` (`axis_gradient`): its line from its first stop to its last, so
+/// the colour holds past each as CSS pads it, and its two or three stops.
+fn axis_fill_params(style: &zgx::scene::QuadStyle, bounds: Rect) -> Option<[[f32; 4]; 4]> {
+    use zgx::{canvas::Point, decoration::Background};
+    let (w, h) = (bounds.width, bounds.height);
+    let (start, end, stops) = match style.decoration.as_deref()?.background.as_ref()? {
+        Background::Linear { angle, stops } => {
+            // As `axis_gradient` places them.
+            let (sin, cos) = angle.sin_cos();
+            let half = (w * cos.abs() + h * sin.abs()) * 0.5;
+            (
+                Point::new(w * 0.5 - cos * half, h * 0.5 - sin * half),
+                Point::new(w * 0.5 + cos * half, h * 0.5 + sin * half),
+                stops,
+            )
+        }
+        Background::Brush(zgx::canvas::Brush::Linear { start, end, stops }) => {
+            (*start, *end, stops)
+        }
+        _ => return None,
+    };
+    let vertical = (start.x - end.x).abs() <= 1e-3;
+    let (from, to) = match vertical {
+        true => (start.y, end.y),
+        false => (start.x, end.x),
+    };
+    let (first, middle, last) = match &stops[..] {
+        [a, b] => (a, a, b),
+        [a, b, c] => (a, b, c),
+        _ => return None,
+    };
+    let reach = last.offset - first.offset;
+    if reach.is_nan() || reach <= 1e-4 {
+        return None;
+    }
+    let span = to - from;
+    let color = |c: zgx::scene::Color| [c.0, c.1, c.2, c.3].map(|v| f32::from(v) / 255.);
+    Some([
+        [
+            from + first.offset * span,
+            reach * span,
+            if vertical { 1. } else { 0. },
+            (middle.offset - first.offset) / reach,
+        ],
+        color(first.color),
+        color(middle.color),
+        color(last.color),
+    ])
+}
 /// A ramp's texels: the stops interpolated with premultiplied alpha (as
-/// CSS gradients are, and rasters, see `canvas::premultiplied_stops`),
+/// CSS gradients are, and rasters, see `canvas::ramp`),
 /// padded with the end colours.
 fn ramp_image(key: &RampKey) -> Result<zgx::image::ImageData, GpuError> {
     let stops: Vec<(f32, [f32; 4])> = key
@@ -21178,7 +23480,50 @@ fn ramp_image(key: &RampKey) -> Result<zgx::image::ImageData, GpuError> {
     let (width, height) = if key.vertical { (1, RAMP) } else { (RAMP, 1) };
     zgx::image::ImageData::new(width, height, pixels).map_err(|e| GpuError(e.into()))
 }
+/// The box laid out at `layout` (`Scene::layout_bounds`), moved as the
+/// walk moved it to `bounds`: where the walk snapped it to whole device
+/// pixels at `pixels` (`Scene::snapped_bounds`), the box before that.
+fn laid_box(bounds: Rect, layout: Rect, pixels: f32) -> Rect {
+    let (left, top) = (on_pixel(layout.x, pixels), on_pixel(layout.y, pixels));
+    let (right, bottom) = (
+        on_pixel(layout.x + layout.width, pixels),
+        on_pixel(layout.y + layout.height, pixels),
+    );
+    // Snapped to `bounds`' size: moved by its translations since.
+    match right - left == bounds.width && bottom - top == bounds.height {
+        true => Rect::new(
+            bounds.x - left + layout.x,
+            bounds.y - top + layout.y,
+            layout.width,
+            layout.height,
+        ),
+        false => bounds,
+    }
+}
+/// `at` on its nearest device pixel at `pixels`, half a pixel going right
+/// or down, as Blink rounds an edge (`LayoutUnit::Round`); on its pixel
+/// already, as it is.
+fn on_pixel(at: f32, pixels: f32) -> f32 {
+    let pixel = (at * pixels + 0.5).floor();
+    match (at * pixels - pixel).abs() < 1e-3 {
+        true => at,
+        false => pixel / pixels,
+    }
+}
+/// Node `id`'s background `image`, fitted, in its box at `bounds` (as the
+/// walk painted it), as Blink places a background that doesn't repeat
+/// (`BackgroundImageGeometry::SetNoRepeatX`): its size from the painted
+/// box. Along a side it fits in, it is moved in from the box as laid out
+/// (by what's left of that box's length) and its edges then snapped to
+/// whole device pixels; along one it overflows, it lies under the painted
+/// box, cropped. Moved in from the
+/// painted box instead, a picture centred in a box 10 points in at 1.25x
+/// lay half a pixel off Chrome's, resampled.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn background_quad(
+    scene: &Scene,
+    id: NodeId,
     image: &zgx::image::ImageData,
     fit: zgx::style::ObjectFit,
     style: &zgx::scene::QuadStyle,
@@ -21204,12 +23549,26 @@ fn background_quad(
             (source_w * scale, source_h * scale)
         }
     };
-    let placed = Rect::new(
-        bounds.x + (bounds.width - width) / 2.,
-        bounds.y + (bounds.height - height) / 2.,
-        width,
-        height,
-    );
+    let pixels = scene.pixel_scale();
+    let laid = match pixels > 0. {
+        true => laid_box(bounds, scene.layout_bounds(id), pixels),
+        false => bounds,
+    };
+    // Along one side, from the painted box's start and length and the laid
+    // out box's: where it starts, and its length.
+    let side = |painted: (f32, f32), laid: (f32, f32), length: f32| {
+        let offset = (laid.1 - length) / 2.;
+        match offset > 0. && pixels > 0. {
+            true => {
+                let start = on_pixel(laid.0 + offset, pixels);
+                (start, on_pixel(laid.0 + offset + length, pixels) - start)
+            }
+            false => (painted.0 + (painted.1 - length) / 2., length),
+        }
+    };
+    let (x, width) = side((bounds.x, bounds.width), (laid.x, laid.width), width);
+    let (y, height) = side((bounds.y, bounds.height), (laid.y, laid.height), height);
+    let placed = Rect::new(x, y, width, height);
     let shown = placed.intersection(bounds)?;
     let fade = [bounds.x, bounds.y, bounds.width, bounds.height];
     Some(Quad {
@@ -21912,8 +24271,10 @@ fn ring_quad(style: &zgx::scene::QuadStyle, bounds: Rect, opacity: f32, edge_fad
     }
 }
 /// A box's inset shadows (`Decoration::inset_shadows`): a sharp one a ring
-/// inside it as wide on each side as the shadow's offset pushes it (and its
-/// spread all round), in the shadow's colour, cut to the box's corners; a
+/// inside it as wide on each side as its spread less the offset's pull
+/// (none where the offset pulls past it), CSS's hole being the box shrunk
+/// by the spread (grown, a negative one) and moved by the offset, in the
+/// shadow's colour, cut to the box's corners; a
 /// blurred one a quad of the polyline strokes' module (`zgx_inset`), with its
 /// offset, blur and spread in `points`. Whether any was that.
 fn push_insets(
@@ -21963,8 +24324,9 @@ fn push_insets(
     ]) {
         *corner = (*corner - inset).max(0.);
     }
-    for s in shadows.iter().filter(|s| s.color.3 > 0) {
-        let spread = s.spread.max(0.);
+    // CSS's order: the first on top, so it draws last.
+    for s in shadows.iter().rev().filter(|s| s.color.3 > 0) {
+        let spread = if s.spread.is_finite() { s.spread } else { 0. };
         let fade = [bounds.x, bounds.y, bounds.width, bounds.height];
         if s.blur_radius > 0. && s.blur_radius.is_finite() {
             let first = points.len();
@@ -21984,7 +24346,7 @@ fn push_insets(
             continue;
         }
         let width = |value: f32| match value.is_finite() {
-            true => ((value.max(0.) + spread) * 16.).round().min(4095.),
+            true => ((value + spread).max(0.) * 16.).round().min(4095.),
             false => 0.,
         };
         let (x, y) = (s.offset.x, s.offset.y);
@@ -22088,8 +24450,36 @@ const BEHIND: wgpu::BlendState = {
 fn quad_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("quads"),
-        source: wgpu::ShaderSource::Wgsl(wgsl!("draw.wgsl").into()),
+        source: parsed_module(DRAW_MODULE, || wgsl!("draw.wgsl").into()),
     })
+}
+/// draw.wgsl as naga parsed it when zgx-gpu was built (build.rs).
+const DRAW_MODULE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/draw.naga"));
+/// The image effects' module (`image_effect_source`) parsed so.
+const IMAGE_EFFECTS_MODULE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/image_effects.naga"));
+/// A module parsed when zgx-gpu was built (`bytes`, build.rs), read back:
+/// a renderer starts without parsing its WGSL, about 7 million
+/// instructions an app (wgpu still validates it). One naga couldn't parse
+/// there (empty) is parsed from its `wgsl` here.
+fn parsed_module(
+    bytes: &[u8],
+    wgsl: impl FnOnce() -> std::borrow::Cow<'static, str>,
+) -> wgpu::ShaderSource<'static> {
+    match bincode::deserialize::<naga::Module>(bytes) {
+        Ok(module) => wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+        Err(_) => wgpu::ShaderSource::Wgsl(wgsl()),
+    }
+}
+/// A quad pipeline's fragment stage (draw.wgsl's).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// `basic`: `Shading::Basic`'s and `Shading::Opaque`'s.
+    Basic,
+    /// `fs_plain`: `Shading::Plain`'s.
+    Plain,
+    /// `shade`, a shadow's corner tiles too: `Shading::Full`'s, gradient
+    /// text's, and those of shadings whose own pipeline isn't there.
+    Full,
 }
 fn quad_pipeline(
     device: &wgpu::Device,
@@ -22097,8 +24487,9 @@ fn quad_pipeline(
     layout: &wgpu::PipelineLayout,
     blend: Option<wgpu::BlendState>,
     drawable: Option<wgpu::TextureFormat>,
-    basic: bool,
+    stage: Stage,
 ) -> wgpu::RenderPipeline {
+    let basic = stage == Stage::Basic;
     let all = wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4];
     // `basic` reads rect, uv, colour and options only.
     let basic_attributes = [all[0], all[1], all[2], all[4]];
@@ -22129,11 +24520,12 @@ fn quad_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             // Single-pass presentation draws with the full shader alone.
-            entry_point: Some(match (basic, drawable.is_some()) {
-                (true, true) => "fs_basic_both",
-                (true, false) => "fs_basic",
-                (false, true) => "fs_both",
-                (false, false) => "fs",
+            entry_point: Some(match (stage, drawable.is_some()) {
+                (Stage::Basic, true) => "fs_basic_both",
+                (Stage::Basic, false) => "fs_basic",
+                (_, true) => "fs_both",
+                (Stage::Plain, false) => "fs_plain",
+                (Stage::Full, false) => "fs",
             }),
             compilation_options: Default::default(),
             targets: if drawable.is_some() {
@@ -22345,14 +24737,22 @@ fn image_effect_quad(
         mask: NO_MASK,
     }
 }
+/// draw.wgsl without the quad pipelines' own stages (`wgsl::QUADS_OWN` on):
+/// what the modules built on it take (shader fills, layer shaders, blended
+/// layers, polylines, image effects), each parsed at its first use.
+const DRAW_SHARED: &str =
+    match wgsl!("draw.wgsl").split_at_checked(wgsl::shared_len(wgsl!("draw.wgsl"))) {
+        Some((shared, _)) => shared,
+        None => wgsl!("draw.wgsl"),
+    };
 /// The image effects' module: the quad shader (draw.wgsl), whose vertex
 /// stage, clip regions and shading they share, and image_effects.wgsl.
 pub(crate) fn image_effect_source() -> String {
-    format!("{}\n{}", wgsl!("draw.wgsl"), wgsl!("image_effects.wgsl"))
+    format!("{}\n{}", DRAW_SHARED, wgsl!("image_effects.wgsl"))
 }
 /// draw.wgsl's lines working out a box's corner, and what they become for
 /// continuous corners: a second `shade` that way, not a copy to keep in step.
-const CONTINUOUS_LINES: [(&str, &str); 6] = [
+const CONTINUOUS_LINES: [(&str, &str); 5] = [
     (
         wgsl_text!("   let distance=reach+min(max(q.x,q.y),0.)-radius;\n"),
         wgsl_text!(
@@ -22383,11 +24783,6 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
             "     let curved=continuous&&inner_radius>0.;\n     var inner=vec3f();\n     if curved {inner=corner_edge(box.zw*0.5-abs(centred(v.position.xy,box)),inner_radius,box.zw);}\n     var inside=select(length(max(iq,vec2f()))+min(max(iq.x,iq.y),0.)-inner_radius,inner.x,curved);\n     if across!=down&&!curved {\n       var radii=clamp(vec2(radius)-vec2(across,down),vec2f(),inner_cap);\n       radii=select(radii,vec2f(),vec2(min(radii.x,radii.y)<=0.));\n       let eq=iq-vec2(inner_radius)+radii;\n       inside=max(eq.x-radii.x,eq.y-radii.y);\n       if min(eq.x,eq.y)>0. {\n         if min(radii.x,radii.y)>0. {\n           let k0=length(eq/radii); let k1=length(eq/(radii*radii));\n           inside=k0*(k0-1.)/k1;\n         } else {inside=length(eq);}\n       }\n     }\n"
         ),
     ),
-    // `CALayer`'s ramp is a pixel across its gradient, however thin that is.
-    (
-        wgsl_text!("     let aa=max(slope.x+slope.y,0.5);\n"),
-        wgsl_text!("     let aa=select(max(slope.x+slope.y,0.5),slope.x+slope.y,continuous);\n"),
-    ),
     (
         wgsl_text!("     let hollow=select(0.,saturate(0.5-inside/aa),box.z>0.&&box.w>0.);\n"),
         wgsl_text!(
@@ -22395,8 +24790,10 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
         ),
     ),
     (
-        wgsl_text!("let aa=max(select(dx+dy,max(dx,dy),radius<=0.),0.5);"),
-        wgsl_text!("let aa=select(max(select(dx+dy,max(dx,dy),radius<=0.),0.5),dx+dy,continuous);"),
+        wgsl_text!("let aa=max(select(dx+dy,max(dx,dy),radius<=0.),min(0.5,1./viewport.z));"),
+        wgsl_text!(
+            "let aa=select(max(select(dx+dy,max(dx,dy),radius<=0.),min(0.5,1./viewport.z)),dx+dy,continuous);"
+        ),
     ),
 ];
 /// draw.wgsl's lines working out a box's corners, and what they become for
@@ -22525,26 +24922,21 @@ pub fn shader_modules() -> Vec<(&'static str, String)> {
 /// stage and clip regions they share, polyline.wgsl, and its filled areas
 /// (area.wgsl) where they draw on the GPU (`areas_on_gpu`).
 fn polyline_source(areas: bool) -> String {
-    let strokes = wgsl!("polyline.wgsl");
-    if areas {
-        return format!("{}\n{strokes}\n{}", wgsl!("draw.wgsl"), wgsl!("area.wgsl"));
-    }
-    // Without the branch to areas, not only their shader: FXC's optimizer
-    // still overflowed on a branch to a stub returning nothing, where the
-    // module without it compiles.
-    assert!(
-        strokes.contains(AREA_BRANCH),
-        "polyline.wgsl's branch to areas"
-    );
-    format!(
-        "{}\n{}",
-        wgsl!("draw.wgsl"),
-        strokes.replace(AREA_BRANCH, "")
+    wgsl::polyline_of(
+        DRAW_SHARED,
+        wgsl!("polyline.wgsl"),
+        areas.then_some(wgsl!("area.wgsl")),
+        AREA_BRANCH,
     )
 }
-/// The line of polyline.wgsl's `zgx_polyline` that hands an area to
-/// area.wgsl's `zgx_area`.
-const AREA_BRANCH: &str = wgsl_text!(" if v.shape.x>.5 {return zgx_area(v);}\n");
+/// `wgsl::AREA_BRANCH` as `wgsl!` writes it.
+const AREA_BRANCH: &str = wgsl_text!(wgsl::AREA_BRANCH);
+/// The polyline strokes' modules (`polyline_source`, without areas and
+/// with) parsed when zgx-gpu was built (build.rs).
+const POLYLINE_MODULES: [&[u8]; 2] = [
+    include_bytes!(concat!(env!("OUT_DIR"), "/polyline.naga")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/polyline_areas.naga")),
+];
 /// Whether a canvas's filled areas draw as quads (area.wgsl), for a device
 /// of `backends` compiling shaders with `compiler`. Not where FXC compiles
 /// them (Direct3D 12 without DXC): its optimizer recursed on area.wgsl until
@@ -22686,8 +25078,56 @@ fn blit_group(
 /// `ToPixelSnappedRect` takes it (an icon on a line whose top is a quarter
 /// point off at 2x is drawn whole, not straddling two rows).
 fn snap_origin(rect: [f32; 4], scale: f32) -> [f32; 4] {
-    let snap = |value: f32| (value * scale).round() / scale;
+    let snap = |value: f32| device_pixel(value, scale);
     [snap(rect[0]), snap(rect[1]), rect[2], rect[3]]
+}
+/// `value` (logical pixels) on the nearest whole device pixel at `scale`,
+/// a half rounding up, as Blink rounds a LayoutUnit (a 64th of a device
+/// pixel): taken to its nearest 64th first, so a place layout's float sums
+/// leave a hair short of a half pixel (394.49997 for Chrome's 394.5, at
+/// 1.75x) rounds as Chrome's does. (Both roundings at once: a 64th's
+/// nearest pixel, a half up, is the floor of it a half and a 128th on;
+/// floored without the libm call x86-64's baseline makes of `floor` or
+/// `round`, for every text's and image's origin each frame.) A call of
+/// its own: inlined into `render_flat`, its few instructions moved that
+/// function's code about and cost a scene drawing neither (fx-layer,
+/// +0.022%).
+#[inline(never)]
+fn device_pixel(value: f32, scale: f32) -> f32 {
+    floor_px(value * scale + (0.5 + 1. / 128.)) / scale
+}
+/// How far past the device pixel a text whose top is `y` is drawn from
+/// (`device_pixel`) its top lies, in 64ths (-32 up to 32): its lines rounded
+/// with it, once, as Chrome rounds a line's place on the page
+/// (`text::begin_line_phase`).
+#[inline]
+fn y_phase(y: f32, scale: f32) -> i8 {
+    // (Its top in whole 64ths: the pixel it rounds to, a half up, is the
+    // 64ths past a half below it, a mask.)
+    let top = y * scale * 64. + 0.5;
+    let whole = top as i32;
+    let top = whole - i32::from(top < whole as f32);
+    (((top + 32) & 63) - 32) as i8
+}
+/// The phases texts' lines were placed at, of those with a line part way
+/// into a device pixel, by renderer and node: kept apart from their shapes
+/// (`Shaped`), whose layout the frame's code is laid out around, and
+/// looked at before a frame only while there are any (`TEXT_PHASES_KEPT`).
+#[derive(Default)]
+struct TextPhases {
+    kept: std::cell::RefCell<FxHashMap<(usize, NodeId), i8>>,
+}
+thread_local! {
+    static TEXT_PHASES: TextPhases = TextPhases::default();
+    /// Whether `TEXT_PHASES` keeps a text: a frame's one look, and each
+    /// shaped text's (`keep_phase`), a load.
+    static TEXT_PHASES_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// `x.floor()` for a pixel coordinate (under 2^23), without a libm call.
+#[inline]
+fn floor_px(x: f32) -> f32 {
+    let whole = x as i32 as f32;
+    if x < whole { whole - 1. } else { whole }
 }
 fn snap_out(r: Rect, scale: f32) -> Rect {
     let x = (r.x * scale).floor() / scale;
@@ -23424,7 +25864,8 @@ fn merge_damage(damage: &[Rect], viewport: Rect, scale: f32) -> Vec<Rect> {
 pub type PlainGlyphs = (Vec<(CacheKey, f32, f32)>, Vec<Rect>, u64);
 /// Plain text's glyphs as a renderer at `scale` places them: each one's key
 /// and its pen position in device pixels from the text's origin (its box's,
-/// snapped to a device pixel), laid out by `cache` as layout measured it;
+/// snapped to a device pixel; on macOS its glyphs `phase` of one past that,
+/// `text_origin`), laid out by `cache` as layout measured it;
 /// then its underlines' boxes (`FontStyle::underline`), in points from
 /// there. For the software raster, to draw the glyphs the GPU draws where
 /// it does. `None` for text the prepared cache doesn't lay out
@@ -23440,14 +25881,26 @@ pub fn plain_glyph_places(
     wrap: f32,
     height: f32,
     scale: f32,
+    phase: f32,
 ) -> Option<PlainGlyphs> {
     if !prepared::TextCache::handles_plain(text, font_size) {
         return None;
     }
     let laid = cache.layout_plain(fonts, text, font_size, font, Some(wrap));
-    let glyphs = styled_glyphs(Vec::new(), laid.runs(Some(height)), scale, |_, _| 0);
+    let runs = laid.runs(Some(height));
+    let glyphs = text::without_line_phase(|| {
+        styled_glyphs::<false>(
+            Vec::new(),
+            runs,
+            scale,
+            1.,
+            phase,
+            text::sets_lines(font),
+            |_, _| (0, 0),
+        )
+    });
     let underlines = font.underline.map_or_else(Vec::new, |line| {
-        text::plain_underlines(laid.runs(Some(height)), font_size, line)
+        text::plain_underlines(laid.runs(Some(height)), font_size, line, scale)
             .into_iter()
             .map(|d| d.bounds)
             .collect()
@@ -23482,6 +25935,7 @@ pub fn rich_glyph_places(
     wrap: f32,
     height: f32,
     scale: f32,
+    phase: f32,
 ) -> RichGlyphs {
     let places = |glyphs: Vec<Glyph>| {
         glyphs
@@ -23489,28 +25943,43 @@ pub fn rich_glyph_places(
             .map(|g| (g.key, g.x, g.y, g.run))
             .collect()
     };
+    // Unread: rich text's lines are its runs' (`glyphs_of`).
+    let plain = zgx::text_layout::FontStyle::default();
     if prepared::TextCache::handles(rich) {
         let laid = cache.layout(fonts, rich, Some(wrap));
         let starts = laid.line_starts();
-        let glyphs = glyphs_of(
-            Vec::new(),
-            laid.runs(Some(height)),
-            &starts,
-            Some(rich),
-            scale,
-        );
-        let decorations = text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts);
+        let glyphs = text::without_line_phase(|| {
+            glyphs_of::<false>(
+                Vec::new(),
+                laid.runs(Some(height)),
+                &starts,
+                Some(rich),
+                scale,
+                1.,
+                phase,
+                None,
+                &plain,
+            )
+        });
+        let decorations =
+            text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts, scale);
         return (places(glyphs), decorations, Some(laid.key()));
     }
     let buffer = text::rich_buffer(fonts, rich, Some(wrap), Some(height));
-    let glyphs = glyphs_of(
-        Vec::new(),
-        buffer.layout_runs(),
-        &text::line_starts(&buffer),
-        Some(rich),
-        scale,
-    );
-    let decorations = text::rich_decorations(&buffer, rich, fonts);
+    let glyphs = text::without_line_phase(|| {
+        glyphs_of::<false>(
+            Vec::new(),
+            buffer.layout_runs(),
+            &text::line_starts(&buffer),
+            Some(rich),
+            scale,
+            1.,
+            phase,
+            None,
+            &plain,
+        )
+    });
+    let decorations = text::rich_decorations(&buffer, rich, fonts, scale);
     (places(glyphs), decorations, None)
 }
 /// After a frame that laid text out from `fonts` and `cache` without a
@@ -23960,6 +26429,98 @@ mod raster_step_tests {
 }
 
 #[cfg(test)]
+mod parsed_tests {
+    /// The modules built on draw.wgsl take it up to the quad pipelines'
+    /// own stages, and none of those: what they leave out is only `fs` and
+    /// the rest of those stages.
+    #[test]
+    fn shared_draw_leaves_out_the_quad_stages_alone() {
+        let all = wgsl!("draw.wgsl");
+        let own = &all[super::DRAW_SHARED.len()..];
+        assert!(all.starts_with(super::DRAW_SHARED));
+        assert!(own.starts_with(crate::wgsl::QUADS_OWN), "{own}");
+        for line in own.lines() {
+            assert!(
+                line.starts_with("@fragment fn fs")
+                    || line.starts_with("@vertex fn vs_basic")
+                    || line.starts_with("fn basic(")
+                    || line.starts_with("struct Basic ")
+                    || line.starts_with(' ')
+                    || line == "}",
+                "draw.wgsl's quad stages hold {line}"
+            );
+        }
+        for (_, source) in [
+            ("image effects", super::image_effect_source()),
+            (
+                "fill",
+                super::fill_source("fn fill(input:FillInput)->vec4<f32> { return vec4f(); }"),
+            ),
+            ("polylines", super::polyline_source(true)),
+        ] {
+            assert!(!source.contains(crate::wgsl::QUADS_OWN));
+            naga::front::wgsl::parse_str(&source).expect("parses without the quad stages");
+        }
+    }
+    /// The modules zgx-gpu parsed when built (`parsed_module`) are its WGSL
+    /// as naga parses it now.
+    #[test]
+    fn built_modules_are_their_wgsl_parsed() {
+        let modules = [
+            (super::DRAW_MODULE, wgsl!("draw.wgsl").to_owned()),
+            (super::IMAGE_EFFECTS_MODULE, super::image_effect_source()),
+            (super::POLYLINE_MODULES[0], super::polyline_source(false)),
+            (super::POLYLINE_MODULES[1], super::polyline_source(true)),
+        ];
+        for (bytes, source) in modules {
+            let module = naga::front::wgsl::parse_str(&source).expect("its WGSL parses");
+            assert!(!bytes.is_empty(), "parsed when built");
+            assert!(bincode::deserialize::<naga::Module>(bytes).is_ok());
+            assert_eq!(bincode::serialize(&module).expect("serializes"), bytes);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tilted_tests {
+    use super::{SUPERSAMPLED, tilted};
+    use std::f32::consts::FRAC_PI_2;
+    use zgx::scene::LocalTransform;
+    /// Turned off the right angles or skewed both ways, a layer rasterizes
+    /// finer; skewed along one axis, alone or turned by quarters, its rows
+    /// (or columns) stay the grid's and it rasterizes at its scale, as a
+    /// canvas label sheared across does (`canvas_text_transform`).
+    #[test]
+    fn a_layer_skewed_along_one_axis_rasterizes_at_its_scale() {
+        let local = |rotate: f32, skew: (f32, f32)| LocalTransform {
+            rotate,
+            skew,
+            ..LocalTransform::IDENTITY
+        };
+        let shear = 0.5_f32.atan();
+        for (rotate, skew) in [
+            (0., (shear, 0.)),
+            (0., (0., shear)),
+            (FRAC_PI_2, (shear, 0.)),
+            (-FRAC_PI_2, (0., shear)),
+        ] {
+            assert_eq!(tilted(&local(rotate, skew)), 1., "{rotate} {skew:?}");
+        }
+        for (rotate, skew) in [
+            (0., (shear, shear)),
+            (30_f32.to_radians(), (0., 0.)),
+            (30_f32.to_radians(), (shear, 0.)),
+        ] {
+            assert_eq!(
+                tilted(&local(rotate, skew)),
+                SUPERSAMPLED,
+                "{rotate} {skew:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod tile_atlas_tests {
     use super::{ATLAS_SLOT, ATLAS_SLOTS, atlas_texels, atlas_uv, canvas};
     #[test]
@@ -24283,7 +26844,12 @@ mod single_use_module_tests {
         single_use: bool,
     ) -> Vec<(bool, Vec<u8>)> {
         let module = match single_use {
-            true => super::single_use_module(device, "single use", SOURCE),
+            true => super::single_use_module(
+                device,
+                "single use",
+                SOURCE,
+                super::validated_module(SOURCE).unwrap(),
+            ),
             false => device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("as wgpu makes it"),
                 source: wgpu::ShaderSource::Wgsl(SOURCE.into()),
@@ -24537,6 +27103,31 @@ fn version_races_debug(version: u32) -> bool {
         version & 0xfff,
     );
     (major, minor, patch) < (1, 4, 345)
+}
+/// Held while an instance, its adapters and a device are made, where the
+/// Vulkan loader races across threads (`loader_races_debug`: before
+/// 1.4.345, Vulkan-Loader#1863): a device made while another thread listed
+/// adapters crashed in it (`vkCreateDevice`'s `vkGetDeviceProcAddr`), as
+/// renderers made on test threads at once did with Ubuntu 26.04's 1.4.341.
+/// `None` elsewhere, and in release builds, which never ask the loader (its
+/// `dlopen` cost every app's startup 100 KB of heap): renderers made on
+/// threads at once are tests'. For a device made beside the renderer's too,
+/// with its flags (`device_instance_flags`).
+#[doc(hidden)]
+pub fn device_making() -> Option<std::sync::MutexGuard<'static, ()>> {
+    static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    (cfg!(debug_assertions) && loader_races_debug())
+        .then(|| MAKING.lock().unwrap_or_else(|p| p.into_inner()))
+}
+/// The flags the renderer makes its instance with (`instance_flags`), less
+/// what the Vulkan loader races (`without_racing_debug`): for a device made
+/// beside it, as tests make one on threads at once, which in a debug build
+/// named its command buffers through a racing loader's debug-utils and
+/// crashed in it (Ubuntu 26.04's 1.4.341, `buffer_writes`).
+#[doc(hidden)]
+pub fn device_instance_flags() -> wgpu::InstanceFlags {
+    let flags = wgpu::InstanceDescriptor::new_without_display_handle().flags;
+    without_racing_debug(instance_flags(flags, !cfg!(debug_assertions)))
 }
 fn instance_flags(build: wgpu::InstanceFlags, release: bool) -> wgpu::InstanceFlags {
     let mut flags = build - wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL;
@@ -25443,14 +28034,20 @@ mod atlas_glyph_errors_tests {
                     run: 0,
                     x: 0.,
                     y,
+                    #[cfg(not(windows))]
+                    local: 0.,
                 })
                 .collect(),
             quads: Vec::new(),
             colored: false,
-            #[cfg(target_os = "macos")]
-            smoothing: None,
-            #[cfg(target_os = "macos")]
-            smoothed_for: None,
+            smoothing: UNKEYED,
+            smoothed_for: 0,
+            #[cfg(not(windows))]
+            phase: 0.,
+            #[cfg(not(windows))]
+            placed_at: f32::NAN,
+            #[cfg(not(windows))]
+            placed_whole: 0.,
             atlas_epoch: 0,
             last_used: 0,
             prepared: None,
@@ -28591,5 +31188,44 @@ mod geometry_budget_and_surface_tests {
             total_px < 300_000,
             "22-rect scroll frame collapsed to {total_px} px: {out:?}"
         );
+    }
+
+    #[test]
+    fn launch_font_cache_check_waits_for_scroll_and_full_rate_to_settle() {
+        let f = super::LAUNCH_FRAMES;
+        assert!(!super::should_run_launch_font_cache_check(
+            f - 1,
+            false,
+            false,
+            false
+        ));
+        // Mid-scroll or full-rate animation at frame == LAUNCH_FRAMES defers
+        // synchronous font stat() work so it never drops a 120 Hz scroll frame.
+        assert!(!super::should_run_launch_font_cache_check(
+            f, false, true, false
+        ));
+        assert!(!super::should_run_launch_font_cache_check(
+            f, false, false, true
+        ));
+        assert!(!super::should_run_launch_font_cache_check(
+            f + 200,
+            false,
+            true,
+            true
+        ));
+        // Fires once on the first calm frame after LAUNCH_FRAMES.
+        assert!(super::should_run_launch_font_cache_check(
+            f + 201,
+            false,
+            false,
+            false
+        ));
+        // Never repeats after running once (or after `trim()` ran it).
+        assert!(!super::should_run_launch_font_cache_check(
+            f + 202,
+            true,
+            false,
+            false
+        ));
     }
 }

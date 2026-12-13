@@ -169,7 +169,25 @@ SCENES = [
     ('micro-vscroll-variable-c', 'zgx-c', 'micro_c_bench', {'SCENE': 'vscroll-variable', 'OPS': '300',
                                                             'WARMUP': '50', 'RENDER': '0',
                                                             'READS': 'vscroll-variable'}),
+    # The three again with every element named (`IDS=named`: an id, marked
+    # as the Odin bindings mark one): what ids cost an app with no plugin
+    # owner, which should be nothing next to the cells above.
+    ('micro-state-c-ids', 'zgx-c', 'micro_c_bench', {'SCENE': 'state', 'OPS': '300', 'WARMUP': '50', 'RENDER': '0',
+                                                     'IDS': 'named', 'READS': 'IDS'}),
+    ('micro-vscroll-fixed-c-ids', 'zgx-c', 'micro_c_bench', {'SCENE': 'vscroll-fixed', 'OPS': '300', 'WARMUP': '50',
+                                                             'RENDER': '0', 'IDS': 'named', 'READS': 'IDS'}),
+    ('micro-vscroll-variable-c-ids', 'zgx-c', 'micro_c_bench', {'SCENE': 'vscroll-variable', 'OPS': '300',
+                                                                'WARMUP': '50', 'RENDER': '0', 'IDS': 'named',
+                                                                'READS': 'IDS'}),
     ('mount', 'zgx-script', 'mount_bench', {}),
+    # The same, 1,000 rows, with a native owner adding at an element the
+    # script lacks: every element built where owners add, none matching
+    # (each checks its origin and path), as an app with a plugin pays.
+    ('mount-composed', 'zgx-script', 'mount_bench', {'N': '1000', 'ONLY': 'luau', 'COMPOSE': 'unrelated',
+                                                     'READS': 'COMPOSE'}),
+    # The same, the first row wrapped (an owner's `wrap`) and unwrapped 20
+    # times, a frame each: the row moves into the wrap and back, kept.
+    ('mount-wrap', 'zgx-script', 'mount_bench', {'N': '1000', 'ONLY': 'luau', 'WRAPS': '20', 'READS': 'WRAPS'}),
     # The rows it publishes, made beforehand for every update, are the
     # bench's own and uncounted (`gate_marks`: cachegrind's client requests),
     # since 0.1.8; before, they were a quarter of the cell. Its allocator

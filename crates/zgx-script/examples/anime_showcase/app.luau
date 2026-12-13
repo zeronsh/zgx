@@ -151,6 +151,7 @@ return ui.column {
 	ui.row {
 		w_full = true,
 		h = 40,
+		shrink = 0,
 		items = "center",
 		justify = "center",
 		window_drag = true,

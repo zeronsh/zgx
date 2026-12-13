@@ -301,35 +301,33 @@ impl Chain {
                     (device.clone(), layout.clone(), target_format(pass.format));
                 let source = pass_source(&pass.source, inputs);
                 let slot = compile::start(here, move || {
-                    crate::fill_validates(&source)
-                        .then(|| {
-                            crate::shader_pipeline(&device, || {
-                                let module =
-                                    crate::single_use_module(&device, "shader pass", &source);
-                                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                                    label: Some("shader pass"),
-                                    layout: Some(&layout),
-                                    vertex: wgpu::VertexState {
-                                        module: &module,
-                                        entry_point: Some("zgx_pass_vertex"),
-                                        compilation_options: Default::default(),
-                                        buffers: &[],
-                                    },
-                                    primitive: Default::default(),
-                                    depth_stencil: None,
-                                    multisample: Default::default(),
-                                    fragment: Some(wgpu::FragmentState {
-                                        module: &module,
-                                        entry_point: Some("zgx_pass_fragment"),
-                                        compilation_options: Default::default(),
-                                        targets: &[Some(format.into())],
-                                    }),
-                                    multiview_mask: None,
-                                    cache: None,
-                                })
+                    crate::validated_module(&source).and_then(|module| {
+                        crate::shader_pipeline(&device, || {
+                            let module =
+                                crate::single_use_module(&device, "shader pass", &source, module);
+                            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                                label: Some("shader pass"),
+                                layout: Some(&layout),
+                                vertex: wgpu::VertexState {
+                                    module: &module,
+                                    entry_point: Some("zgx_pass_vertex"),
+                                    compilation_options: Default::default(),
+                                    buffers: &[],
+                                },
+                                primitive: Default::default(),
+                                depth_stencil: None,
+                                multisample: Default::default(),
+                                fragment: Some(wgpu::FragmentState {
+                                    module: &module,
+                                    entry_point: Some("zgx_pass_fragment"),
+                                    compilation_options: Default::default(),
+                                    targets: &[Some(format.into())],
+                                }),
+                                multiview_mask: None,
+                                cache: None,
                             })
                         })
-                        .flatten()
+                    })
                 });
                 Pass {
                     pipeline: compile::Compiled::Pending(slot),
@@ -657,26 +655,18 @@ impl GpuRenderer {
             textures,
         };
         let slot = compile::start(self.waits_for_shaders(), move || {
-            crate::fill_validates(&source)
-                .then(|| {
-                    Self::app_built(
-                        &device,
-                        backend,
-                        apps,
-                        &source,
-                        entry,
-                        app_layout,
-                        |vertex, fragment| match reading {
-                            true => {
-                                crate::blend_pipeline(&device, vertex, fragment, &layout, entry)
-                            }
-                            false => {
-                                crate::fill_pipeline(&device, vertex, fragment, &layout, entry)
-                            }
-                        },
-                    )
-                })
-                .flatten()
+            Self::app_built(
+                &device,
+                backend,
+                apps,
+                &source,
+                entry,
+                app_layout,
+                |vertex, fragment| match reading {
+                    true => crate::blend_pipeline(&device, vertex, fragment, &layout, entry),
+                    false => crate::fill_pipeline(&device, vertex, fragment, &layout, entry),
+                },
+            )
         });
         let pipelines = match reading {
             true => &mut self.blend_pipelines,

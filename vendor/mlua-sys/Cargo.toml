@@ -1,6 +1,6 @@
 [package]
 name = "zgx-mlua-sys"
-version = "0.13.1"
+version = "0.13.2"
 authors = ["Aleksandr Orlenko <zxteam@pm.me>"]
 rust-version = "1.88"
 edition = "2024"

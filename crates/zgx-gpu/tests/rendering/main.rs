@@ -3,6 +3,8 @@
 //! area, listed here.
 #[path = "../affine_images.rs"]
 mod affine_images;
+#[path = "../backdrop_blur_edges.rs"]
+mod backdrop_blur_edges;
 #[path = "../background_image.rs"]
 mod background_image;
 #[path = "../baseline_chrome.rs"]
@@ -33,14 +35,20 @@ mod corner_matches_appkit;
 mod corners_past_middle;
 #[path = "../decorations.rs"]
 mod decorations;
+#[path = "../device_text.rs"]
+mod device_text;
 #[path = "../dither.rs"]
 mod dither;
+#[path = "../edge_aa_device_pixel.rs"]
+mod edge_aa_device_pixel;
 #[path = "../edge_fade.rs"]
 mod edge_fade;
 #[path = "../effects.rs"]
 mod effects;
 #[path = "../every_shader.rs"]
 mod every_shader;
+#[path = "../fractional_edges.rs"]
+mod fractional_edges;
 #[path = "../gpu_views.rs"]
 mod gpu_views;
 #[path = "../growing_columns.rs"]
@@ -75,6 +83,8 @@ mod theme_switch;
 mod transforms;
 #[path = "../truncated_sizes.rs"]
 mod truncated_sizes;
+#[path = "../turned_layers.rs"]
+mod turned_layers;
 #[allow(clippy::module_inception)]
 #[path = "../view_painters.rs"]
 mod view_painters;

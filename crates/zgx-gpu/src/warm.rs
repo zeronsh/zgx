@@ -65,8 +65,8 @@ impl<T> Default for Warming<T> {
 /// the target's format: over and replacing, full and basic.
 pub(crate) struct Quads {
     pub(crate) shader: wgpu::ShaderModule,
-    pub(crate) full: wgpu::RenderPipeline,
-    pub(crate) full_clear: wgpu::RenderPipeline,
+    pub(crate) plain: wgpu::RenderPipeline,
+    pub(crate) plain_clear: wgpu::RenderPipeline,
     pub(crate) basic: wgpu::RenderPipeline,
     pub(crate) basic_clear: wgpu::RenderPipeline,
 }
@@ -75,12 +75,12 @@ impl Quads {
     pub(crate) fn make(device: &wgpu::Device, layout: &wgpu::PipelineLayout) -> Self {
         let shader = crate::quad_shader(device);
         let pipeline =
-            |blend, basic| crate::quad_pipeline(device, &shader, layout, blend, None, basic);
+            |blend, stage| crate::quad_pipeline(device, &shader, layout, blend, None, stage);
         Self {
-            full: pipeline(Some(crate::OVER), false),
-            full_clear: pipeline(None, false),
-            basic: pipeline(Some(crate::OVER), true),
-            basic_clear: pipeline(None, true),
+            plain: pipeline(Some(crate::OVER), crate::Stage::Plain),
+            plain_clear: pipeline(None, crate::Stage::Plain),
+            basic: pipeline(Some(crate::OVER), crate::Stage::Basic),
+            basic_clear: pipeline(None, crate::Stage::Basic),
             shader,
         }
     }

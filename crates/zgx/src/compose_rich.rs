@@ -578,6 +578,7 @@ pub(crate) fn link_items(
         items.push(
             crate::compose::menu_item("Open Link")
                 .id("link-open")
+                .untargeted()
                 .on_click(move || {
                     if let Some(platform) = &open
                         && guard.as_ref().is_none_or(|guard| (guard.0)(&opened))
@@ -590,6 +591,7 @@ pub(crate) fn link_items(
     items.push(
         crate::compose::menu_item("Copy Link")
             .id("link-copy")
+            .untargeted()
             .on_click(move || {
                 if let Some(platform) = &copy {
                     platform.0.set_clipboard_text(url.to_string());

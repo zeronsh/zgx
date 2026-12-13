@@ -41,6 +41,28 @@ pub fn probe_lua() {
         if defined || std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none() {
             println!("cargo:ndebug=1");
         }
+        // zgx patch: `ZGX_STATIC_CXX` (bindings/odin/build.sh's, on Linux)
+        // links the C++ runtime Luau needs statically: the compiler's own
+        // libstdc++.a, bundled into what links this crate, so a prebuilt
+        // library needs no libstdc++.so of the system it runs on.
+        println!("cargo:rerun-if-env-changed=ZGX_STATIC_CXX");
+        if std::env::var_os("ZGX_STATIC_CXX").is_some() {
+            let cxx = std::env::var("CXX").unwrap_or_else(|_| "c++".into());
+            let found = std::process::Command::new(&cxx)
+                .arg("-print-file-name=libstdc++.a")
+                .output()
+                .expect("ZGX_STATIC_CXX: the C++ compiler runs");
+            let path = std::path::PathBuf::from(String::from_utf8_lossy(&found.stdout).trim());
+            // A compiler without it prints the bare name back.
+            assert!(
+                path.is_absolute(),
+                "ZGX_STATIC_CXX: {cxx} has no libstdc++.a"
+            );
+            let dir = path.parent().expect("a file's directory");
+            println!("cargo:rustc-link-search=native={}", dir.display());
+            // SAFETY: a build script's one thread, before anything reads it.
+            unsafe { std::env::set_var("CXXSTDLIB", "static=stdc++") };
+        }
     }
     #[cfg(feature = "luau")]
     let artifacts = luau0_src::Build::new()

@@ -547,7 +547,7 @@ is forgotten in `db_mut`. zgx-text's `line_pitch_is_the_fonts_own`,
 `line_pitch_on_macos_is_chromes` check them.
 
 
-## A line's strut (zgx-cosmic-text 0.19.16)
+## A line's strut (zgx-cosmic-text 0.20.0)
 
 `LayoutRunIter::last_strut`: the ascent, descent and line height of the text
 of the line `next` last gave, its own (`max_ascent`, `max_descent`, its
@@ -564,8 +564,12 @@ any more would make every line larger and each copy of one longer.
 `FontSystem::set_platform_fallback` installs a platform's own choice of face
 for a character a run's face lacks; `FontFallbackIter` asks it after the
 run's family and before the fallback lists (`platform_face`), for the word's
-non-ASCII characters, once a character, weight and size
-(`FontSystem::platform_faces`, forgotten with the database). It gives a face
+non-ASCII characters, once a character, weight, size and run face
+(`FontSystem::platform_faces`, forgotten with the database). It is given the
+run's own face (the one its family's query picked; none for a family not
+installed), which the platform's search starts from, as Blink's does from
+the run's font: Core Text's cascade from an app's font differs from the
+system font's. It gives a face
 by PostScript name and file: the file is loaded if the database lacks it,
 and a variable face's named instance (Core Text's
 `.CJKSymbolsFallbackSC-Medium`) is found as the face it instances, in the
@@ -574,6 +578,18 @@ installs Core Text's on macOS (`core_text_fallback`). A run whose family has
 no face of its own takes its scripts' fallback from `first_fallback` only
 when the platform has no face for its characters, which go by characters,
 not scripts.
+
+Before the platform's own pick, `platform_face` tries the language's
+standard fonts (the `standard` given with it; Chrome's per-script
+`webkit.webprefs.fonts.standard.<script>`): Hiragino Kaku Gothic ProN for
+Japanese, Apple SD Gothic Neo for Korean, PingFang for Chinese. The language
+is the text's own where it says one (`FontFeatures::said_language`, `_han`
+from `lang` and not from a line's hint, which marks its guess `_hhn`,
+`HAN_HINTED`), else the font system's. `shape_run` notes it for each run
+beyond ASCII (`ShapeBuffer::said`), and the platform's picks are kept by it:
+a `lang="ja"` line in an English app is wholly Hiragino, as in Chrome,
+where its kanji took PingFang and its kana Core Text's own pick. Han
+saying no language takes Core Text's pick as before.
 
 A face with a `trak` table (and `STAT`, no `sbix`) is tracked: the table
 applies at the optical size (pixels) as harfrust's point size
@@ -604,3 +620,37 @@ after. Its image is the one `Render` draws, byte for byte (zgx-text's
 bitmap, thickened, slanted and pixel-font glyphs aren't kept. The map is
 made by the first glyph kept, holds at most 2,048 outlines, and is dropped
 by `SwashCache::release_hinted` (zgx-gpu's `trim`, a renderer at rest).
+
+Up to 32 shape plans are kept (`NUM_SHAPE_PLANS`), not 6, first made first
+dropped as before. A feed in several scripts, faces and feature sets (a chat
+in Latin, CJK, Cyrillic and Devanagari, with bold and code) uses about 94
+plans; with 6 kept its next words kept wanting the plans just pushed out,
+and zgx's startup bench made 600 (7% of its start). At 32 it makes 121 (64
+make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
+plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
+held 9 KB. `FontSystem::shape_plans_made` counts them for a test.
+
+## A common family at its nearest weight (zgx-cosmic-text 0.19.20)
+
+`Fallback::common_at_any_weight`: a fallback whose common families are a
+priority order (zgx-text's `SystemFallback`, fontconfig's `sans-serif`
+sort on Linux) has each family taken at its nearest weight when it lacks
+the weight asked for, before the next family is looked at. fontconfig, and
+Chrome's fallback on Linux through it, rank family before weight: a regular
+CJK character falls back to WenQuanYi Zen Hei, whose one face is medium,
+ahead of Droid Sans Fallback's regular. By default (`false`) a common
+family is taken only at the weight asked for, as before.
+
+## COLRv1 colour glyphs (`colr-v1`)
+
+With the `colr-v1` feature, a glyph of a colour font with a COLRv1 paint
+graph is painted from it (`colr_v1.rs`): skrifa walks the graph, tiny-skia
+paints it (linear, radial and sweep gradients, transforms, glyph and box
+clips, layers composited by their blend modes), unhinted, in the first
+palette, as Chrome paints it with Skia. swash draws only COLRv0, so Segoe
+UI Emoji (COLRv1 with flat v0 layers beside it for older renderers) came
+out flat where Chrome draws its gradients. A glyph without a v1 graph, or
+whose graph fails, is swash's as before. Both `swash_image` and
+`swash_image_transformed` take it, fake italic slant included. The 0.11
+tiny-skia dev-dependency, unused, is dropped for the 0.12 one zgx-gpu
+already has.

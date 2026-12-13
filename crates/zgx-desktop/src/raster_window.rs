@@ -55,6 +55,54 @@ pub(crate) fn software_adapter(name: &str, device_type: zgx_gpu::wgpu::DeviceTyp
         .any(|driver| name.contains(driver))
 }
 
+/// Whether a window would draw on the raster from its first frame: asked
+/// to, or (`Auto`) where every adapter is a software one
+/// (`zgx_gpu::software_only`), and opaque. Windows makes such a window with
+/// the surface of its own that softbuffer's copy lands in.
+#[cfg(any(windows, test))]
+pub(crate) fn raster_first(choice: RendererChoice, transparent: bool) -> bool {
+    !transparent
+        && match choice {
+            RendererChoice::Raster => true,
+            RendererChoice::Auto => zgx_gpu::software_only(),
+            RendererChoice::Gpu => false,
+        }
+}
+
+/// Whether the raster's frames show in `window`. On Windows softbuffer
+/// copies them into the window's surface (GDI), which a window made for
+/// DirectComposition alone (`WS_EX_NOREDIRECTIONBITMAP`) hasn't: there
+/// they'd show nothing, what is behind the window showing through it.
+pub(crate) fn raster_shows(window: &Window) -> bool {
+    #[cfg(windows)]
+    {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = window.window_handle() else {
+            return true;
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return true;
+        };
+        redirected(windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut _))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        true
+    }
+}
+/// Whether `hwnd` has a surface of its own for GDI to draw in: made
+/// without `WS_EX_NOREDIRECTIONBITMAP`.
+#[cfg(windows)]
+fn redirected(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongW, WS_EX_NOREDIRECTIONBITMAP,
+    };
+    // SAFETY: reads a window's style; a gone window reads 0.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    style & WS_EX_NOREDIRECTIONBITMAP.0 == 0
+}
+
 /// Whether `scene` holds what only the GPU renderer draws: a GPU view's
 /// frames, a layer shader. A raster window that comes to hold either goes
 /// to the GPU.
@@ -127,10 +175,13 @@ impl RasterWindow {
         self.raster.fonts_replaced();
     }
     /// At rest: the fonts Core Text drew glyphs with go, and the glyphs it
-    /// keeps with them, as the GPU renderer's trim lets them go.
+    /// keeps with them (DirectWrite's faces on Windows), as the GPU
+    /// renderer's trim lets them go.
     pub(crate) fn trim(&mut self) {
         #[cfg(target_os = "macos")]
         zgx_gpu::rest_core_text_glyphs();
+        #[cfg(windows)]
+        zgx_gpu::rest_direct_write_glyphs();
     }
     /// The window at rest (its idle trim): the text it shapes rests as a
     /// renderer's does (`Raster::rest`).
@@ -218,6 +269,54 @@ mod tests {
         assert!(needs_gpu(&scene));
         scene.set_layer_shader(node, None);
         assert!(!needs_gpu(&scene), "a node with its shader taken off");
+    }
+
+    #[test]
+    fn a_window_draws_on_the_raster_from_its_first_frame_as_asked() {
+        assert!(raster_first(RendererChoice::Raster, false));
+        assert!(!raster_first(RendererChoice::Raster, true), "transparent");
+        assert!(!raster_first(RendererChoice::Gpu, false));
+        assert_eq!(
+            raster_first(RendererChoice::Auto, false),
+            zgx_gpu::software_only()
+        );
+    }
+
+    /// A window made for DirectComposition alone has no surface the
+    /// raster's copy lands in; one made for the raster has.
+    #[cfg(windows)]
+    #[test]
+    fn the_raster_shows_only_in_a_redirected_window() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_EX_NOREDIRECTIONBITMAP,
+            WS_OVERLAPPEDWINDOW,
+        };
+        for (style, shows) in [
+            (WINDOW_EX_STYLE(0), true),
+            (WS_EX_NOREDIRECTIONBITMAP, false),
+        ] {
+            // SAFETY: a plain window of a system class, never shown.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    style,
+                    windows::core::w!("STATIC"),
+                    windows::core::w!(""),
+                    WS_OVERLAPPEDWINDOW,
+                    0,
+                    0,
+                    200,
+                    100,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap();
+            assert_eq!(redirected(hwnd), shows, "{style:?}");
+            // SAFETY: the window made above.
+            let _ = unsafe { DestroyWindow(hwnd) };
+        }
     }
 
     #[test]

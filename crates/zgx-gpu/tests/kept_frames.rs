@@ -525,7 +525,8 @@ fn a_box_moved_as_it_hides_or_changes_is_drawn_as_afresh() {
 
 /// Subtrees a frame splices into its kept frame (`splice`): a list whose
 /// rows are mounted and removed, a box whose opacity changes over what it
-/// holds and a panel recoloured under its children, beside a bar repainting
+/// holds (apart: over a fill of its own it would be a group, a layer, which
+/// draws the frame afresh) and a panel recoloured under its children, beside a bar repainting
 /// most of the window, so that frames draw from the kept frame. Static
 /// boxes keep the subtrees a small part of the window. Each frame as drawn
 /// afresh.
@@ -578,7 +579,6 @@ fn spliced(live: Signal<u32>) -> View {
                 .ml(240.)
                 .mt(184.)
                 .size(110., 70.)
-                .bg(Color(60, 80, 110, 255))
                 .reactive_style(move || Styles::new().opacity(0.4 + (fade.get() % 4) as f32 * 0.2))
                 .child(
                     text("faded")
