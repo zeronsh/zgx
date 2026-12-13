@@ -429,8 +429,24 @@ the window under the pointer) Shift with the wheel read as no Shift, and zgx
 scrolled down where browsers scroll across. Moves, buttons and both wheels now
 take Shift and Control from `wParam` (`update_mouse_modifiers` in
 `platform_impl/windows/event_loop.rs`; Alt and the Windows key are not in it,
-and are read as before). `a_wheel_with_shift_down_has_shift_without_focus`
+and are read as before). `a_wheel_and_a_press_are_read_from_their_messages`
 posts a wheel with `MK_SHIFT` to a hidden window.
+
+## Windows: a press is where its message says
+
+A button message carries its own position (`lParam`), but winit sent
+`MouseInput` alone, so an app pressed where the last `WM_MOUSEMOVE` had put
+the pointer. Windows makes `WM_MOUSEMOVE` lazily, when the queue is read, so
+a press queued after the cursor moved (`SetCursorPos` and synthesized input,
+as assistive tools and test drivers click, or a posted message) can come
+before any move: the UI Automation survey's click on zgx's password field
+focused the text view clicked before it, two runs in five. A button message
+whose position isn't the last one told now sends a `CursorMoved` there
+first (`send_button_position` in `platform_impl/windows/event_loop.rs`), as
+Win32's controls take a press's position from the message.
+`a_wheel_and_a_press_are_read_from_their_messages` then posts a press and release to the
+same hidden window with no move before them (one test: winit allows one
+event loop a process).
 
 
 ## X11: a pointer event's unchanged modifiers aren't worked out again
