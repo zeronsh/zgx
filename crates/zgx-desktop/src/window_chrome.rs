@@ -354,7 +354,9 @@ pub(crate) fn titlebar_area(
 }
 
 #[cfg(windows)]
-pub(crate) use win::{CaptionHost, blur_behind, fit_work_area, menu_theme, popup_blur_behind};
+pub(crate) use win::{
+    CaptionHost, any_button_down, blur_behind, fit_work_area, menu_theme, popup_blur_behind,
+};
 
 #[cfg(windows)]
 mod win {
@@ -1150,6 +1152,18 @@ mod win {
                 .find(|(window, _)| *window == hwnd)
                 .map(|(_, caption)| caption.clone())
         })
+    }
+
+    /// Whether a mouse button is held now, wherever its messages went
+    /// (the physical state, so swapped buttons don't matter).
+    pub(crate) fn any_button_down() -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+        };
+        [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+            .into_iter()
+            // SAFETY: reads the input state.
+            .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0)
     }
 
     fn scale(hwnd: HWND) -> f64 {
