@@ -88,15 +88,26 @@ pub struct PhysicalGlyph {
 }
 
 impl LayoutGlyph {
+    /// zgx: the flags of its key drawn at `scale`: with synthetic bold's
+    /// stroke for its size (`FAKE_BOLD_LEVEL`) where it is emboldened. For a
+    /// renderer making its keys itself, as `physical` makes them.
+    #[inline]
+    pub fn key_flags(&self, scale: f32) -> CacheKeyFlags {
+        // The stroke follows the size before the scale.
+        let _ = scale;
+        let flags = self.cache_key_flags;
+        if flags.contains(CacheKeyFlags::FAKE_BOLD) {
+            flags.with_fake_bold_level(self.font_size)
+        } else {
+            flags
+        }
+    }
+
     #[inline]
     pub fn physical(&self, offset: (f32, f32), scale: f32) -> PhysicalGlyph {
         let x_offset = self.font_size * self.x_offset;
         let y_offset = self.font_size * self.y_offset;
-        // zgx: synthetic bold's stroke follows the size before the scale.
-        let mut flags = self.cache_key_flags;
-        if flags.contains(CacheKeyFlags::FAKE_BOLD) {
-            flags = flags.with_fake_bold_level(self.font_size);
-        }
+        let flags = self.key_flags(scale);
 
         let (cache_key, x, y) = CacheKey::new(
             self.font_id,
