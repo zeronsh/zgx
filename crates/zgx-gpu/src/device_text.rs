@@ -345,6 +345,8 @@ impl GpuRenderer {
                     run: 0,
                     x: ix as f32,
                     y: iy as f32,
+                    // On a whole device pixel (`ix`).
+                    local: 0.,
                 };
                 let cached = glyph_quad(&placed, entry, scale, self.atlas_size, color);
                 // (A colour glyph's own colours, as `COLOR_GLYPH` says.)

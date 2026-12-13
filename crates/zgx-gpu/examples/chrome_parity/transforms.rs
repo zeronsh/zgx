@@ -163,6 +163,7 @@ fn build(
         view,
         html,
         ids,
+        after_mount: None,
     }
 }
 /// `html`'s top element with `extra` appended to its style.
