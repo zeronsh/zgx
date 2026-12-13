@@ -42,6 +42,17 @@ pub enum FlexWrap {
     /// More lines as needed, each before the last (`wrap-reverse`).
     Reverse,
 }
+/// What a box's width and height measure (CSS `box-sizing`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoxSizing {
+    /// The box to its border's outer edge, zgx's (`border-box`).
+    #[default]
+    BorderBox,
+    /// Its content alone, its padding and border outside them
+    /// (`content-box`).
+    ContentBox,
+}
 /// How a container spaces its lines across its axis (CSS
 /// `align-content`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
