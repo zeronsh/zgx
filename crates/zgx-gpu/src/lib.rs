@@ -3763,9 +3763,10 @@ struct SlotRecord {
 struct KeptBlur {
     /// The atlas's writes once its passes ran (`GpuRenderer::blur_writes`).
     writes: u64,
-    /// How many quads lay beneath it, and the first, middle and last: a
-    /// glance, before `quads` are compared.
-    glance: Option<(usize, [Quad; 3])>,
+    /// How many quads lay beneath it, and where the first, middle and last
+    /// lay: a glance, before `quads` are compared (their places alone, not
+    /// whole quads copied each frame a scroll moves them).
+    glance: Glance,
     /// Whether what follows is the frame's that wrote the atlas.
     whole: bool,
     /// The quads beneath it, and the draws they and the fade's bands made
@@ -3777,6 +3778,9 @@ struct KeptBlur {
     /// Its plan's records and slots, as the passes read them.
     plan: Vec<u8>,
 }
+/// How many quads lie beneath a blur, and the places of the first, middle
+/// and last (`KeptBlur::glance`).
+type Glance = Option<(usize, [[f32; 4]; 3])>;
 /// `plan`'s records and slots, and each slot's texels, as bytes.
 fn plan_bytes(plan: &BlurPlan) -> Vec<u8> {
     let mut bytes = bytemuck::cast_slice::<BlurRecord, u8>(&plan.blurs).to_vec();
@@ -16529,7 +16533,12 @@ impl GpuRenderer {
         let end = draws
             .get(*at)
             .map_or(quads.len(), |draw| draw.start as usize);
-        let glance = (end > 0).then(|| (end, [quads[0], quads[end / 2], quads[end - 1]]));
+        let glance = (end > 0).then(|| {
+            (
+                end,
+                [quads[0].rect, quads[end / 2].rect, quads[end - 1].rect],
+            )
+        });
         let quiet = quiet
             && !self.in_layer
             && self.backdrop.is_none()
@@ -16543,7 +16552,7 @@ impl GpuRenderer {
             && stats.scroll_copies == 0
             && stats.effect_passes == 0
             && !self.views.as_deref().is_some_and(viewport::Views::drew);
-        let seen = |a: &Option<(usize, [Quad; 3])>, b: &Option<(usize, [Quad; 3])>| match (a, b) {
+        let seen = |a: &Glance, b: &Glance| match (a, b) {
             (Some((n, a)), Some((m, b))) => {
                 n == m && bytemuck::bytes_of(a) == bytemuck::bytes_of(b)
             }
