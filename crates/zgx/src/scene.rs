@@ -2271,9 +2271,12 @@ struct Node {
     image_mask: Option<Box<ImageMask>>,
     /// Its layer shader and clip of children at its corners (`PaintFlags`).
     paint_flags: PaintFlags,
-    /// Whether a mask, a layer shader or a blend mode makes it a layer
-    /// (`effect_layer` asks every node walked: one test, not three).
-    layered: bool,
+    /// What makes it a layer, as bits: a mask, a layer shader or a blend
+    /// mode (`Node::LAYERED`, `relayer`), and its effects (`Node::FILTERED`,
+    /// `Effects::paints_layer`, kept as they are written: `filter_changing`).
+    /// `effect_layer` asks every node walked: one test, not four of its
+    /// effects and three of the rest.
+    layers: u8,
     /// How it mixes with its backdrop (`Scene::set_blend`): a layer unless
     /// `Normal`.
     blend: BlendMode,
@@ -2744,21 +2747,30 @@ impl Node {
     /// Whether it composites through a content blur or a colour filter
     /// (`Effects::paints_layer`).
     fn filtered(&self) -> bool {
-        self.effects.paints_layer()
+        self.layers & Self::FILTERED != 0
     }
+    /// Whether a mask, a layer shader or a blend mode (or a text gradient or
+    /// drop shadow) makes it a layer (`relayer`).
+    fn layered(&self) -> bool {
+        self.layers & Self::LAYERED != 0
+    }
+    /// `layers`' bits.
+    const LAYERED: u8 = 1;
+    const FILTERED: u8 = 2;
     /// Whether it paints as a layer for an effect on its content: a content
-    /// blur, a mask, a layer shader or a blend mode.
+    /// blur or colour filter, a mask, a layer shader or a blend mode.
     fn effect_layer(&self) -> bool {
-        self.filtered() || self.layered
+        self.layers != 0
     }
     /// Works `layered` out again after its mask, layer shader, blend, text
     /// gradient or drop shadow (`extra`: either, `Scene::set_text_gradient`,
     /// `Scene::set_drop_shadow`) changes.
     fn relayer(&mut self, extra: bool) {
-        self.layered = self.image_mask.is_some()
+        let layered = self.image_mask.is_some()
             || self.layer_shaded()
             || self.blend != BlendMode::Normal
             || extra;
+        self.layers = (self.layers & !Self::LAYERED) | u8::from(layered);
     }
     fn set_local(&mut self, transform: LocalTransform) {
         match &mut self.local {
@@ -4222,7 +4234,7 @@ impl Scene {
                     local: None,
                     image_mask: None,
                     paint_flags: PaintFlags::None,
-                    layered: false,
+                    layers: 0,
                     blend: BlendMode::Normal,
                     clip_inset: None,
                     shader_uniforms: None,
@@ -5170,7 +5182,7 @@ impl Scene {
     /// node's paint would show; `None` when it can't, or nothing shows.
     pub fn plain_box(&self, id: NodeId) -> Option<Rect> {
         let plain = |node: &Node| {
-            !node.layered && !node.filtered() && !node.transformed() && own_visible(&node.style)
+            !node.layered() && !node.filtered() && !node.transformed() && own_visible(&node.style)
         };
         let unchanged = |effects: Effects| {
             Effects {
@@ -9304,7 +9316,7 @@ impl Scene {
             local: None,
             image_mask: None,
             paint_flags: PaintFlags::None,
-            layered: false,
+            layers: 0,
             blend: BlendMode::Normal,
             clip_inset: None,
             shader_uniforms: None,
@@ -11569,18 +11581,7 @@ impl Scene {
         if !same_area {
             self.damage_subtree_with(id, &mut context);
         }
-        let old_filter = self.node(id).filtered();
-        if old_filter != effects.paints_layer() {
-            if old_filter {
-                self.filtered.set(self.filtered.get() - 1);
-            } else {
-                // A layer from now on: its texture outlives a blur back at 0.
-                self.filtered.set(self.filtered.get() + 1);
-                if !std::mem::replace(&mut self.node_mut(id).promoted, true) {
-                    self.promoted_count += 1;
-                }
-            }
-        }
+        self.filter_changing(id, &effects);
         self.node_mut(id).effects = effects;
         self.damage_subtree_with(id, &mut context);
         self.invalidate(id, COMPOSITE);
@@ -11993,8 +11994,11 @@ impl Scene {
     /// Bookkeeping between a node's old damage and its new effects.
     #[inline(always)]
     fn filter_changing(&mut self, id: NodeId, effects: &Effects) {
-        let old_filter = self.node(id).filtered();
-        if old_filter != effects.paints_layer() {
+        let filter = effects.paints_layer();
+        let node = self.node_mut(id);
+        let old_filter = node.filtered();
+        node.layers = (node.layers & !Node::FILTERED) | (u8::from(filter) * Node::FILTERED);
+        if old_filter != filter {
             if old_filter {
                 self.filtered.set(self.filtered.get() - 1);
             } else {
@@ -13553,7 +13557,7 @@ impl Scene {
         let (transform, bounds, clip, placement) =
             self.descend_of(id, node, parent, parent_clip, placement);
         // Inside a layer it starts, nothing cuts its own paint.
-        let (own, painted) = match node.layered && node.layer_shaded() {
+        let (own, painted) = match node.layered() && node.layer_shaded() {
             // A layer shader paints its box, a box of no colour too (as a
             // backdrop blur does: `painted_of`), cut by the clips around it.
             true => (parent_clip, node.effects.blur_radius.max(1.)),
@@ -13629,7 +13633,7 @@ impl Scene {
             }
         }
         let (transform, bounds, clip, placement) = self.descend(id, parent, parent_clip, placement);
-        let (own, painted) = match node.layered && node.layer_shaded() {
+        let (own, painted) = match node.layered() && node.layer_shaded() {
             true => (parent_clip, node.effects.blur_radius.max(1.)),
             false => (
                 match self.paints_past_clip(id) {
@@ -13672,7 +13676,7 @@ impl Scene {
     ) -> (Transform, Rect, Option<Rect>, Option<Placement>) {
         // A drop shadow spreads what its layer paints too (`set_drop_shadow`),
         // as a layer shader's bleed does.
-        let spreads = match node.layered {
+        let spreads = match node.layered() {
             true => self.layer_spread(id),
             false => None,
         };
@@ -16874,7 +16878,7 @@ impl Scene {
             && clip_axes(&node.style) == (false, false)
             && !fades(&node.style)
             && !node.style.fade_overflow
-            && !node.layered
+            && !node.layered()
             && self.transformed + self.filtered.get() == 0
     }
     /// `resized_in_place` for the grid's walk, its corner compared by the
@@ -16887,7 +16891,7 @@ impl Scene {
         self.transformed + self.filtered.get() == 0
             && matches!(node.kind, NodeKind::Container(_))
             && node.effects.blur_radius <= 0.
-            && !node.layered
+            && !node.layered()
             && clip_axes(style) == (false, false)
             // Fading nothing: any band set, whatever its value, is taken for
             // a fade.
