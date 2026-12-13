@@ -266,3 +266,29 @@ fn a_words_pieces_are_uax_breaks_blink_keeps() {
         }
     }
 }
+
+/// Every byte at every place of a word of letters, up to 24 long: the scan
+/// a word new to the word cache takes first (eight bytes at a time) flags it
+/// just where a byte is past ASCII or a mark Blink keeps a line whole after,
+/// so a word of letters goes straight to the shaper, and no path or inline
+/// box ever does.
+#[test]
+fn a_new_word_is_flagged_just_where_a_byte_is_past_ascii_or_a_mark() {
+    let flagged = cosmic_text::word_may_hold_box_or_pieces;
+    for n in 0..=24 {
+        let letters: Vec<u8> = (0..n).map(|i| b'a' + (i % 26) as u8).collect();
+        assert!(!flagged(std::str::from_utf8(&letters).unwrap()));
+        for at in 0..n {
+            for b in 0..=0x7F_u8 {
+                let mut word = letters.clone();
+                word[at] = b;
+                let word = std::str::from_utf8(&word).unwrap();
+                let mark = matches!(b, b'!' | b'/' | b'|' | b'}');
+                assert_eq!(flagged(word), mark, "{word:?}");
+            }
+            let mut word = letters.clone();
+            word.splice(at..=at, "\u{FFFC}".bytes());
+            assert!(flagged(std::str::from_utf8(&word).unwrap()));
+        }
+    }
+}
