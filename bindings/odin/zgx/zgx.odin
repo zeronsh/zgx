@@ -326,6 +326,32 @@ radial_prop :: proc(s: Style, r: Radial_Gradient) -> Prop {
 		c = u64(uintptr(shape)),
 	}
 }
+// A background layer (`bg_layers`), the first on top: a linear gradient
+// at a CSS angle through `stops`, or else the image at the path
+// `bg_image`; and the box's other background styles for it in CSS's
+// syntax ("40px auto", "right 10px bottom", "no-repeat", "padding-box",
+// "fixed"), each left empty for the box's own (`bg_size`...) or CSS's
+// default.
+Background_Layer :: struct {
+	angle:                                                f32,
+	stops:                                                []Gradient_Stop,
+	bg_image:                                             string,
+	bg_size, bg_position, bg_repeat, bg_clip, bg_origin: string,
+	bg_attachment:                                        string,
+}
+// Layers and their stops copied to the temp allocator, live until the
+// tree is mounted (their texts must live as long).
+@(private)
+layers_prop :: proc(s: Style, layers: []Background_Layer) -> Prop {
+	copied := make([]Background_Layer, len(layers), context.temp_allocator)
+	for layer, i in layers {
+		copied[i] = layer
+		stops := make([]Gradient_Stop, len(layer.stops), context.temp_allocator)
+		copy(stops, layer.stops)
+		copied[i].stops = stops
+	}
+	return {prop = u16(s), tag = TAG_LAYERS, a = u64(uintptr(raw_data(copied))), b = u64(len(copied))}
+}
 @(private)
 shadows_prop :: proc(s: Style, shadows: []Shadow) -> Prop {
 	copied := make([]Shadow, len(shadows), context.temp_allocator)
@@ -785,8 +811,15 @@ row_tree :: proc(row: proc(r: Row) -> Node, r: Row, out: ^Raw_Tree) {
 		clear(&b.kids)
 		clear(&b.staged)
 	}
+	// What `use_state` and the rest make in it, its root's to let go of.
+	mark := len(owned)
+	builds += 1
 	root := row(r)
+	builds -= 1
 	assert(int(root) == len(b.nodes) - 1, "zgx: a row returns the last element it wrote")
+	if len(owned) > mark {
+		hold_owned(mark)
+	}
 	out^ = {
 		nodes     = raw_data(b.nodes),
 		nodes_len = uint(len(b.nodes)),
@@ -1483,6 +1516,12 @@ swipe :: proc(h: Headless, s: string, forward := false) -> bool {
 // lets go there.
 drag_to :: proc(h: Headless, from, to: string) -> bool {
 	return zgx_headless_drag_text(Raw_Headless(h), raw_data(from), uint(len(from)), raw_data(to), uint(len(to)))
+}
+// Drags from the text showing exactly `from` to (`x`, `y`) and lets go
+// there: outside the interface, over none of the app's windows, as a tab
+// is torn off.
+drag_out :: proc(h: Headless, from: string, x, y: f32) -> bool {
+	return zgx_headless_drag_out(Raw_Headless(h), raw_data(from), uint(len(from)), x, y)
 }
 // Where the text showing exactly `s` is laid out (`up` levels above it: 1,
 // the button a label is in), as x, y, width and height.

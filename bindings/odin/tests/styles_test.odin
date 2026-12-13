@@ -106,8 +106,20 @@ text_styles_reach_layout_and_build :: proc(t: ^testing.T) {
 		ui.div({
 			ui.w(20), ui.h(20), ui.cursor("pointer"), ui.blend("multiply"), ui.border(1), ui.border_style("dashed"),
 			ui.corner_curve("continuous"), ui.geometry("circle"), ui.bg_image("missing.png"), ui.bg_fit("cover"),
+			ui.bg_clip("padding-box"), ui.bg_origin("content-box"),
+			ui.bg_size("40px auto"), ui.bg_position("right 10px top"), ui.bg_repeat("space round"),
+			ui.bg_attachment("fixed"),
+			ui.bg_layers(
+				{angle = 90, stops = {{0, ui.rgb(0xff0000)}, {1, ui.rgb(0x0000ff)}}, bg_size = "20px 20px", bg_repeat = "no-repeat"},
+				{bg_image = "missing.png", bg_position = "center", bg_attachment = "local"},
+			),
 			ui.fit("contain"), ui.image_rendering("pixelated"), ui.decode("async"),
 		}),
+		ui.div({
+			ui.w(40), ui.h(40), ui.border(8), ui.border_image("missing.png"),
+			ui.border_image_slice("30 fill"), ui.border_image_width("1 12px"), ui.border_image_repeat("round stretch"),
+		}),
+		ui.div({ui.w(40), ui.h(40), ui.border(8), ui.border_image(90, {0, ui.rgb(0xff0000)}, {1, ui.rgb(0x0000ff)})}),
 		ui.div({ui.display("contents"), ui.text({"inside contents"})}),
 		ui.text({ui.font_features("tnum"), ui.lang("en"), "12 345"}),
 	}))

@@ -18,9 +18,22 @@
 //! and, for text, each line's baseline and each character's left edge (by
 //! its index in the text). Each page, opened at `#geometry`, writes the same
 //! from Chrome's layout; `run.py` compares the two.
+#[path = "chrome_parity/apps.rs"]
+mod apps;
+#[path = "chrome_parity/colors.rs"]
+mod colors;
+#[path = "chrome_parity/controls.rs"]
+mod controls;
+#[path = "chrome_parity/motion.rs"]
+mod motion;
+#[path = "chrome_parity/scrollbars.rs"]
+mod scrollbars;
 #[path = "chrome_parity/svg.rs"]
 mod svg;
+#[path = "chrome_parity/svg_icons.rs"]
+mod svg_icons;
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use zgx::canvas::GradientStop;
@@ -28,16 +41,25 @@ use zgx::compose::prelude::*;
 use zgx::decoration::Corners;
 use zgx::scene::{BlendMode, BoxShadow, Color, Insets, Transform};
 use zgx::widgets::Ui;
+#[cfg(not(target_arch = "wasm32"))]
 use zgx_gpu::GpuRenderer;
 
+#[path = "chrome_parity/backgrounds.rs"]
+mod backgrounds;
 #[path = "chrome_parity/borders.rs"]
 mod borders;
 #[path = "chrome_parity/clips.rs"]
 mod clips;
 #[path = "chrome_parity/filters.rs"]
 mod filters;
+#[path = "chrome_parity/groups.rs"]
+mod groups;
+#[path = "chrome_parity/scaled.rs"]
+mod scaled;
 #[path = "chrome_parity/text_breadth.rs"]
 mod text_breadth;
+#[path = "chrome_parity/transforms.rs"]
+mod transforms;
 
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
 /// Geist's regular alone, renamed (`Geist Single`, its ASCII): a family of one
@@ -47,6 +69,7 @@ const INK: Color = Color(24, 24, 27, 255);
 const BLUE: Color = Color(37, 99, 235, 255);
 const PAPER: Color = Color(255, 255, 255, 255);
 const NIGHT: Color = Color(17, 24, 39, 255);
+const GREY: Color = Color(156, 163, 175, 255);
 const PANGRAM: &str = "Sphinx of black quartz, judge my vow 4,096";
 const PARAGRAPH: &str = "Retained views lay out once and repaint only what changed, so an idle window does no work at all while it waits.";
 
@@ -55,17 +78,35 @@ mod outlines;
 #[path = "chrome_parity/shadows.rs"]
 mod shadows;
 
-struct Scene {
-    name: &'static str,
-    category: &'static str,
-    width: f32,
-    height: f32,
+pub(crate) struct Scene {
+    pub(crate) name: &'static str,
+    pub(crate) category: &'static str,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
     ground: Color,
-    view: View,
+    pub(crate) view: View,
     /// The elements in the page's body, each placed absolutely.
     html: String,
     /// The ids given to elements in both, whose geometry is compared.
     ids: Vec<String>,
+    /// What the scene does once mounted and laid out, before it is drawn
+    /// (`Scene::after_mount`): to its views in zgx, found by id in the
+    /// handle (focus a field, select its text), and in Chrome's page, as a
+    /// script run at the end of its body (`el.focus()`).
+    after_mount: Option<(AfterMount, &'static str)>,
+}
+/// A scene's step after mounting, in zgx (`Scene::after_mount`).
+type AfterMount = fn(&mut Ui, &zgx::compose::ViewHandle);
+impl Scene {
+    /// The scene with `zgx` run on its mounted views and `script` in Chrome's
+    /// page, each after mounting and before the scene is drawn and measured:
+    /// a focused field, a selection, a caret.
+    fn after_mount(self, zgx: AfterMount, script: &'static str) -> Self {
+        Self {
+            after_mount: Some((zgx, script)),
+            ..self
+        }
+    }
 }
 
 fn css(c: Color) -> String {
@@ -108,6 +149,7 @@ fn scene(
         view,
         html,
         ids,
+        after_mount: None,
     }
 }
 /// A solid box, filled `fill`, rounded `radius`.
@@ -264,6 +306,83 @@ fn radial_brush(
             center.0 * 100.,
             center.1 * 100.
         )),
+    )
+}
+/// SVG `body` drawn in the box at (`x`, `y`), `w` by `h`, in its own
+/// coordinates: in the box, which Chrome puts at whole device pixels as it
+/// does any box's background.
+fn svg_in((_, _, w, h): (f32, f32, f32, f32), style: &str, body: &str) -> String {
+    format!(
+        "<div style=\"{style}\"><svg width=\"{w}\" height=\"{h}\" style=\"display:block\">{body}</svg></div>"
+    )
+}
+/// A box with a linear brush from `from` to `to` (in the box's own
+/// coordinates, past its edges too), as an SVG gradient in user space: its
+/// ends where they are drawn, not CSS's line through the box's middle.
+fn linear_points(
+    (x, y, w, h): (f32, f32, f32, f32),
+    from: (f32, f32),
+    to: (f32, f32),
+    stops: &[(f32, Color)],
+) -> (View, String) {
+    let (v, s) = placed(x, y, w, h);
+    let (list, _) = stop_list(stops);
+    let brush = Brush::linear(
+        zgx::canvas::Point::new(from.0, from.1),
+        zgx::canvas::Point::new(to.0, to.1),
+        list,
+    )
+    .unwrap();
+    let svg_stops: String = stops
+        .iter()
+        .map(|&(o, c)| format!("<stop offset=\"{o}\" stop-color=\"{}\"/>", css(c)))
+        .collect();
+    (
+        v.bg_fill(brush),
+        svg_in(
+            (x, y, w, h),
+            &s,
+            &format!(
+                "<defs><linearGradient id=\"lg{x}-{y}\" gradientUnits=\"userSpaceOnUse\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\">{svg_stops}</linearGradient></defs><rect width=\"{w}\" height=\"{h}\" fill=\"url(#lg{x}-{y})\"/>",
+                from.0, from.1, to.0, to.1
+            ),
+        ),
+    )
+}
+/// A box of slash stripes (`Brush::Slash`): `foreground` where x + y, in
+/// the box, modulo `spacing` is under `width`, over `background`. Each
+/// stripe is its own polygon in the page, so Chrome antialiases its edges
+/// as any drawn edge (a pattern's tiles could seam at a fractional scale).
+fn slash(
+    (x, y, w, h): (f32, f32, f32, f32),
+    (spacing, width): (f32, f32),
+    foreground: Color,
+    background: Color,
+) -> (View, String) {
+    let (v, s) = placed(x, y, w, h);
+    let mut bands = String::new();
+    let mut k = 0.;
+    while k * spacing < w + h {
+        let (a, b) = (k * spacing, k * spacing + width);
+        bands.push_str(&format!("<polygon points=\"{a},0 {b},0 0,{b} 0,{a}\"/>"));
+        k += 1.;
+    }
+    (
+        v.bg_fill(Brush::Slash {
+            background,
+            foreground,
+            spacing,
+            width,
+        }),
+        svg_in(
+            (x, y, w, h),
+            &s,
+            &format!(
+                "<rect width=\"{w}\" height=\"{h}\" fill=\"{}\"/><g fill=\"{}\">{bands}</g>",
+                css(background),
+                css(foreground)
+            ),
+        ),
     )
 }
 /// A box rounded `radius` with a conic gradient about `center` (fractions
@@ -717,6 +836,48 @@ fn scenes() -> Vec<Scene> {
                     (0.5, 0.5),
                     &[(0., red), (0.25, PAPER), (0.5, BLUE), (0.75, PAPER), (1., green)],
                 ),
+            ],
+        ),
+        // Linear brushes between two points of the box, some past its
+        // edges: where the gradient runs, not only its angle.
+        scene(
+            "paint_linear_points",
+            "paint",
+            (360., 130.),
+            PAPER,
+            vec![
+                linear_points((10., 10., 100., 50.), (10., 0.), (90., 0.), &[(0., red), (1., BLUE)]),
+                linear_points(
+                    (130., 10., 100., 50.),
+                    (20., 10.),
+                    (80., 45.),
+                    &[(0., red), (0.5, PAPER), (1., BLUE)],
+                ),
+                linear_points(
+                    (250., 10., 100., 110.),
+                    (50., 100.),
+                    (60., 5.),
+                    &[(0., NIGHT), (1., Color(250, 204, 21, 255))],
+                ),
+                linear_points(
+                    (10., 70., 220., 50.),
+                    (-30., -20.),
+                    (240., 60.),
+                    &[(0., BLUE), (0.3, Color(236, 72, 153, 255)), (1., Color(250, 204, 21, 255))],
+                ),
+            ],
+        ),
+        // Slash stripes, wide and narrow, a stripe as wide as its gap and
+        // one of two pixels: every edge antialiased as a drawn one.
+        scene(
+            "paint_slash",
+            "paint",
+            (360., 130.),
+            PAPER,
+            vec![
+                slash((10., 10., 100., 110.), (10., 4.), red, PAPER),
+                slash((125., 10., 110., 110.), (16., 8.), BLUE, Color(244, 244, 245, 255)),
+                slash((250., 10., 100., 110.), (7., 2.), NIGHT, Color(250, 204, 21, 255)),
             ],
         ),
         scene(
@@ -1250,15 +1411,72 @@ fn scenes() -> Vec<Scene> {
             }
             chips_scene
         },
+        // A focused field, its caret after its text: focused once mounted
+        // (`Scene::after_mount`), as a script focuses Chrome's.
+        scene(
+            "field_caret",
+            "editing",
+            (240., 56.),
+            PAPER,
+            vec![(
+                component(|cx| text_input("Name", cx.state("Retained views".to_string())))
+                    .absolute()
+                    .left(10.)
+                    .top(10.)
+                    .w(220.)
+                    .h(36.)
+                    .px(8.)
+                    .bg(PAPER)
+                    .border(1.)
+                    .border_color(GREY)
+                    .rounded(4.)
+                    .focus(|s| s.border_color(GREY))
+                    .font_family("Geist")
+                    .text_size(16.)
+                    .text_color(INK),
+                format!(
+                    "<div style=\"position:absolute;left:10px;top:10px;width:220px;height:36px\"><input value=\"Retained views\" style=\"box-sizing:border-box;width:100%;height:100%;margin:0;padding:0 8px;background:#fff;border:1px solid {};border-radius:4px;outline:none;font:400 16px Geist;color:{}\"></div>",
+                    css(GREY),
+                    css(INK)
+                ),
+            )],
+        )
+        .after_mount(
+            |ui, handle| {
+                let field = handle.find("0").expect("the field");
+                ui.input.focus(&ui.scene, Some(field));
+                if let Some(editor) = ui.focused_editor() {
+                    editor.editor.borrow_mut().set_selection(14, 14);
+                    editor.refresh();
+                }
+            },
+            "const f = document.querySelector('input'); f.focus(); f.setSelectionRange(14, 14);",
+        ),
     ]
     .into_iter()
     .chain(borders::scenes())
     .chain(shadows::scenes())
     .chain(outlines::scenes())
     .chain(filters::scenes())
+    .chain(groups::scenes())
     .chain(clips::scenes())
     .chain(text_breadth::scenes())
+    .chain(transforms::scenes())
+    .chain(backgrounds::scenes())
+    .chain(colors::scenes())
+    .chain(controls::scenes())
+    .chain(scrollbars::scenes())
+    .chain(svg_icons::scenes())
+    .chain(apps::scenes())
+    .chain(motion::scenes())
+    .chain(scaled::scenes())
     .collect()
+}
+
+/// Every scene, in `render`'s order: zgx-dom's `dom_parity` mounts them as a
+/// page's (crates/zgx-dom/examples/dom_parity.rs).
+pub(crate) fn every_scene() -> Vec<Scene> {
+    scenes().into_iter().chain(svg::scenes()).collect()
 }
 
 /// Opened at `#geometry`, a page writes where Chrome laid out each element
@@ -1307,6 +1525,16 @@ if (location.hash == "#geometry") addEventListener("load", () => document.fonts.
 }));
 </script>"##;
 
+/// Scene `name`'s view, for the parity scenes mounted as DOM
+/// (crates/zgx-dom/examples/parity.rs).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn view_of(name: &str) -> Option<View> {
+    scenes()
+        .into_iter()
+        .find(|scene| scene.name == name)
+        .map(|scene| scene.view)
+}
+
 fn page(scene: &Scene, faces: &str) -> String {
     let mut out = String::new();
     let _ = write!(
@@ -1317,12 +1545,19 @@ fn page(scene: &Scene, faces: &str) -> String {
         css(scene.ground),
         scene.html
     );
+    if let Some((_, script)) = scene.after_mount {
+        // Before the page's load, which measures it.
+        let at = out.len() - "</body></html>".len();
+        out.insert_str(at, &format!("<script>{script}</script>"));
+    }
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Where zgx laid out scene `name`'s elements `ids`, as JSON, in device
 /// pixels: see the module's comment. Baselines are where the renderer draws
 /// them: each text laid out again in `fonts` as it is drawn.
+#[cfg(not(target_arch = "wasm32"))]
 fn geometry(
     name: &str,
     ids: &[String],
@@ -1363,25 +1598,34 @@ fn geometry(
                 Some(b.width),
                 tree.font(node),
             );
+            // The lines it shows: a clamped text's (`truncate`, `line_clamp`)
+            // go on past its box, hidden.
+            let bottom = ((b.y + b.height) * scale).round();
             let baselines: Vec<String> = laid
                 .drawn_baselines(scale)
                 .iter()
-                .map(|y| format!("{}", (b.y * scale).round() + y))
+                .map(|y| (b.y * scale).round() + y)
+                .take_while(|&y| y <= bottom)
+                .map(|y| format!("{y}"))
                 .collect();
             let mut glyphs = Vec::new();
-            for line in &lines {
+            for line in lines.iter().take(baselines.len().max(1)) {
                 // Each grapheme's left edge, by where it starts in the text
-                // as the page counts (UTF-16 code units). `carets` holds its
-                // edges in logical order: right to left, its start is its
-                // right.
+                // as the page counts (UTF-16 code units): the left of its
+                // selection, as the page's script measures it (a Range's
+                // client rects), whichever way its run goes and wherever a
+                // direction changes beside it; in the window's points, as the
+                // node's box.
                 use unicode_segmentation::UnicodeSegmentation;
                 let start = line.range.start;
-                for (k, (at, _)) in text[line.range.clone()].grapheme_indices(true).enumerate() {
-                    let (Some(&a), Some(&b)) = (line.carets.get(k), line.carets.get(k + 1)) else {
-                        break;
+                for (at, grapheme) in text[line.range.clone()].grapheme_indices(true) {
+                    let from = start + at;
+                    let rects = laid.selection(from..from + grapheme.len());
+                    let Some(left) = rects.iter().map(|r| r.x).reduce(f32::min) else {
+                        continue;
                     };
-                    let index = text[..start + at].encode_utf16().count();
-                    glyphs.push(format!("\"{index}\":{}", a.min(b) * scale));
+                    let index = text[..from].encode_utf16().count();
+                    glyphs.push(format!("\"{index}\":{}", (b.x + left) * scale));
                 }
             }
             if !g.is_empty() {
@@ -1420,6 +1664,7 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn render(dir: &std::path::Path, scale: f32) {
     std::fs::create_dir_all(dir).unwrap();
     let faces = format!(
@@ -1440,7 +1685,7 @@ fn render(dir: &std::path::Path, scale: f32) {
                 None => scene.name == *want || scene.category == *want,
             })
     };
-    for scene in scenes().into_iter().chain(svg::scenes()).filter(chosen) {
+    for scene in every_scene().into_iter().filter(chosen) {
         let (w, h) = (
             (scene.width * scale).round() as u32,
             (scene.height * scale).round() as u32,
@@ -1462,6 +1707,10 @@ fn render(dir: &std::path::Path, scale: f32) {
         gpu.install_text(&mut ui.scene.borrow_mut());
         let handle = ui.mount(scene.view);
         ui.prepare_frame();
+        if let Some((after_mount, _)) = scene.after_mount {
+            after_mount(&mut ui, &handle);
+            ui.prepare_frame();
+        }
         let damage = ui.scene.borrow_mut().flush().damage;
         gpu.render(&ui.scene.borrow(), &damage).unwrap();
         let pixels = gpu.readback().unwrap();
@@ -1502,7 +1751,9 @@ fn render(dir: &std::path::Path, scale: f32) {
     std::fs::write(dir.join("scenes.tsv"), index).unwrap();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
+#[cfg(not(target_arch = "wasm32"))]
 struct Tally {
     sum: f64,
     channels: f64,
@@ -1511,6 +1762,7 @@ struct Tally {
     edge_sum: f64,
     edge_channels: f64,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Tally {
     fn add(&mut self, o: &Tally) {
         self.sum += o.sum;
@@ -1530,7 +1782,9 @@ impl Tally {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// How `a` differs from `b` (the reference, whose changes mark edges), RGB.
+#[cfg(not(target_arch = "wasm32"))]
 fn compare(a: &image::RgbaImage, b: &image::RgbaImage) -> Tally {
     let (w, h) = b.dimensions();
     assert_eq!(a.dimensions(), (w, h), "pictures of different sizes");
@@ -1572,6 +1826,7 @@ fn compare(a: &image::RgbaImage, b: &image::RgbaImage) -> Tally {
     t
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn diff(dir: &std::path::Path, scale: &str, a: &str, b: &str) {
     let index = std::fs::read_to_string(dir.join("scenes.tsv")).unwrap();
     let mut by_category: BTreeMap<String, Tally> = BTreeMap::new();
@@ -1601,6 +1856,7 @@ fn diff(dir: &std::path::Path, scale: &str, a: &str, b: &str) {
     println!("{:<22} {:<10} {}", "", "all", all.row());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     // macOS thickens text by its colour as AppKit draws it (font smoothing,
     // `text::smoothing`), and keeps that weight on purpose: Chrome draws

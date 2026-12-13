@@ -413,3 +413,129 @@ fn nearest(_x: f32) -> f32 {
 fn gaussian(x: f32, r: f32) -> f32 {
     ((2. * core::f32::consts::PI).sqrt() * r).recip() * (-x.powi(2) / (2. * r.powi(2))).exp()
 }
+
+/// zgx: a colour strike's `size` RGBA bitmap (straight alpha), its bearing
+/// `left` and `top` (up), scaled by `scale` for a pen at subpixel `offset`,
+/// as Chrome's Skia scales it on Linux
+/// (`SkScalerContext_FreeType_Base::generateGlyphImage`): its bearing and
+/// size kept fractional, the image's bounds those rounded out, a pixel drawn
+/// where its centre falls in them, sampled bilinearly from the nearest
+/// mipmap level (`SkFilterMode::kLinear`, `SkMipmapMode::kNearest`),
+/// premultiplied. Upstream scaled to whole pixels, its bearing and size
+/// truncated and the pen's subpixel place dropped: colour emoji sat up to a
+/// pixel left of and below Chrome's. Written to `out` as straight alpha.
+#[cfg(not(any(target_vendor = "apple", windows)))]
+pub fn skia_scaled(
+    image: &[u8],
+    (width, height): (u32, u32),
+    (left, top): (i32, i32),
+    scale: f32,
+    offset: zeno::Vector,
+    out: &mut Vec<u8>,
+) -> zeno::Placement {
+    // The bitmap premultiplied, then halved down to the nearest level:
+    // log2 of the downscale, rounded (Skia's `kNearest`).
+    let mut level: Vec<[f32; 4]> = image
+        .chunks_exact(4)
+        .map(|p| {
+            let a = p[3] as f32 / 255.;
+            [
+                p[0] as f32 * a,
+                p[1] as f32 * a,
+                p[2] as f32 * a,
+                p[3] as f32,
+            ]
+        })
+        .collect();
+    let (mut lw, mut lh) = (width as usize, height as usize);
+    let mut texel = 1.;
+    if scale < 1. {
+        let levels = (1. / scale).log2().round() as u32;
+        for _ in 0..levels {
+            if lw < 2 && lh < 2 {
+                break;
+            }
+            let (nw, nh) = ((lw / 2).max(1), (lh / 2).max(1));
+            let mut next = Vec::with_capacity(nw * nh);
+            for y in 0..nh {
+                for x in 0..nw {
+                    // Skia's 2x2 box; a last odd row or column folds in.
+                    let xs = [(2 * x).min(lw - 1), (2 * x + 1).min(lw - 1)];
+                    let ys = [(2 * y).min(lh - 1), (2 * y + 1).min(lh - 1)];
+                    let mut sum = [0.; 4];
+                    for &sy in &ys {
+                        for &sx in &xs {
+                            let p = level[sy * lw + sx];
+                            for c in 0..4 {
+                                sum[c] += p[c];
+                            }
+                        }
+                    }
+                    next.push(sum.map(|v| v / 4.));
+                }
+            }
+            texel *= lw as f32 / nw as f32;
+            level = next;
+            (lw, lh) = (nw, nh);
+        }
+    }
+    // The bitmap's rect in device pixels (y down), and its bounds rounded out.
+    let x0 = offset.x + left as f32 * scale;
+    let y0 = -(top as f32 * scale) - offset.y;
+    let (x1, y1) = (x0 + width as f32 * scale, y0 + height as f32 * scale);
+    let (ix0, iy0) = (x0.floor() as i32, y0.floor() as i32);
+    let (ix1, iy1) = (x1.ceil() as i32, y1.ceil() as i32);
+    let (ow, oh) = ((ix1 - ix0).max(0) as u32, (iy1 - iy0).max(0) as u32);
+    out.clear();
+    out.resize(ow as usize * oh as usize * 4, 0);
+    // Device pixels per texel of the level.
+    let step = scale * texel;
+    let at = |x: isize, y: isize| {
+        let x = x.clamp(0, lw as isize - 1) as usize;
+        let y = y.clamp(0, lh as isize - 1) as usize;
+        level[y * lw + x]
+    };
+    for j in 0..oh {
+        let cy = iy0 as f32 + j as f32 + 0.5;
+        if cy < y0 || cy >= y1 {
+            continue;
+        }
+        let v = (cy - y0) / step - 0.5;
+        let (vy, fy) = (v.floor(), v - v.floor());
+        for i in 0..ow {
+            let cx = ix0 as f32 + i as f32 + 0.5;
+            if cx < x0 || cx >= x1 {
+                continue;
+            }
+            let u = (cx - x0) / step - 0.5;
+            let (ux, fx) = (u.floor(), u - u.floor());
+            let (ux, vy) = (ux as isize, vy as isize);
+            let (p00, p10, p01, p11) = (
+                at(ux, vy),
+                at(ux + 1, vy),
+                at(ux, vy + 1),
+                at(ux + 1, vy + 1),
+            );
+            let mut p = [0.; 4];
+            for c in 0..4 {
+                let top = p00[c] + (p10[c] - p00[c]) * fx;
+                let bottom = p01[c] + (p11[c] - p01[c]) * fx;
+                p[c] = top + (bottom - top) * fy;
+            }
+            let o = (j as usize * ow as usize + i as usize) * 4;
+            let a = p[3];
+            if a > 0. {
+                for c in 0..3 {
+                    out[o + c] = (p[c] * 255. / a).round().clamp(0., 255.) as u8;
+                }
+                out[o + 3] = a.round().clamp(0., 255.) as u8;
+            }
+        }
+    }
+    zeno::Placement {
+        left: ix0,
+        top: -iy0,
+        width: ow,
+        height: oh,
+    }
+}
