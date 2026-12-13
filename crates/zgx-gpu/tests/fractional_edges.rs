@@ -103,9 +103,11 @@ fn row_at(shape: View, scale: f32, width: f32, y: usize) -> Vec<[u8; 3]> {
 /// A red box 60 across at x 110, scaled 1.3 across and 0.7 down from its
 /// centre and still, at 1.25x: rasterized at 1.625 both ways, its texels
 /// land on the device's pixels along x, the axis it is scaled by as much.
-/// It covers 126.25 to 223.75 there, so pixels 126 and 223 are three
-/// quarters red and 127 and 222 whole, as Chrome draws it; its texels a
-/// quarter pixel off them, each edge was resampled over two pixels.
+/// Laid out at 137.5, it lies at 138 (a transformed box on a whole device
+/// pixel) and covers 126.75 to 224.25, so pixels 126 and 224 are a quarter
+/// red and 127 and 223 whole, as Chrome draws it (headless, 1.25x: 191 in
+/// green and blue at both); its texels a quarter pixel off them, each edge
+/// was resampled over two pixels.
 #[test]
 fn a_box_scaled_more_one_way_has_its_texels_on_pixels_along_that_way() {
     let line = row_at(
@@ -123,19 +125,11 @@ fn a_box_scaled_more_one_way_has_its_texels_on_pixels_along_that_way() {
     );
     let red = [255, 0, 0];
     let white = [255, 255, 255];
-    let three_quarters = |p: [u8; 3]| p[0] == 255 && (50..=80).contains(&p[1]);
+    let quarter = |p: [u8; 3]| p[0] == 255 && (175..=215).contains(&p[1]);
     assert_eq!(line[125], white, "{:?}", &line[120..230]);
-    assert!(
-        three_quarters(line[126]),
-        "pixel 126: {:?}",
-        &line[120..230]
-    );
+    assert!(quarter(line[126]), "pixel 126: {:?}", &line[120..230]);
     assert_eq!(line[127], red, "{:?}", &line[120..230]);
-    assert_eq!(line[222], red, "{:?}", &line[120..230]);
-    assert!(
-        three_quarters(line[223]),
-        "pixel 223: {:?}",
-        &line[120..230]
-    );
-    assert_eq!(line[224], white, "{:?}", &line[120..230]);
+    assert_eq!(line[223], red, "{:?}", &line[120..230]);
+    assert!(quarter(line[224]), "pixel 224: {:?}", &line[120..230]);
+    assert_eq!(line[225], white, "{:?}", &line[120..230]);
 }
