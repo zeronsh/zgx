@@ -1848,8 +1848,10 @@ jobs:
       # standalone binaries since each builds a winit EventLoop.
       - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test opaque_swap_chain --test proxy_wake --test early_context --locked
       # Windows platform UI shapes (WinUI menus, focus visual, scrollbars, RTL)
-      # in a single Cargo invocation.
-      - run: "cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test overlays --test input --test lists --test layout --locked -- composition_menu::a_menu_takes_its_platforms_shape focus_visible:: overlay_scrollbars:: composition_menu::a_chosen_item_flashes_first_where_menus_do composition_menu_scroll:: composition_scrollbar:: rtl_scroll::"
+      # and what UI Automation reads of a composition (in the text through
+      # the Text Services Framework, not through IMM32), in a single Cargo
+      # invocation.
+      - run: "cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test overlays --test input --test lists --test layout --test editor --locked -- composition_menu::a_menu_takes_its_platforms_shape focus_visible:: overlay_scrollbars:: composition_menu::a_chosen_item_flashes_first_where_menus_do composition_menu_scroll:: composition_scrollbar:: rtl_scroll:: editor_accessible_selection::"
       # Paths as Windows writes them: upload, test CLI, reference docs.
       - run: "cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test state --test tooling --locked -- upload:: test_cli:: reference_docs::"
       # `zgx test` leaves nothing in the temp directory, and Ctrl-Break cleans up.

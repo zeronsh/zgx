@@ -6981,6 +6981,14 @@ impl Host {
             #[cfg(all(target_os = "linux", zgx_winit_patched))]
             WindowEvent::KeyboardInput { event, .. } if self.ibus_holds(&event) => {}
             WindowEvent::KeyboardInput { event, .. } => {
+                // A key an input method let through while it composes
+                // commits the composition first (`Tsf::before_key`).
+                #[cfg(windows)]
+                if let Some(tsf) = &self.tsf
+                    && event.state == ElementState::Pressed
+                {
+                    tsf.before_key(&event.logical_key);
+                }
                 self.key_input(event, true)?;
                 // What it typed is told at once: an input method has its
                 // next key before any event of the window's.

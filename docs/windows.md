@@ -1017,20 +1017,41 @@ follows: no text store, reconversion, input scopes or clause underlines.
   `text_store.rs`, which is tested on every platform) holds the focused
   editor's text in UTF-16 offsets, with the composition in place of the
   selection while one is open.
+  Each focused editor is a document of its own (a document manager and its
+  context), as each RichEdit and WPF TextBox is: an input method's edit
+  coming after focus moved (Microsoft Pinyin writes the composition it was
+  made to commit again, a moment later) reaches the editor it composed in.
+  The last editor's document is kept until focus moves on again.
 - **What it gives input methods.** They read the text around the caret and
   ask where any range of it shows (`GetTextExt`, through
   `EditorHandle::text_area`: the box around it across its lines, in the
   window's points through any zoom and the editor's scroll), to place their
   candidates and prediction lists at the clause they convert. Text services
   (the emoji panel, dictation, the touch keyboard) insert at the selection.
+  The view they place them in (`GetScreenExt`) is the focused editor's box
+  within the window, an empty range's box has no width, a caret's active
+  end is its start, and the text is horizontal (orientation 0, not
+  vertical), as RichEdit and WPF's TextBox answer
+  (`scripts/windows_ime_survey.py`, whose spy logs every call between the
+  framework and an app's text store). As theirs, the store says its layout
+  changed (`OnLayoutChange`) after each of an input method's edits and
+  where the text moved (a scroll), not where the caret moved with the
+  selection, which is told as that.
 - **The composition** is the editor's preedit, committed when the input
-  method ends it, as on other platforms. Its clauses are the input method's
+  method ends it, as on other platforms. Focus leaving the editor commits
+  it there; a key the input method lets through while it composes (→ at the
+  end of a reconversion's reading) commits it before the key acts, as both
+  references do. UI Automation's value and selection have it in place of
+  the selection, as theirs have (through IMM32, the committed text alone, as
+  a Win32 edit's). Its clauses are the input method's
   display attributes (`GUID_PROP_ATTRIBUTE`), read after each of its edits
   (`ITfTextEditSink::OnEndEdit`): each clause underlined apart from the next,
   thick under the one being converted.
 - **Reconversion.** An input method opening its composition over committed
   text (selected, then Convert or Hanja) composes that text in its place:
-  what it ends as replaces it, and ending it unchanged edits nothing.
+  what it ends as replaces it, and ending it unchanged edits nothing and
+  puts the selection back (Microsoft Pinyin's late write composes over its
+  own committed text, then ends that unchanged and goes on editing).
 - **Input scopes.** An editor's input mode (`View::input_mode`, Luau's
   `inputmode`, HTML's) is its input scope (`GUID_PROP_INPUTSCOPE`, an
   `ITfInputScope`): `IS_DIGITS` for numeric, `IS_NUMBER` for decimal,

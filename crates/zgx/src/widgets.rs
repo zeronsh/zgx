@@ -1587,6 +1587,16 @@ impl EditorHandle {
             }
         })
     }
+    /// Where the editor shows, in the window's points: its box after any
+    /// transform, unclipped (Windows' `GetScreenExt`, the view an input
+    /// method's text is in). `None` once it is gone from the scene.
+    #[doc(hidden)]
+    pub fn view_area(&self) -> Option<Rect> {
+        let scene = self.scene.borrow();
+        scene
+            .contains(self.node)
+            .then(|| scene.transformed_bounds(self.node))
+    }
     /// Where bytes `range` of the text it shows (its committed text with
     /// any composition in place of the selection) are, in the window's
     /// points: the box around them across every line they run on, a
@@ -9430,8 +9440,9 @@ impl Ui {
                     draw_read_only.get(),
                     &draw_semantic_revision,
                 );
-            } else if cfg!(target_os = "macos")
+            } else if cfg!(any(target_os = "macos", windows))
                 && let Some(preedit) = e.preedit()
+                && compositions_told()
             {
                 composing_semantics(
                     &mut semantics,
@@ -10145,12 +10156,12 @@ impl Ui {
                             };
                             (at(anchor), at(focus))
                         }
-                        // On macOS a composition is told in the text
+                        // Where a composition is told in the text
                         // (`composing_semantics`): offsets after it are
                         // the committed text's less its length, and one
                         // inside it is where it began.
                         false => match edit.preedit() {
-                            Some(preedit) if cfg!(target_os = "macos") => {
+                            Some(preedit) if compositions_told() => {
                                 let start = edit.selection().range().start;
                                 let end = start + preedit.text.len();
                                 let at = |told: usize| match told {
@@ -12425,12 +12436,35 @@ fn acts(event: &InputEvent) -> bool {
     )
 }
 
-/// A text input's semantics while an input method composes in it, on macOS
-/// (a text input's refresh, out of line: few frames compose): its text as
-/// it shows, the composition in place of the selection, and the selection
-/// the input method's in the composition, as NSTextField's and
-/// NSTextView's value and selected range are (VoiceOver reads the marked
-/// text from them). The text is told again once the composition ends.
+thread_local! {
+    /// Whether this thread's text inputs tell a composition in their text
+    /// (`tell_compositions`), on Windows.
+    static COMPOSITIONS_TOLD: Cell<bool> = const { Cell::new(false) };
+}
+/// Whether a text input tells assistive technology an input method's
+/// composition in its text (`composing_semantics`): always on macOS, as
+/// NSTextField's and NSTextView's value and selected range have it
+/// (VoiceOver reads the marked text from them); on Windows where its
+/// window's input methods compose through the Text Services Framework, as
+/// RichEdit's and WPF's TextBox's UI Automation value and selection have
+/// it, not through IMM32 (a Win32 edit's haven't); never on Linux, as a
+/// GtkEntry's text hasn't.
+fn compositions_told() -> bool {
+    cfg!(target_os = "macos") || (cfg!(windows) && COMPOSITIONS_TOLD.with(Cell::get))
+}
+/// Whether this thread's text inputs tell a composition in their text, on
+/// Windows (`compositions_told`): the host's, as its windows take the Text
+/// Services Framework. Elsewhere nothing changes.
+#[doc(hidden)]
+pub fn tell_compositions(on: bool) {
+    COMPOSITIONS_TOLD.with(|told| told.set(on));
+}
+
+/// A text input's semantics while an input method composes in it, where the
+/// composition is told (`compositions_told`; a text input's refresh, out of
+/// line: few frames compose): its text as it shows, the composition in place
+/// of the selection, and the selection the input method's in the
+/// composition. The text is told again once the composition ends.
 #[cold]
 #[inline(never)]
 fn composing_semantics(
