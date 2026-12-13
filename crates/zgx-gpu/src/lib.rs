@@ -24005,7 +24005,13 @@ pub(crate) fn image_effect_source() -> String {
 }
 /// draw.wgsl's lines working out a box's corner, and what they become for
 /// continuous corners: a second `shade` that way, not a copy to keep in step.
-const CONTINUOUS_LINES: [(&str, &str); 5] = [
+const CONTINUOUS_LINES: [(&str, &str); 6] = [
+    // A continuous corner's ring over its slopes' sum, as `CALayer`'s: its
+    // distance (`corner_edge`) is no unit gradient's.
+    (
+        wgsl_text!("     let aa=length(slope);\n"),
+        wgsl_text!("     let aa=select(length(slope),slope.x+slope.y,continuous);\n"),
+    ),
     (
         wgsl_text!("   let distance=reach+min(max(q.x,q.y),0.)-radius;\n"),
         wgsl_text!(
@@ -24043,9 +24049,11 @@ const CONTINUOUS_LINES: [(&str, &str); 5] = [
         ),
     ),
     (
-        wgsl_text!("let aa=max(select(dx+dy,max(dx,dy),radius<=0.),min(0.5,1./viewport.z));"),
         wgsl_text!(
-            "let aa=select(max(select(dx+dy,max(dx,dy),radius<=0.),min(0.5,1./viewport.z)),dx+dy,continuous);"
+            "let aa=max(select(length(slope),max(dx,dy),radius<=0.),min(0.5,1./viewport.z));"
+        ),
+        wgsl_text!(
+            "let aa=select(max(select(length(slope),max(dx,dy),radius<=0.),min(0.5,1./viewport.z)),dx+dy,continuous);"
         ),
     ),
 ];
