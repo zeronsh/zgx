@@ -5566,6 +5566,7 @@ dependencies = [
  "self_cell",
  "smol_str 0.3.6",
  "sys-locale",
+ "tiny-skia 0.12.0",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-script",
@@ -5936,7 +5937,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-usvg"
-version = "0.51.0"
+version = "0.51.1"
 dependencies = [
  "data-url",
  "filtra_types",

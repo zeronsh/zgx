@@ -120,7 +120,7 @@ version = "1.7.1"
 [dependencies.usvg]
 # zgx: the fork beside it.
 package = "zgx-usvg"
-version = "0.51.0"
+version = "0.51.1"
 path = "../usvg"
 default-features = false
 
