@@ -602,7 +602,11 @@ fn render_svg(
         ),
         None => contain(tree.size().width(), tree.size().height(), width, height),
     };
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    // Its gradients dithered as Chrome's, in phase with its own pixels:
+    // one raster wherever it lies, nothing drawn again as it moves (Chrome's
+    // phase is the page's, the same where it lies on a multiple of 8
+    // pixels).
+    resvg::render_dithered(&tree, transform, &mut pixmap.as_mut(), (0, 0));
     Ok(())
 }
 #[cfg(not(feature = "svg"))]

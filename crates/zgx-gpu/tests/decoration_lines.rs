@@ -49,7 +49,7 @@ fn plain_underlines_sit_where_chrome_draws_them() {
             ..geist(line)
         };
         let (_, underlines, _) = zgx_gpu::plain_glyph_places(
-            &mut fonts, &mut cache, &text, size, &font, 1_000., 100., scale,
+            &mut fonts, &mut cache, &text, size, &font, 1_000., 100., scale, 0.,
         )
         .expect("plain text");
         let at = |v: f32| (v * scale * 1000.).round() / 1000.;
@@ -98,7 +98,7 @@ fn rich_lines_sit_where_chrome_draws_them() {
         )
         .unwrap();
         let (glyphs, decorations, _) =
-            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., scale);
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., scale, 0.);
         let baseline = glyphs[0].2;
         let at = |v: f32| (v * scale * 1000.).round() / 1000.;
         let got: Vec<_> = decorations
