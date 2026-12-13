@@ -16,7 +16,9 @@ use sctk::reexports::csd_frame::{
     DecorationsFrame, FrameAction, FrameClick, ResizeEdge, WindowState as XdgWindowState,
 };
 use sctk::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
-use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3;
+use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
+    ChangeCause, ZwpTextInputV3,
+};
 use sctk::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use sctk::reexports::protocols::xdg::shell::client::xdg_toplevel::ResizeEdge as XdgResizeEdge;
 
@@ -123,11 +125,29 @@ pub struct WindowState {
     /// Whether the IME input is allowed for that window.
     ime_allowed: bool,
 
+    /// zgx patch: the IME cursor area last set (surface-local logical
+    /// pixels), told again as a text input enters: its enable reset it.
+    ime_cursor_area: Option<(i32, i32, i32, i32)>,
+
     /// The current IME purpose.
     ime_purpose: ImePurpose,
 
     /// zgx patch: whether the input method may check the spelling.
     ime_spellcheck: bool,
+
+    /// zgx patch: the text around the caret, the caret and the anchor (UTF-8
+    /// bytes in it) the input method was last told, told again as a text
+    /// input is enabled; what was set since the IME was last disallowed.
+    ime_surrounding: Option<(String, i32, i32)>,
+
+    /// zgx patch: whether the text around the caret is what an answer to a
+    /// `done` foresaw (`answer_ime_done`): the app's next telling of it is
+    /// the input method's change too.
+    ime_foreseen: bool,
+
+    /// zgx patch: why the text around the caret last changed, told with it
+    /// each time (`set_text_change_cause`).
+    ime_change_cause: ChangeCause,
 
     /// The text inputs observed on the window.
     text_inputs: Vec<ZwpTextInputV3>,
@@ -215,6 +235,7 @@ impl WindowState {
             cursor_visible: true,
             decorate: true,
             fractional_scale,
+            ime_cursor_area: None,
             frame: None,
             frame_callback_state: FrameCallbackState::None,
             seat_focus: Default::default(),
@@ -222,6 +243,9 @@ impl WindowState {
             ime_allowed: false,
             ime_purpose: ImePurpose::Normal,
             ime_spellcheck: false,
+            ime_surrounding: None,
+            ime_foreseen: false,
+            ime_change_cause: ChangeCause::Other,
             last_configure: None,
             max_inner_size: None,
             min_inner_size: MIN_WINDOW_SIZE,
@@ -1040,43 +1064,63 @@ impl WindowState {
     /// Returns `true` if the requested state was applied.
     pub fn set_ime_allowed(&mut self, allowed: bool) -> bool {
         self.ime_allowed = allowed;
+        if !allowed {
+            self.ime_surrounding = None;
+            self.ime_foreseen = false;
+            self.ime_change_cause = ChangeCause::Other;
+        }
 
         let mut applied = false;
         for text_input in &self.text_inputs {
             applied = true;
             if allowed {
                 text_input.enable();
-                text_input.set_content_type_by_purpose(self.ime_purpose, self.ime_spellcheck);
+                // zgx patch: an enable resets the state: all of it again.
+                self.send_ime_state(text_input);
             } else {
                 text_input.disable();
             }
-            text_input.commit();
+            text_input.commit_state();
         }
 
         applied
     }
 
     /// Set the IME position.
-    pub fn set_ime_cursor_area(&self, position: LogicalPosition<u32>, size: LogicalSize<u32>) {
+    ///
+    /// zgx patch: the whole logical pixels enclosing the area (its left and
+    /// top rounded down, right and bottom up, as Chrome's `ToEnclosingRect`),
+    /// where its origin and size were each rounded: at a fractional scale
+    /// the input method's candidates covered the caret's last fraction of a
+    /// pixel. A
+    /// thousandth of a pixel off a whole one is that pixel (the scale's
+    /// round trip). Kept, and told again as a text input enters.
+    pub fn set_ime_cursor_area(&mut self, position: LogicalPosition<f64>, size: LogicalSize<f64>) {
         // FIXME: This won't fly unless user will have a way to request IME window per seat, since
         // the ime windows will be overlapping, but winit doesn't expose API to specify for
         // which seat we're setting IME position.
-        let (x, y) = (position.x as i32, position.y as i32);
-        let (width, height) = (size.width as i32, size.height as i32);
-        for text_input in self.text_inputs.iter() {
-            text_input.set_cursor_rectangle(x, y, width, height);
-            text_input.commit();
+        let snap = |v: f64| {
+            let whole = v.round();
+            if (v - whole).abs() < 1e-3 {
+                whole
+            } else {
+                v
+            }
+        };
+        let (left, top) = (snap(position.x).floor(), snap(position.y).floor());
+        let right = snap(position.x + size.width).ceil();
+        let bottom = snap(position.y + size.height).ceil();
+        let area = (left as i32, top as i32, (right - left) as i32, (bottom - top) as i32);
+        if self.ime_cursor_area.replace(area) != Some(area) {
+            self.commit_ime_state();
         }
     }
 
     /// Set the IME purpose.
     pub fn set_ime_purpose(&mut self, purpose: ImePurpose) {
         self.ime_purpose = purpose;
-
-        for text_input in &self.text_inputs {
-            text_input.set_content_type_by_purpose(purpose, self.ime_spellcheck);
-            text_input.commit();
-        }
+        // zgx patch: with the state else, as GTK commits each change.
+        self.commit_ime_state();
     }
 
     /// Get the IME purpose.
@@ -1086,18 +1130,88 @@ impl WindowState {
 
     /// zgx patch: set whether the input method may check the spelling.
     pub fn set_ime_spellcheck(&mut self, spellcheck: bool) {
-        if std::mem::replace(&mut self.ime_spellcheck, spellcheck) == spellcheck {
-            return;
-        }
-        for text_input in &self.text_inputs {
-            text_input.set_content_type_by_purpose(self.ime_purpose, spellcheck);
-            text_input.commit();
+        if std::mem::replace(&mut self.ime_spellcheck, spellcheck) != spellcheck {
+            self.commit_ime_state();
         }
     }
 
-    /// zgx patch: whether the input method may check the spelling.
-    pub fn ime_spellcheck(&self) -> bool {
-        self.ime_spellcheck
+    /// zgx patch: the state a text input is told, all of it with each commit
+    /// as GTK tells it (`gtkimcontextwayland.c`'s `notify_im_change`): the
+    /// text around the caret and why it changed, the content type and the
+    /// caret's area. An enable resets the state, and wlroots forwards the
+    /// text around the caret only if the commit had it. The caller commits.
+    pub(crate) fn send_ime_state(&self, text_input: &ZwpTextInputV3) {
+        if let Some((text, cursor, anchor)) = &self.ime_surrounding {
+            text_input.set_surrounding_text(text.clone(), *cursor, *anchor);
+            text_input.set_text_change_cause(self.ime_change_cause);
+        }
+        text_input.set_content_type_by_purpose(self.ime_purpose, self.ime_spellcheck);
+        if let Some((x, y, width, height)) = self.ime_cursor_area {
+            text_input.set_cursor_rectangle(x, y, width, height);
+        }
+    }
+
+    /// zgx patch: commit the state to the text inputs, while the IME is
+    /// allowed (its enable carries it otherwise).
+    fn commit_ime_state(&mut self) {
+        if !self.ime_allowed {
+            return;
+        }
+        for text_input in &self.text_inputs {
+            self.send_ime_state(text_input);
+            text_input.commit_state();
+        }
+    }
+
+    /// zgx patch: tell the input method the text around the caret, the caret
+    /// and the anchor as UTF-8 byte offsets in it (text-input-v3's
+    /// `set_surrounding_text`), committed with the state else if it changed:
+    /// the input method's change if an answer foresaw a change of its
+    /// (`answer_ime_done`), another's else. Kept while the IME is
+    /// disallowed, for the enable to carry it.
+    pub fn set_ime_surrounding_text(&mut self, text: &str, cursor: usize, anchor: usize) {
+        let (Ok(cursor), Ok(anchor)) = (i32::try_from(cursor), i32::try_from(anchor)) else {
+            return;
+        };
+        let foreseen = std::mem::take(&mut self.ime_foreseen);
+        if self
+            .ime_surrounding
+            .as_ref()
+            .is_some_and(|(t, c, a)| t == text && *c == cursor && *a == anchor)
+        {
+            return;
+        }
+        self.ime_surrounding = Some((text.to_owned(), cursor, anchor));
+        self.ime_change_cause =
+            if foreseen { ChangeCause::InputMethod } else { ChangeCause::Other };
+        self.commit_ime_state();
+    }
+
+    /// zgx patch: answer a `done` that commits, deletes or changes the
+    /// preedit's text, at once, as GTK answers it in its handler: the state
+    /// it leaves, the cause the input method. An answer a frame later moves
+    /// the serial on past updates the input method has in flight, which the
+    /// compositor then drops. The text around the caret is foreseen as the
+    /// app applies the `done`: `delete` bytes before and after the selection
+    /// deleted with it, then `commit` in its place, the caret after it; the
+    /// app's own telling follows (`set_ime_surrounding_text`).
+    pub(crate) fn answer_ime_done(&mut self, delete: Option<(usize, usize)>, commit: Option<&str>) {
+        if let Some((text, cursor, anchor)) = &mut self.ime_surrounding {
+            if delete.is_some() || commit.is_some() {
+                let (lo, hi) = ((*cursor).min(*anchor) as usize, (*cursor).max(*anchor) as usize);
+                let (before, after) = delete.unwrap_or((0, 0));
+                let (start, end) = (lo.saturating_sub(before), hi.saturating_add(after).min(text.len()));
+                if text.is_char_boundary(start) && text.is_char_boundary(end) {
+                    let commit = commit.unwrap_or("");
+                    text.replace_range(start..end, commit);
+                    let at = i32::try_from(start + commit.len()).unwrap_or(i32::MAX);
+                    (*cursor, *anchor) = (at, at);
+                    self.ime_foreseen = true;
+                }
+            }
+        }
+        self.ime_change_cause = ChangeCause::InputMethod;
+        self.commit_ime_state();
     }
 
     /// Set the scale factor for the given window.

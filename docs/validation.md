@@ -1104,8 +1104,10 @@ and zgx differed (run 49056323526), zgx now does as GTK does, each in a
 smoke: the IBus caret within a composition and none wide (`x11-ibus`), a
 Wayland caret none wide (`wayland-ime`), and a commit-mode composition
 committed into the field losing focus (`x11-ibus`). Run 49079391200 shows
-them alike; Wayland's surrounding text, which zgx did not send, is the
-next change.
+them alike. On Wayland zgx sent no surrounding text, where GTK sends it
+with every state it commits and answers each update that changes the text
+or its preedit: zgx now does both (`wayland-ime-state`), and run
+49079460761 shows it told at all 15 steps GTK told it, in each field.
 
 ## Real Wayland input-method composition
 
@@ -1118,6 +1120,24 @@ GtkTextView send it (`scripts/linux_ime_survey.py`). Candidate popup
 placement is not asserted. Private D-Bus disables
 service activation to avoid unrelated portal processes and mounts. CI installs
 the explicit input-method dependencies.
+
+`wayland-ime-caret` (`wayland_ime_caret_smoke.py`) runs `native_ime` in Sway
+at scale 1.5 with an input method of the probe's own
+(`wayland_input_method.py`), and reads the caret rectangle the client
+tells its text input (`set_cursor_rectangle`) against zgx's own caret area
+(`ime area` in the present log): the whole logical pixels enclosing it,
+as Chrome's `ToEnclosingRect` gives, a caret none wide as GTK sends it, where winit rounded its origin and
+size and so put candidates over the caret's last half pixel. Typed into
+before the input method starts, the field is told its caret as the input
+method starts (the text input enters, enabled, which resets the
+rectangle); after Left; and after the keyboard goes to another workspace
+and back. Where the input method draws its candidates is not asserted.
+`wayland-ime-caret-popup` (`--popup`) runs the window floating at scale 1
+with a popover left of it (an `xdg_popup` of zgx's, keys still the
+window's): typed into, the popover's field is told its caret in the
+window's coordinates, left of its origin, enclosed the same way; winit's
+physical position is whole pixels, so zgx gives it the area in logical
+units, fractions kept.
 
 `wayland-input-modes` (`wayland_ime_smoke.py --input-modes`) runs `native_ime
 --input-modes` in the same session: focusing its email field, then its numeric
@@ -1133,6 +1153,17 @@ the second, both of normal purpose, as Chrome's text-input-v3 does for a
 field checked or corrected as it is typed. A password field takes no input
 method, so the hints its purpose carries (`hidden_text` and
 `sensitive_data`, as Chrome and GTK send) are not probed.
+
+`wayland-ime-state` (`wayland_ime_state_smoke.py`) runs `native_ime` in Sway
+with an input method of the probe's own (`wayland_input_method.py`, on
+`zwp_input_method_v2`) in place of Fcitx5, so it reads what the client tells
+it. Focusing the field, it is told the text around the caret (empty, cause
+other: `set_surrounding_text`, `set_text_change_cause`); committing "hello",
+the text "hello" with the caret at 5, cause input method; Left, the caret at
+4, cause other; a preedit shown, the same text again, cause input method
+(the text excludes the preedit; GTK answers each update that changes its
+preedit so); then deleting one byte each side of the caret and committing "p"
+in one update leaves "help", as GTK and Chrome apply `delete_surrounding_text`.
 
 The [initial passing run](platform-validation/wayland-ime/native/result.json)
 and [metadata](platform-validation/wayland-ime/metadata.json) preserve 162 inputs
