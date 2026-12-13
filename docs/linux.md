@@ -76,6 +76,36 @@ counts as the accessibility setting `reduced-motion` itself.
 `desktop_settings_smoke.py` sets each one in a stand-in portal and
 xsettingsd, changes them live and compares the desktop_settings example
 with GTK 4 under Xvfb and Openbox and under a headless Weston.
+## How text is drawn
+
+Each face is drawn as Chrome on Linux draws it, which is as fontconfig says
+for that family and size, with the desktop's settings filling only what
+fontconfig leaves unset (`zgx_gpu::fontconfig_rendering`). zgx reads
+fontconfig's configuration (`FONTCONFIG_FILE`, else `/etc/fonts/fonts.conf`
+and what it includes) and applies its `pattern` rules, then fontconfig's
+defaults, then its `font` rules, as `FcConfigSubstitute` and
+`FcDefaultSubstitute` would. The desktop's antialiasing and subpixel order
+come from XSETTINGS (`Xft/Antialias`, `Xft/RGBA`) on X11, else the portal
+(`font-antialiasing`, `font-rgba-order`). Its hint style
+(`Xft/HintStyle`, `font-hinting`) never applies, since fontconfig's defaults
+always set one (full) where the configuration sets none. Chrome measured in
+the CI image draws the same.
+
+| fontconfig says | zgx draws |
+| --- | --- |
+| antialiasing off | black and white (each pixel in or out at half coverage), fully hinted, on whole pixels at every scale |
+| hinting none, or hinting off | unhinted, at quarter pixels |
+| hinting slight (Ubuntu's, Fedora's) | hinted, at quarter pixels, as before |
+| hinting medium or full, at 1x | hinted, each glyph on a whole pixel |
+| hinting medium or full, above 1x | as slight: Chrome places glyphs by fractions above 1x |
+
+A change to these settings redraws every window's text. With
+antialiasing on, glyphs stay greyscale whatever the subpixel order: LCD text
+is its own mode. `font_rendering_smoke.py` runs the font_rendering example
+under Xvfb, Openbox and xsettingsd with fontconfig files of its own, checks
+zgx's reading of the face against `fc-match` and the desktop's settings,
+and counts the grey levels and the distinct images of a run of `i`s in its
+window.
 ## The interface font
 
 Text in the theme's generic family (`sans-serif`, which the default themes

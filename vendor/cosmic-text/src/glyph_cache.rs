@@ -32,6 +32,11 @@ bitflags::bitflags! {
         /// only that font's set a line box of a set line height in Blink.
         /// Cleared from the glyphs once they take them (`Attrs::strut`).
         const STRUT = 0xffff << 16;
+        /// zgx: drawn without antialiasing, as fontconfig's `antialias`
+        /// false has Chrome draw it on Linux: each pixel covered or not.
+        /// Set on a glyph's key only, once shaping has cleared `STRUT`
+        /// from it, so it shares STRUT's top bit and no attribute's.
+        const MONOCHROME = 1 << 31;
     }
 }
 

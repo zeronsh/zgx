@@ -37,6 +37,10 @@ pub(crate) struct DeviceText {
 }
 /// The most matrices kept at once; past it the glyphs drawn through them go.
 const MATRICES: usize = 1024;
+/// The bits of an atlas key's flags word that hold a glyph's matrix slot
+/// (one past it, 1 to `MATRICES`): bits 16 to 26, under the flags a glyph's
+/// key keeps there (`CacheKeyFlags::MONOCHROME`).
+const SLOT_BITS: u32 = 0x7ff << 16;
 
 /// Whether `local` turns, skews or scales unevenly, flat (no tilt about an
 /// axis in the plane, no perspective): what device-space text is for. A
@@ -384,7 +388,7 @@ impl GpuRenderer {
             None => {
                 if held.matrices.len() >= MATRICES {
                     held.matrices.clear();
-                    self.entries.retain(|key, _| key.words[1] >> 16 == 0);
+                    self.entries.retain(|key, _| key.words[1] & SLOT_BITS == 0);
                 }
                 let held = self.device_texts.as_mut().expect("kept above");
                 held.matrices.push(bits);

@@ -82,6 +82,29 @@ pub(crate) struct Appearance {
     /// KDE's `CursorBlinkRate`: Qt's flash time, a whole cycle in
     /// milliseconds, 0 for a caret that never blinks.
     pub kde_cursor_blink_rate: Option<u32>,
+    /// GNOME's `font-antialiasing`: 0 for `none`, 1 `grayscale`, 2 `rgba`.
+    pub font_antialiasing: Option<u8>,
+    /// GNOME's `font-hinting`.
+    pub font_hinting: Option<zgx_gpu::fontconfig_rendering::Hinting>,
+    /// GNOME's `font-rgba-order`, taken where `font-antialiasing` is `rgba`.
+    pub font_rgba_order: Option<zgx_gpu::fontconfig_rendering::Subpixel>,
+}
+
+impl Appearance {
+    /// How GTK 4 draws text under these settings, as its Wayland backend
+    /// maps GNOME's keys to `gtk-xft-*`: antialiased unless `none`, in
+    /// subpixel order only under `rgba`.
+    pub(crate) fn text(&self) -> zgx_gpu::fontconfig_rendering::Desktop {
+        use zgx_gpu::fontconfig_rendering::{Desktop, Subpixel};
+        Desktop {
+            antialias: self.font_antialiasing.map(|a| a != 0),
+            hinting: self.font_hinting,
+            subpixel: self.font_antialiasing.map(|a| match a {
+                2 => self.font_rgba_order.unwrap_or(Subpixel::Rgb),
+                _ => Subpixel::None,
+            }),
+        }
+    }
 }
 
 static CURRENT: Mutex<Appearance> = Mutex::new(Appearance {
@@ -102,6 +125,9 @@ static CURRENT: Mutex<Appearance> = Mutex::new(Appearance {
     cursor_blink_time: None,
     cursor_blink_timeout: None,
     kde_cursor_blink_rate: None,
+    font_antialiasing: None,
+    font_hinting: None,
+    font_rgba_order: None,
 });
 
 /// The settings as last read (the default until the portal answers).
@@ -198,6 +224,9 @@ fn read(connection: &Connection, budget: Duration) -> (Appearance, bool) {
         (KDE, "StartDragDist"),
         (GNOME, "overlay-scrolling"),
         (GNOME, "gtk-enable-primary-paste"),
+        (GNOME, "font-antialiasing"),
+        (GNOME, "font-hinting"),
+        (GNOME, "font-rgba-order"),
         (GNOME_WM, "action-double-click-titlebar"),
         (GNOME, "cursor-blink"),
         (GNOME, "cursor-blink-time"),
@@ -273,6 +302,20 @@ fn apply(appearance: &mut Appearance, namespace: &str, key: &str, value: &dyn Re
                 .and_then(|ms| u32::try_from(ms).ok())
         }
         (GNOME, "text-scaling-factor") => appearance.text_scale = value.as_f64().map(|s| s as f32),
+        (GNOME, "font-antialiasing") => {
+            appearance.font_antialiasing = match value.as_str() {
+                Some("none") => Some(0),
+                Some("grayscale") => Some(1),
+                Some("rgba") => Some(2),
+                _ => None,
+            }
+        }
+        (GNOME, "font-hinting") => {
+            appearance.font_hinting = value.as_str().and_then(|h| hint_style(&format!("hint{h}")))
+        }
+        (GNOME, "font-rgba-order") => {
+            appearance.font_rgba_order = value.as_str().and_then(subpixel_order)
+        }
         // KDE's portal gives kdeglobals' entries as their text.
         (KDE, "WheelScrollLines") => {
             appearance.wheel_lines = value
@@ -314,6 +357,31 @@ fn apply(appearance: &mut Appearance, namespace: &str, key: &str, value: &dyn Re
         }
         _ => {}
     }
+}
+/// A hint style as GTK names it (`hintnone`, `hintslight`, `hintmedium`,
+/// `hintfull`).
+pub(crate) fn hint_style(name: &str) -> Option<zgx_gpu::fontconfig_rendering::Hinting> {
+    use zgx_gpu::fontconfig_rendering::Hinting;
+    Some(match name {
+        "hintnone" => Hinting::None,
+        "hintslight" => Hinting::Slight,
+        "hintmedium" => Hinting::Medium,
+        "hintfull" => Hinting::Full,
+        _ => return None,
+    })
+}
+/// A subpixel order as GTK and GNOME name it (`none`, `rgb`, `bgr`, `vrgb`,
+/// `vbgr`).
+pub(crate) fn subpixel_order(name: &str) -> Option<zgx_gpu::fontconfig_rendering::Subpixel> {
+    use zgx_gpu::fontconfig_rendering::Subpixel;
+    Some(match name {
+        "none" => Subpixel::None,
+        "rgb" => Subpixel::Rgb,
+        "bgr" => Subpixel::Bgr,
+        "vrgb" => Subpixel::Vrgb,
+        "vbgr" => Subpixel::Vbgr,
+        _ => return None,
+    })
 }
 /// The family of a Pango font description (`"Cantarell 11"`, `"Ubuntu Sans
 /// Bold Italic 10"`, `"Noto Sans, Cantarell 11"`): the first of its list,
