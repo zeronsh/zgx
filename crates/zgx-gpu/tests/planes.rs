@@ -249,3 +249,54 @@ fn composed_popover_shadow_over_a_page() {
         "{panel:?}: near {near}, far {far}"
     );
 }
+
+/// A layer with paint on both planes, cached without what was over the native
+/// view: the view gone, the base plane draws all of it.
+#[test]
+fn a_layer_split_around_a_native_view_is_whole_once_the_view_goes() {
+    let mut scene = Scene::new(200., 100.);
+    let root = scene.root();
+    scene.set_kind(root, NodeKind::Container(Layout::Overlay));
+    let native = scene.append(
+        root,
+        NodeKind::Container(Layout::Overlay),
+        fixed(100., 100.),
+    );
+    scene.set_transform(native, Transform { x: 100., y: 0. });
+    scene.set_platform_painted(native, true);
+    let layer = scene.append(
+        root,
+        NodeKind::Container(Layout::Overlay),
+        fixed(200., 100.),
+    );
+    scene.set_isolated(layer, true);
+    scene.append(
+        layer,
+        NodeKind::Rect(Color(0, 0, 255, 255)),
+        fixed(40., 40.),
+    );
+    let over = scene.append(
+        layer,
+        NodeKind::Rect(Color(255, 0, 0, 255)),
+        fixed(40., 40.),
+    );
+    scene.set_transform(over, Transform { x: 120., y: 0. });
+    let report = scene.flush();
+    let (split, _) = PlaneSplit::compute(&scene, &[native], &PlaneSplit::default());
+    assert!(split.in_overlay(over));
+    let mut base = GpuRenderer::new(200, 100).unwrap();
+    base.set_plane(Rc::new(split.clone()), Plane::Base);
+    base.render(&scene, &report.damage).unwrap();
+    let pixels = base.readback().unwrap();
+    assert_eq!(channels(&pixels, 200, 20, 20), [0, 0, 255, 255]);
+    assert_eq!(channels(&pixels, 200, 140, 20)[0], 0, "the overlay's");
+
+    // Its page let go, its node as it was: nothing in the layer changed.
+    let (whole, damage) = PlaneSplit::compute(&scene, &[], &split);
+    assert!(whole.is_empty());
+    base.clear_plane(&whole);
+    base.render(&scene, &damage).unwrap();
+    let pixels = base.readback().unwrap();
+    assert_eq!(channels(&pixels, 200, 20, 20), [0, 0, 255, 255]);
+    assert_eq!(channels(&pixels, 200, 140, 20), [255, 0, 0, 255]);
+}

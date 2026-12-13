@@ -332,8 +332,13 @@ impl GpuRenderer {
     pub(crate) fn plane_popup(&self) -> Option<NodeId> {
         self.plane.as_ref().and_then(|state| state.popup)
     }
-    /// Draw everything again (no native views).
-    pub fn clear_plane(&mut self) {
+    /// Draw everything again (no native views). `split` is the one computed
+    /// with the last of them gone: the layers it says changed, which held the
+    /// paint of one plane alone, lose their cached textures here.
+    pub fn clear_plane(&mut self, split: &PlaneSplit) {
+        for id in split.changed_layers() {
+            self.layers.remove(id);
+        }
         if let Some(state) = self.plane.take()
             && state.rect.is_some()
         {
