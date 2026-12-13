@@ -4,7 +4,7 @@
 //! (`FIELD …`).
 //! Run: cargo run -p zgx-desktop --example atspi_text
 use std::time::Duration;
-use zgx::{compose::prelude::*, rich_text::Decoration};
+use zgx::{compose::prelude::*, rich_text::Decoration, semantics::Role};
 use zgx_components::{
     ComboItem, ComboboxOptions, SelectOption, StepperOptions, combobox, prelude::*,
 };
@@ -31,6 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let scale = cx.ui.signal(40_f32);
             let spin = cx.ui.signal(3_f64);
             let choice = cx.ui.signal(1_u8);
+            let tab = cx.ui.signal(0_u8);
             let fruit = cx.ui.signal("apple".to_owned());
             let progress_value = cx.ui.signal(0.5_f32);
             let typed = cx.ui.signal("Os".to_owned());
@@ -53,14 +54,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .child(text_span("struck").strikethrough(Decoration::new(1.)))
                             .child(text_span(" end")),
                     )
-                    .child(text_input("Survey entry", entry).w(420.).h(36.).p(6.))
+                    .child(
+                        text_input("Survey entry", entry)
+                            .w(420.)
+                            .h(36.)
+                            .p(6.)
+                            .on_event(|cx| entered(cx, "entry")),
+                    )
                     .child(text_area("Survey text view", view).w(420.).h(96.).p(6.))
                     .child(
                         text_input("Survey password", password)
                             .secure(true)
                             .w(420.)
                             .h(36.)
-                            .p(6.),
+                            .p(6.)
+                            .on_event(|cx| entered(cx, "password")),
                     )
                     .child(
                         button()
@@ -85,6 +93,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .child(radio("One", choice.clone(), 1))
                             .child(radio("Two", choice, 2)),
                     )
+                    .child({
+                        // Each tab controls its page (`aria-controls`), as
+                        // a GtkNotebook's tab does: the page that shows.
+                        let pages = [(0, "Tab one", "page-1"), (1, "Tab two", "page-2")];
+                        let shown = tab.clone();
+                        column()
+                            .gap(4.)
+                            .child(
+                                row()
+                                    .gap(4.)
+                                    .role(Role::TabList)
+                                    .accessible_label("Survey tabs")
+                                    .children(pages.map(|(index, name, page)| {
+                                        let (shown, chosen) = (tab.clone(), tab.clone());
+                                        button()
+                                            .h(28.)
+                                            .role(Role::Tab)
+                                            .selected_when(move || shown.get() == index)
+                                            .controls([page])
+                                            .on_click(move || {
+                                                chosen.set(index);
+                                            })
+                                            .child(name)
+                                    })),
+                            )
+                            .child_when(
+                                move || Some(shown.get()),
+                                move |index, _| {
+                                    let (_, name, page) = pages[usize::from(index)];
+                                    column()
+                                        .id(page)
+                                        .role(Role::TabPanel)
+                                        .accessible_label(format!("Page {}", index + 1))
+                                        .child(format!("{name} page"))
+                                },
+                            )
+                    })
                     .child(select(
                         "Survey drop down",
                         fruit,
@@ -120,4 +165,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 });
             }
         })
+}
+
+/// Return in a one-line field, as its AT-SPI "activate" does.
+fn entered(cx: &mut zgx::input::EventContext, field: &str) {
+    if let zgx::input::InputEvent::KeyDown {
+        key: zgx::input::Key::Enter,
+        ..
+    } = cx.event
+    {
+        println!("FIELD activated {field}");
+    }
 }
