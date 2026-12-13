@@ -30,6 +30,8 @@ mod fallback_baseline;
 mod fallback_per_character;
 #[path = "../fallback_span_strut.rs"]
 mod fallback_span_strut;
+#[path = "../field_normal_line.rs"]
+mod field_normal_line;
 #[path = "../first_font.rs"]
 mod first_font;
 #[cfg(target_os = "macos")]
