@@ -53,6 +53,38 @@ a_paragraph_shows_its_runs_in_order :: proc(t: ^testing.T) {
 	testing.expect(t, ok && under_ok && under[1] > first[1] && first[2] > 100)
 }
 
+// A span's style by a proc: larger while `big` holds.
+span_size_of :: proc(data: rawptr) -> ui.Prop {
+	return ui.text_size(f32(24)) if ui.get((cast(^ui.Bool)data)^) else ui.text_size(f32(12))
+}
+
+@(test)
+a_spans_styles_follow_their_states :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	size := ui.state(12.0)
+	heavy := ui.state(false)
+	big := ui.state(false)
+	ui.mount(h, ui.column({
+		ui.rich({ui.span({"grows", ui.text_size(size)})}),
+		ui.rich({ui.span({"thickens", ui.bold(heavy)})}),
+		ui.rich({ui.span({"by a proc", ui.reactive_style(span_size_of, &big)})}),
+	}))
+	width :: proc(h: ui.Headless, text: string) -> f32 {
+		rect, ok := ui.headless_bounds(h, text)
+		return rect[2] if ok else -1
+	}
+	grows, thickens, by_proc := width(h, "grows"), width(h, "thickens"), width(h, "by a proc")
+	testing.expect(t, grows > 0 && thickens > 0 && by_proc > 0)
+	// Each paragraph made again as its state changes: wider.
+	ui.set(size, 24.0)
+	ui.set(heavy, true)
+	ui.set(big, true)
+	testing.expectf(t, width(h, "grows") > grows * 1.5, "size: %v then %v", grows, width(h, "grows"))
+	testing.expectf(t, width(h, "thickens") > thickens, "bold: %v then %v", thickens, width(h, "thickens"))
+	testing.expectf(t, width(h, "by a proc") > by_proc * 1.5, "proc: %v then %v", by_proc, width(h, "by a proc"))
+}
+
 Rows :: struct {
 	names: []string,
 }
