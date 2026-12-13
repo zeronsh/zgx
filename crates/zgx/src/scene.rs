@@ -9056,7 +9056,30 @@ impl Scene {
     /// (`set_kind_known`).
     #[inline(never)]
     fn set_node_kind(&mut self, id: NodeId, kind: NodeKind) {
-        if self.node(id).kind == kind {
+        // A text for a text: its text (and size) compared once, for all
+        // three asking it: an equal kind, a layout unchanged, a colour alone.
+        let same_text = match (&self.node(id).kind, &kind) {
+            (
+                NodeKind::Text {
+                    text: a,
+                    font_size: x,
+                    ..
+                },
+                NodeKind::Text {
+                    text: b,
+                    font_size: y,
+                    ..
+                },
+            ) => Some(x == y && a == b),
+            _ => None,
+        };
+        let unchanged = match (same_text, &self.node(id).kind, &kind) {
+            (Some(same), NodeKind::Text { color: c, .. }, NodeKind::Text { color: d, .. }) => {
+                same && c == d
+            }
+            _ => self.node(id).kind == kind,
+        };
+        if unchanged {
             return;
         }
         // Renderer caches are keyed by node and kind; only a different kind or
@@ -9096,10 +9119,7 @@ impl Scene {
                 NodeKind::Rect(_) | NodeKind::Quad(_)
             )
         ) || (old_layout.is_some() && old_layout == container_layout(&kind))
-            || matches!((&self.node(id).kind, &kind),
-                (NodeKind::Text { text: old_text, font_size: old_size, .. },
-                 NodeKind::Text { text: new_text, font_size: new_size, .. })
-                 if old_text == new_text && old_size == new_size)
+            || same_text == Some(true)
             || matches!((&self.node(id).kind, &kind),
                 (NodeKind::RichText { text: old }, NodeKind::RichText { text: new }) if old.same_metrics(new))
             || matches!((&self.node(id).kind, &kind),
@@ -9126,7 +9146,7 @@ impl Scene {
         {
             self.geometry_revision = self.geometry_revision.wrapping_add(1);
         }
-        let colour = paints_only(&self.node(id).kind, &kind);
+        let colour = same_text.unwrap_or_else(|| paints_only(&self.node(id).kind, &kind));
         let node = self.node_mut(id);
         node.kind = kind;
         node.boxed &= !HIT_INSIDE;
