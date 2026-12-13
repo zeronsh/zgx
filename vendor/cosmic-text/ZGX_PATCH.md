@@ -648,3 +648,17 @@ asking `get_font` for it at 700: a face not variable in weight (no `wght`
 axis, `weight_axis`) asked for at another weight is given the instance it
 has (`load_font_at`), not parsed again with a second shaper, and
 `loaded_fonts` counts it once.
+
+## COLRv1 colour glyphs (`colr-v1`)
+
+With the `colr-v1` feature, a glyph of a colour font with a COLRv1 paint
+graph is painted from it (`colr_v1.rs`): skrifa walks the graph, tiny-skia
+paints it (linear, radial and sweep gradients, transforms, glyph and box
+clips, layers composited by their blend modes), unhinted, in the first
+palette, as Chrome paints it with Skia. swash draws only COLRv0, so Segoe
+UI Emoji (COLRv1 with flat v0 layers beside it for older renderers) came
+out flat where Chrome draws its gradients. A glyph without a v1 graph, or
+whose graph fails, is swash's as before. Both `swash_image` and
+`swash_image_transformed` take it, fake italic slant included. The 0.11
+tiny-skia dev-dependency, unused, is dropped for the 0.12 one zgx-gpu
+already has.
