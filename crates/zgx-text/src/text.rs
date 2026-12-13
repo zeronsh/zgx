@@ -5481,3 +5481,27 @@ mod chrome_contrast_tables {
         );
     }
 }
+
+#[cfg(test)]
+mod key_flag_bits {
+    use cosmic_text::{CacheKeyFlags, flags_disjoint};
+
+    #[test]
+    fn two_flags_claiming_one_bit_are_caught() {
+        let strut = CacheKeyFlags::STRUT;
+        let bit = |n: u32| CacheKeyFlags::from_bits_retain(1 << n);
+        let all = [
+            CacheKeyFlags::FAKE_ITALIC,
+            CacheKeyFlags::SMOOTHING,
+            CacheKeyFlags::STRUT,
+        ];
+        assert!(flags_disjoint(&all, strut));
+        assert!(!flags_disjoint(&[bit(9), bit(9)], strut));
+        // A field overlapping a flag is a claim too.
+        let field = CacheKeyFlags::from_bits_retain(0b11111 << 10);
+        assert!(!flags_disjoint(&[field, bit(14)], strut));
+        // Only the strut's bits are shared.
+        assert!(flags_disjoint(&[strut, bit(31), bit(28)], strut));
+        assert!(!flags_disjoint(&[strut, bit(31), bit(31)], strut));
+    }
+}
