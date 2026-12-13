@@ -28,13 +28,7 @@ pub(super) struct AdvancedLayoutCache {
     /// Whether a child was mapped with a size from what it holds
     /// (`min-content` and the like): what the container measures first.
     content_sized: bool,
-    /// A grid's items' areas, their percentages' bases, as its last layout
-    /// gave them (`compute_grid_retained`): kept while taffy reuses the
-    /// sizes it measured within them.
-    areas: Option<Box<Areas>>,
 }
-/// Each grid item's area across and down, where known (`AdvancedLayoutCache::areas`).
-type Areas = crate::scene::NodeMap<(Option<f32>, Option<f32>)>;
 /// What a child's leaf style was mapped from: its style and the style of
 /// the node it lays out as (`laid_out_as`), each by node and count of
 /// writes (`Node::style_writes`), and whether its parent stacks it. The same
@@ -63,7 +57,6 @@ impl AdvancedLayoutCache {
             order: Vec::new(),
             bases: (None, None),
             content_sized: false,
-            areas: None,
         }
     }
 }
@@ -494,8 +487,7 @@ fn bound(value: t::AvailableSpace) -> Option<f32> {
 impl Scene {
     /// Lay `cache`'s tree out within `space`, each child (of `ids`, keyed
     /// `keys`) measured through `Scene::measure` with percentages against
-    /// `bases`; a `grid`'s against each item's area
-    /// (`compute_grid_retained`).
+    /// `bases`.
     fn compute_retained(
         &mut self,
         cache: &mut AdvancedLayoutCache,
@@ -503,19 +495,15 @@ impl Scene {
         keys: &[t::NodeId],
         space: t::Size<t::AvailableSpace>,
         bases: (Option<f32>, Option<f32>),
-        grid: bool,
     ) {
         if cache.content_sized {
             self.measure_content_widths(cache, ids, keys, bases);
         }
         self.rebase(cache, ids, keys, bases);
-        if grid {
-            return self.compute_grid_retained(cache, space);
-        }
         let root = cache.root;
         cache
             .tree
-            .compute_layout_with_measure(root, space, |known, space, _, _, context, _| {
+            .compute_layout_with_measure(root, space, |known, space, _, context, _| {
                 let Some(child) = context.copied() else {
                     return t::Size::ZERO;
                 };
@@ -536,65 +524,6 @@ impl Scene {
                 }
             })
             .expect("retained tree is structurally valid");
-    }
-    /// `compute_retained` for a grid: an item's percentages (its padding,
-    /// its limits) count from its grid area, its containing block in CSS,
-    /// not the grid's content box. That is the room taffy offers it (its
-    /// margins in it): its area, on each axis whose tracks are sized. In a
-    /// probe of the tracks' content the area is not known yet, and they
-    /// count from nothing, as CSS resolves cyclic percentages in an
-    /// intrinsic contribution.
-    #[inline(never)]
-    fn compute_grid_retained(
-        &mut self,
-        cache: &mut AdvancedLayoutCache,
-        space: t::Size<t::AvailableSpace>,
-    ) {
-        let definite = |room: t::AvailableSpace| match room {
-            t::AvailableSpace::Definite(room) => Some(room),
-            _ => None,
-        };
-        let AdvancedLayoutCache {
-            tree, root, areas, ..
-        } = cache;
-        let areas = areas.get_or_insert_with(Default::default);
-        tree.compute_layout_with_measure(*root, space, |known, space, room, _, context, _| {
-            let Some(child) = context.copied() else {
-                return t::Size::ZERO;
-            };
-            let area = (definite(room.width), definite(room.height));
-            if area.0.is_some() || area.1.is_some() {
-                let kept = areas.entry(child).or_insert((None, None));
-                *kept = (area.0.or(kept.0), area.1.or(kept.1));
-            }
-            let size = self.measure(
-                child,
-                Constraints {
-                    width: known.width.or_else(|| bound(space.width)),
-                    height: known.height.or_else(|| bound(space.height)),
-                    percent_width: area.0,
-                    percent_height: area.1,
-                    force_width: known.width,
-                    force_height: known.height,
-                },
-            );
-            t::Size {
-                width: size.0,
-                height: size.1,
-            }
-        })
-        .expect("retained tree is structurally valid");
-    }
-    /// `child`'s grid area as its grid's last layout gave it
-    /// (`compute_grid_retained`), on each axis it knew.
-    #[cold]
-    #[inline(never)]
-    fn grid_area(cache: &AdvancedLayoutCache, child: NodeId) -> (Option<f32>, Option<f32>) {
-        cache
-            .areas
-            .as_deref()
-            .and_then(|areas| areas.get(&child).copied())
-            .unwrap_or((None, None))
     }
     /// Where the root's in-flow children end along its main axis (`down`:
     /// a column's), with their margins and its padding: its size when
@@ -1046,9 +975,6 @@ impl Scene {
             for removed in removed {
                 let (key, _) = cache.nodes.remove(&removed).unwrap();
                 cache.tree.remove(key).expect("owned retained layout child");
-                if let Some(areas) = cache.areas.as_deref_mut() {
-                    areas.remove(&removed);
-                }
             }
         }
         let children: Vec<_> = ids
@@ -1250,7 +1176,7 @@ impl Scene {
                 height: available(constraints.height),
             };
             let bases = (child_percent_width, child_percent_height);
-            self.compute_retained(&mut cache, &ids, &children, available_space, bases, grid);
+            self.compute_retained(&mut cache, &ids, &children, available_space, bases);
             if pass == 1 || !auto_width {
                 break;
             }
@@ -1271,7 +1197,7 @@ impl Scene {
                     ..available_space
                 };
                 let bases = (None, child_percent_height);
-                self.compute_retained(&mut cache, &ids, &children, least_space, bases, grid);
+                self.compute_retained(&mut cache, &ids, &children, least_space, bases);
                 let least = cache.tree.layout(root).expect("computed root").size.width;
                 found = found.min(least.max(room));
             }
@@ -1312,7 +1238,7 @@ impl Scene {
                     height: available(constraints.height),
                 };
                 let bases = (child_percent_width, child_percent_height);
-                self.compute_retained(&mut cache, &ids, &children, available_space, bases, grid);
+                self.compute_retained(&mut cache, &ids, &children, available_space, bases);
             }
         }
         let root_layout = *cache.tree.layout(root).expect("computed root");
@@ -1328,47 +1254,57 @@ impl Scene {
             - root_layout.border.top
             - root_layout.border.bottom)
             .max(0.);
-        let positions = ids
-            .into_iter()
-            .zip(children)
-            .map(|(child, key)| {
-                let child_layout = *cache.tree.layout(key).expect("computed child");
-                // A grid item's percentages count from its area.
-                let area = match grid {
-                    true => Self::grid_area(&cache, child),
-                    false => (None, None),
-                };
-                let child_constraints = Constraints {
-                    width: Some(child_layout.size.width),
-                    height: Some(child_layout.size.height),
-                    percent_width: area.0.or(Some(inner_width)),
-                    percent_height: area.1.or(Some(inner_height)),
-                    force_width: Some(child_layout.size.width),
-                    force_height: Some(child_layout.size.height),
-                };
-                if self
-                    .node(child)
-                    .style
-                    .layout_options
-                    .as_deref()
-                    .is_some_and(|options| options.display == Some(ViewDisplay::None))
-                {
-                    self.measure_hidden(child, child_constraints);
-                } else {
-                    self.measure(child, child_constraints);
-                }
-                (
-                    child,
-                    Rect::new(
-                        child_layout.location.x,
-                        child_layout.location.y,
-                        child_layout.size.width,
-                        child_layout.size.height,
-                    ),
-                    child_constraints,
-                )
-            })
-            .collect();
+        let mut place = |child: NodeId, child_layout: t::Layout, percent: (f32, f32)| {
+            let child_constraints = Constraints {
+                width: Some(child_layout.size.width),
+                height: Some(child_layout.size.height),
+                percent_width: Some(percent.0),
+                percent_height: Some(percent.1),
+                force_width: Some(child_layout.size.width),
+                force_height: Some(child_layout.size.height),
+            };
+            if self
+                .node(child)
+                .style
+                .layout_options
+                .as_deref()
+                .is_some_and(|options| options.display == Some(ViewDisplay::None))
+            {
+                self.measure_hidden(child, child_constraints);
+            } else {
+                self.measure(child, child_constraints);
+            }
+            (
+                child,
+                Rect::new(
+                    child_layout.location.x,
+                    child_layout.location.y,
+                    child_layout.size.width,
+                    child_layout.size.height,
+                ),
+                child_constraints,
+            )
+        };
+        let positions = match grid {
+            // A grid item's percentages count from its area, as taffy
+            // placed it in it.
+            true => ids
+                .into_iter()
+                .zip(children)
+                .map(|(child, key)| {
+                    let (child_layout, area) = cache.tree.layout_in_grid(key);
+                    place(child, *child_layout, (area.width, area.height))
+                })
+                .collect(),
+            false => ids
+                .into_iter()
+                .zip(children)
+                .map(|(child, key)| {
+                    let child_layout = *cache.tree.layout(key).expect("computed child");
+                    place(child, child_layout, (inner_width, inner_height))
+                })
+                .collect(),
+        };
         let size = (root_layout.size.width, root_layout.size.height);
         self.store_measurement(id, constraints, size, positions);
         self.node_mut(id).advanced_layout = Some(cache);
