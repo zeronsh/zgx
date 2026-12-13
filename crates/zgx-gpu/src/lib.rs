@@ -6526,24 +6526,15 @@ macro_rules! text_arm {
                     cull,
                 );
             } else {
-                $quads.extend(highlight.rects.iter().filter_map(|r| {
-                    let rect = selection_rect($bounds, r, $this.scale);
-                    if let Some(limit) = cull
-                        && rect_outside(rect, limit)
-                    {
-                        return None;
-                    }
-                    Some(Quad {
-                        rect: [rect.x, rect.y, rect.width, rect.height],
-                        uv: [0.; 4],
-                        color: rgba(highlight.color, $item.effects.opacity),
-                        fade: $fade,
-                        options: [$item.effects.edge_fade, 0., 0., 0.],
-                        shape: [0.; 4],
-                        border: [0.; 4],
-                        mask: NO_MASK,
-                    })
-                }));
+                push_squares(
+                    &mut $quads,
+                    highlight,
+                    $bounds,
+                    $this.scale,
+                    ($item.effects.opacity, $item.effects.edge_fade),
+                    $fade,
+                    cull,
+                );
             }
         }
         // Its selected glyphs, in the selected-text colour.
@@ -23218,6 +23209,39 @@ fn push_highlight(
             return None;
         }
         Some(quad)
+    }));
+}
+/// A text's square selection rects, each edge on its own device pixel
+/// (`selection_rect`). Out of line: most text shows none, and the paint
+/// loop keeps its shape.
+#[cold]
+#[inline(never)]
+fn push_squares(
+    quads: &mut Vec<Quad>,
+    highlight: &zgx::scene::TextHighlight,
+    bounds: Rect,
+    scale: f32,
+    (opacity, edge_fade): (f32, f32),
+    fade: [f32; 4],
+    cull: Option<Rect>,
+) {
+    quads.extend(highlight.rects.iter().filter_map(|r| {
+        let rect = selection_rect(bounds, r, scale);
+        if let Some(limit) = cull
+            && rect_outside(rect, limit)
+        {
+            return None;
+        }
+        Some(Quad {
+            rect: [rect.x, rect.y, rect.width, rect.height],
+            uv: [0.; 4],
+            color: rgba(highlight.color, opacity),
+            fade,
+            options: [edge_fade, 0., 0., 0.],
+            shape: [0.; 4],
+            border: [0.; 4],
+            mask: NO_MASK,
+        })
     }));
 }
 /// A text's square selection rect `r`, from where the node lies (`bounds`,
