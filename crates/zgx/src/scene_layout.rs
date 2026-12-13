@@ -258,6 +258,9 @@ fn grid_lines(lines: &crate::grid_tracks::GridLines) -> t::Line<t::GridPlacement
         end: edge(&lines.end),
     }
 }
+// Inline, as it was before `measure_advanced` grew: out of line, its call
+// cost each child mapped more than it saved.
+#[inline(always)]
 fn style(style: &Style, layout: Layout, leaf: bool) -> t::Style {
     let options = style.layout_options.as_deref().copied().unwrap_or_default();
     style_with(style, options, layout, leaf)
@@ -458,15 +461,6 @@ fn stacked_style(mut mapped: t::Style) -> t::Style {
     mapped.justify_self = mapped.align_self.take();
     mapped
 }
-/// `node`'s `order` among its siblings (CSS `order`), 0 unset.
-#[inline(always)]
-fn own_order(node: &Node) -> i32 {
-    node.style
-        .layout_options
-        .as_deref()
-        .and_then(|options| options.order)
-        .unwrap_or(0)
-}
 /// Taffy's overflow for a node that clips, or not: clipping on either axis
 /// makes it a scroll container, whose automatic minimum is 0.
 fn overflow(clips: bool) -> taffy::geometry::Point<taffy::style::Overflow> {
@@ -549,7 +543,7 @@ impl Scene {
         ids: &[NodeId],
         children: &[t::NodeId],
     ) {
-        let order = |id: &NodeId| own_order(self.node(*id));
+        let order = |id: &NodeId| self.order_of(*id);
         let reorders = ids.iter().any(|id| order(id) != 0);
         if !reorders && !cache.reordered {
             return;
@@ -935,6 +929,8 @@ impl Scene {
                 }
                 !options.is_empty()
             })
+            // An `order`: reordered among its siblings by the flex or grid.
+            || (self.any_order() && self.order_of(child) != 0)
     }
     pub(super) fn uses_advanced_layout(&self, id: NodeId) -> bool {
         // By reference: most nodes have no options, and a copy is ~170 bytes.
@@ -1022,9 +1018,9 @@ impl Scene {
                 cache.tree.remove(key).expect("owned retained layout child");
             }
         }
-        // Whether a child mapped again (restyled or new) sets an `order`,
-        // and whether any was (`order_children`).
-        let (mut ordered, mut restyled) = (false, false);
+        // Whether a child mapped again (restyled or new): what an `order`
+        // set or changed comes with (`order_children`).
+        let mut restyled = false;
         let children: Vec<_> = ids
             .iter()
             .map(|child| {
@@ -1064,7 +1060,6 @@ impl Scene {
                     if *last != stamp {
                         *last = stamp;
                         restyled = true;
-                        ordered |= own_order(self.node(*child)) != 0;
                         let mapped = map(self);
                         if cache.tree.style(key).expect("retained style") != &mapped {
                             cache
@@ -1081,7 +1076,7 @@ impl Scene {
                     }
                     key
                 } else {
-                    ordered |= own_order(self.node(*child)) != 0;
+                    restyled = true;
                     let key = cache
                         .tree
                         .new_leaf_with_context(map(self), *child)
@@ -1102,9 +1097,10 @@ impl Scene {
             cache.order.clone_from(&ids);
             restyled = true;
         }
-        // A child's `order`, set or changed, comes with a restyle; once any
-        // is set, every change of children or styles sorts them again.
-        if ordered || (restyled && cache.reordered) {
+        // A child's `order`, set or changed, comes with a restyle; while any
+        // node has one, every change of children or styles sorts them again,
+        // and once one was laid out of order, until they're back in order.
+        if restyled && (cache.reordered || self.any_order()) {
             self.order_children(&mut cache, &ids, &children);
         }
         let mut mapping_options = root_options;
