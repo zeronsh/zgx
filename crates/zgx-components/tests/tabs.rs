@@ -585,3 +585,36 @@ fn tabs_options_keeps_its_published_fields() {
     };
     assert!(options.reorderable);
 }
+
+#[test]
+fn the_menu_of_an_overflowing_strip_follows_its_tabs() {
+    let (mut ui, view, items, selected) = mounted(500., TabsOptions::default());
+    let tabs = |range: std::ops::Range<usize>| -> Vec<Tab> {
+        range
+            .map(|i| Tab::new(format!("t{i}"), format!("Document {i}")))
+            .collect()
+    };
+    items.set(tabs(0..12));
+    selected.set("t0".into());
+    ui.prepare_frame();
+    ui.prepare_frame();
+    // One renamed, one closed, one opened, the strip overflowing throughout.
+    let mut now = tabs(0..13);
+    now.remove(11);
+    now[0].label = "Renamed".into();
+    items.set(now);
+    ui.prepare_frame();
+    let more = with_role(&ui, &view, Role::Button)
+        .into_iter()
+        .find(|b| ui.semantics.borrow().get(*b).unwrap().label == "All tabs")
+        .unwrap();
+    click(&mut ui, more);
+    ui.prepare_frame();
+    let root = ui.root();
+    let listed: Vec<String> = with_role_under(&ui, root, Role::MenuItem)
+        .into_iter()
+        .map(|b| ui.semantics.borrow().get(b).unwrap().label.clone())
+        .collect();
+    let expected: Vec<String> = items.with(|tabs| tabs.iter().map(|t| t.label.clone()).collect());
+    assert_eq!(listed, expected);
+}
