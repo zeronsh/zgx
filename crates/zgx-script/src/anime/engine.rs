@@ -344,6 +344,23 @@ pub(crate) struct Site {
     warnings: Option<crate::SharedWarnings>,
     restarts: Cell<u32>,
 }
+/// Keys that only change how an element paints, never where its box is or
+/// whether it has one: while none of it draws, they draw nothing either.
+fn paint_only(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Opacity
+            | Key::Blur
+            | Key::Brightness
+            | Key::Contrast
+            | Key::Saturate
+            | Key::MaskX
+            | Key::MaskY
+            | Key::Shader(_)
+            | Key::Layer(_)
+    )
+}
+
 /// Replacements in a row before a site's restarts are reported.
 const RESTARTS: u32 = 20;
 
@@ -1122,7 +1139,8 @@ impl Clip {
     /// Whether the clip animates only elements, all removed since mounting.
     /// An endless loop whose elements all sit where nothing shows: in a
     /// closed dialog, under a faded-out ancestor, clipped away. Their own
-    /// opacity doesn't count (a blink fades its element out and back).
+    /// opacity doesn't count (a blink fades its element out and back), and
+    /// their own box only under tracks that can't move or size it.
     /// Advancing it would draw nothing, so it waits; a finite animation
     /// always runs on, to finish and call back.
     fn unseen_loop(&self) -> bool {
@@ -1137,6 +1155,12 @@ impl Clip {
                         scene
                             .parent(id)
                             .is_some_and(|parent| scene.visible_bounds(parent).is_none())
+                            // Hidden itself: no track shows it.
+                            || !scene.layout_visible(id)
+                            // Of no size, or clipped away.
+                            || paint_only(&t.key)
+                                && e.opacity() > 0.
+                                && scene.visible_bounds(id).is_none()
                     })
                     .unwrap_or(false),
                 _ => false,
