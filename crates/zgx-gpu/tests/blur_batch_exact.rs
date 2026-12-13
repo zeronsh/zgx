@@ -2,7 +2,7 @@
 //! blurred alone. A filter joins the batch before it when nothing drawn since
 //! that batch's first filter paints in its box; a blur samples only inside its
 //! box, so whatever is drawn outside it (even within its kernel's reach) can't
-//! change it. Every pixel, on every renderer.
+//! change it. Every pixel, on every renderer; to a level on WARP (`SLACK`).
 use zgx::{
     compose::prelude::{rgba, *},
     scene::Rect,
@@ -19,6 +19,17 @@ fn gpu_fixture() -> std::sync::MutexGuard<'static, ()> {
 
 const W: f32 = 400.;
 const H: f32 = 300.;
+
+/// How far a channel may differ: none, but a level on WARP (Windows with
+/// only a software adapter). Its sampler weights from coordinates normalized
+/// by the texture's size, so where the blur atlas is not a power of two in
+/// size, a slot sampled at another place in it rounds its last bit
+/// otherwise: 242 pixels of the pill above the composer, each one level off
+/// (in a 192 by 64 atlas, the pill alone in a 64 by 64 one). The same slot
+/// at the same place draws the same; GPUs, Metal and lavapipe match exactly.
+fn slack() -> u8 {
+    u8::from(cfg!(windows) && zgx_gpu::software_only())
+}
 
 /// A glass: frosted, rounded, over whatever lies under it.
 fn glass(left: f32, top: f32, w: f32, h: f32, radius: f32) -> View {
@@ -71,13 +82,19 @@ fn draw(parts: Vec<View>, scale: f32, direct: bool) -> (Vec<u8>, usize) {
     (gpu.readback().unwrap(), stats.blur_passes)
 }
 
+/// Whether pixels `p` and `q` differ, by more than `slack` in a channel.
+fn apart(p: &[u8], q: &[u8]) -> bool {
+    let slack = slack();
+    p.iter().zip(q).any(|(p, q)| p.abs_diff(*q) > slack)
+}
+
 /// The first pixel of rows `from..to` (in points) where `a` and `b` differ,
 /// with how many do.
 fn differs(a: &[u8], b: &[u8], scale: f32, from: f32, to: f32) -> Option<(usize, usize, usize)> {
     let w = (W * scale) as usize;
     let rows = (from * scale) as usize * w..(to * scale) as usize * w;
     let wrong: Vec<usize> = rows
-        .filter(|&i| a[i * 4..i * 4 + 4] != b[i * 4..i * 4 + 4])
+        .filter(|&i| apart(&a[i * 4..i * 4 + 4], &b[i * 4..i * 4 + 4]))
         .collect();
     wrong.first().map(|&i| (i % w, i / w, wrong.len()))
 }
@@ -106,7 +123,7 @@ fn a_glass_batched_beside_another_draws_as_it_does_alone() {
                     .collect::<Vec<_>>()
             };
             let (pair_right, alone_right) = (right(&pair), right(&alone));
-            let wrong = pair_right.iter().zip(&alone_right).filter(|(p, q)| p != q);
+            let wrong = (pair_right.iter().zip(&alone_right)).filter(|(p, q)| apart(p, q));
             assert_eq!(
                 wrong.count(),
                 0,
