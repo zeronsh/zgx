@@ -3135,8 +3135,11 @@ pub(crate) fn truncated(
     use zgx::text_layout::TextOverflow;
     let options = rich.options();
     let (starts, kept, rows) = (&rows.starts, &rows.kept, &rows.rows);
-    let overflow =
-        rows.len() > limit || width.is_some_and(|w| rows.iter().take(limit).any(|r| r.3 > w));
+    // A row fits where it was broken (`wrap_width`): a box as wide as its
+    // text, worked out from padding and siblings, can come out a float step
+    // narrower than the line.
+    let overflow = rows.len() > limit
+        || wrap_width(width).is_some_and(|w| rows.iter().take(limit).any(|r| r.3 > w));
     if !overflow {
         return None;
     }
@@ -3604,6 +3607,42 @@ mod rich_tests {
         scene::Color,
         text_layout::FontStyle,
     };
+    /// A label in a box a float step narrower than its line (its parent's
+    /// width less padding and siblings left it that) shows whole.
+    #[test]
+    fn ellipsis_leaves_a_line_a_float_step_wider_than_its_box() {
+        use zgx::text_layout::{TextOptions, TextOverflow};
+        let mut fonts = bundled_test_fonts();
+        for text in ["Gmail", "ChatGPT", "Google Translate"] {
+            let rich = RichText::new(
+                text,
+                vec![TextRun {
+                    range: 0..text.len(),
+                    font_size: 12.5,
+                    font: FontStyle {
+                        family: "zgx test first".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }],
+            )
+            .unwrap()
+            .with_options(TextOptions {
+                overflow: TextOverflow::Ellipsis,
+                line_clamp: std::num::NonZeroU32::new(1),
+            });
+            let width = rich_buffer(&mut fonts, &rich, None, None)
+                .layout_runs()
+                .map(|row| row.line_w)
+                .fold(0., f32::max);
+            let narrower = f32::from_bits(width.to_bits() - 1);
+            let buffer = rich_buffer(&mut fonts, &rich, Some(narrower), None);
+            assert!(
+                !buffer.lines.iter().any(|line| line.text().contains('…')),
+                "{text:?} ({width}) cut in {narrower}"
+            );
+        }
+    }
     // Use the licensed repository font, with two separately registered family
     // aliases, so selection and feature tests never depend on host font installs.
     fn bundled_test_fonts() -> FontSystem {
