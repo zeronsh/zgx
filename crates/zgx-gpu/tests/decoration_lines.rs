@@ -805,6 +805,12 @@ fn a_plain_underline_starting_within_a_pixel_covers_it_in_part() {
     let alpha = |x: usize, y: usize| pixels[(y * 120 + x) * 4 + 3];
     // Geist's 16 px underline is row 17 (`plain_underlines_sit_where_chrome_draws_them`).
     let row: Vec<u8> = (9..13).map(|x| alpha(x, 17)).collect();
+    // On Windows a text starts on a whole pixel (`WHOLE_PIXEL_GLYPHS`),
+    // 10 here, and its line with it.
+    if cfg!(windows) {
+        assert_eq!(row, [0, 255, 255, 255], "from the text's pixel: {row:?}");
+        return;
+    }
     assert_eq!(row[0], 0, "nothing before the line: {row:?}");
     assert!(
         (194..=214).contains(&row[1]),
