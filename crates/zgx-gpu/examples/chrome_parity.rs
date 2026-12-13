@@ -1462,10 +1462,13 @@ fn scenes() -> Vec<Scene> {
             chips_scene
         },
         // A focused field, its caret after its text: focused once mounted
-        // (`Scene::after_mount`), as a script focuses Chrome's.
+        // (`Scene::after_mount`), as a script focuses Chrome's, at 1.9 s of
+        // the 2 s Chrome runs: its caret, blinking every half second from
+        // the focus, is captured shown (focused at the start, it was hidden
+        // at 2 s, or shown when the capture ran late).
         scene("field_caret", "editing", (240., 56.), PAPER, vec![field()]).after_mount(
             |ui, handle| focus_field(ui, handle, 14),
-            "const f = document.querySelector('input'); f.focus(); f.setSelectionRange(14, 14);",
+            "setTimeout(() => { const f = document.querySelector('input'); f.focus(); f.setSelectionRange(14, 14); }, 1900);",
         ),
         // Its first word selected, a square wash of one colour in both,
         // the glyphs over it their own.
@@ -1502,7 +1505,7 @@ fn scenes() -> Vec<Scene> {
         // Its caret before its text: at the line's start, not half before it.
         scene("field_caret_start", "editing", (240., 56.), PAPER, vec![field()]).after_mount(
             |ui, handle| focus_field(ui, handle, 0),
-            "const f = document.querySelector('input'); f.focus(); f.setSelectionRange(0, 0);",
+            "setTimeout(() => { const f = document.querySelector('input'); f.focus(); f.setSelectionRange(0, 0); }, 1900);",
         ),
     ]
     .into_iter()
