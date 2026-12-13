@@ -3513,6 +3513,16 @@ impl Host {
         }
     }
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        // A scale that changed the faces text falls back to (Core Text's
+        // Han by device pixels): its text laid out again before it draws.
+        #[cfg(target_os = "macos")]
+        if self
+            .renderer
+            .as_mut()
+            .is_some_and(GpuRenderer::take_text_rescaled)
+        {
+            self.text_rescaled();
+        }
         if self
             .renderer_retry
             .is_some_and(|at| at <= std::time::Instant::now())
@@ -3570,6 +3580,15 @@ impl Host {
             self.spend_spare_time()?;
         }
         result
+    }
+    /// Its text laid out again, in the faces its renderer's new scale falls
+    /// back to (`GpuRenderer::take_text_rescaled`).
+    #[cfg(target_os = "macos")]
+    #[cold]
+    #[inline(never)]
+    fn text_rescaled(&mut self) {
+        self.context.ui.scene.borrow_mut().fonts_replaced();
+        self.context.ui.refresh_text_geometry();
     }
     /// The first half of a refresh just delivered, on the rows about to come
     /// into view (`zgx::spare`): the frame then draws what that changed, its
@@ -4700,15 +4719,31 @@ impl Host {
                     .focus(&self.context.ui.scene, Some(node));
             }
             accesskit::Action::ScrollIntoView => {
-                self.context.ui.scroll_into_view(node);
+                match request.data {
+                    // A range of its text (AppKit's settable
+                    // `AXVisibleCharacterRange`).
+                    Some(accesskit::ActionData::SetTextSelection(selection)) => {
+                        if let Some((owner, anchor, focus)) =
+                            self.tree.resolve_selection(&selection)
+                        {
+                            self.context
+                                .ui
+                                .scroll_text_into_view(owner, anchor.min(focus)..anchor.max(focus));
+                        }
+                    }
+                    _ => self.context.ui.scroll_into_view(node),
+                }
                 self.accessibility_revealed = true;
             }
             accesskit::Action::Click => {
-                self.context.ui.input.dispatch_to(
-                    &self.context.ui.scene,
-                    node,
-                    InputEvent::Activate,
-                );
+                let event = crate::accessibility::click_event(&self.context.ui, node);
+                self.context
+                    .ui
+                    .input
+                    .dispatch_to(&self.context.ui.scene, node, event);
+            }
+            accesskit::Action::ShowContextMenu => {
+                crate::accessibility::show_context_menu(&self.context.ui, node);
             }
             accesskit::Action::SetValue => match request.data {
                 Some(accesskit::ActionData::Value(value)) => {

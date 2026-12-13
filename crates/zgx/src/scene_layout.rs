@@ -1169,6 +1169,7 @@ impl Scene {
                 .flex_direction,
             t::FlexDirection::Row | t::FlexDirection::RowReverse
         );
+        let grid = root_options.display == Some(ViewDisplay::Grid);
         let flex = root_options.display.unwrap_or_default() == ViewDisplay::Flex
             && root_options.wrap.is_none();
         for pass in 0..2 {
@@ -1255,42 +1256,57 @@ impl Scene {
             - root_layout.border.top
             - root_layout.border.bottom)
             .max(0.);
-        let positions = ids
-            .into_iter()
-            .zip(children)
-            .map(|(child, key)| {
-                let child_layout = *cache.tree.layout(key).expect("computed child");
-                let child_constraints = Constraints {
-                    width: Some(child_layout.size.width),
-                    height: Some(child_layout.size.height),
-                    percent_width: Some(inner_width),
-                    percent_height: Some(inner_height),
-                    force_width: Some(child_layout.size.width),
-                    force_height: Some(child_layout.size.height),
-                };
-                if self
-                    .node(child)
-                    .style
-                    .layout_options
-                    .as_deref()
-                    .is_some_and(|options| options.display == Some(ViewDisplay::None))
-                {
-                    self.measure_hidden(child, child_constraints);
-                } else {
-                    self.measure(child, child_constraints);
-                }
-                (
-                    child,
-                    Rect::new(
-                        child_layout.location.x,
-                        child_layout.location.y,
-                        child_layout.size.width,
-                        child_layout.size.height,
-                    ),
-                    child_constraints,
-                )
-            })
-            .collect();
+        let mut place = |child: NodeId, child_layout: t::Layout, percent: (f32, f32)| {
+            let child_constraints = Constraints {
+                width: Some(child_layout.size.width),
+                height: Some(child_layout.size.height),
+                percent_width: Some(percent.0),
+                percent_height: Some(percent.1),
+                force_width: Some(child_layout.size.width),
+                force_height: Some(child_layout.size.height),
+            };
+            if self
+                .node(child)
+                .style
+                .layout_options
+                .as_deref()
+                .is_some_and(|options| options.display == Some(ViewDisplay::None))
+            {
+                self.measure_hidden(child, child_constraints);
+            } else {
+                self.measure(child, child_constraints);
+            }
+            (
+                child,
+                Rect::new(
+                    child_layout.location.x,
+                    child_layout.location.y,
+                    child_layout.size.width,
+                    child_layout.size.height,
+                ),
+                child_constraints,
+            )
+        };
+        let positions = match grid {
+            // A grid item's percentages count from its area, as taffy
+            // placed it in it.
+            true => ids
+                .into_iter()
+                .zip(children)
+                .map(|(child, key)| {
+                    let (child_layout, area) = cache.tree.layout_in_grid(key);
+                    place(child, *child_layout, (area.width, area.height))
+                })
+                .collect(),
+            false => ids
+                .into_iter()
+                .zip(children)
+                .map(|(child, key)| {
+                    let child_layout = *cache.tree.layout(key).expect("computed child");
+                    place(child, child_layout, (inner_width, inner_height))
+                })
+                .collect(),
+        };
         let size = (root_layout.size.width, root_layout.size.height);
         self.store_measurement(id, constraints, size, positions);
         self.node_mut(id).advanced_layout = Some(cache);

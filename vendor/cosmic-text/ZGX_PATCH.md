@@ -579,6 +579,18 @@ no face of its own takes its scripts' fallback from `first_fallback` only
 when the platform has no face for its characters, which go by characters,
 not scripts.
 
+Before the platform's own pick, `platform_face` tries the language's
+standard fonts (the `standard` given with it; Chrome's per-script
+`webkit.webprefs.fonts.standard.<script>`): Hiragino Kaku Gothic ProN for
+Japanese, Apple SD Gothic Neo for Korean, PingFang for Chinese. The language
+is the text's own where it says one (`FontFeatures::said_language`, `_han`
+from `lang` and not from a line's hint, which marks its guess `_hhn`,
+`HAN_HINTED`), else the font system's. `shape_run` notes it for each run
+beyond ASCII (`ShapeBuffer::said`), and the platform's picks are kept by it:
+a `lang="ja"` line in an English app is wholly Hiragino, as in Chrome,
+where its kanji took PingFang and its kana Core Text's own pick. Han
+saying no language takes Core Text's pick as before.
+
 A face with a `trak` table (and `STAT`, no `sbix`) is tracked: the table
 applies at the optical size (pixels) as harfrust's point size
 (`Font::new_at`), as Chrome's advances include it, HarfBuzz applying it
