@@ -134,6 +134,13 @@ impl VariableHeights {
         self.end.get()
     }
 }
+/// How many times since a scroll rows may measure short of filling the view
+/// and have only those then missing built, before more are built each time
+/// than that. A scroll takes one or two, so it builds what it shows; a
+/// jump among rows far smaller than their estimates would take hundreds, past
+/// what a preparation allows.
+const SHORT_PASSES: usize = 3;
+
 struct Anchor {
     revision: u64,
     length: usize,
@@ -995,6 +1002,9 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
             let overscan = if kept.is_some() { 0 } else { overscan };
             let published = measured.then(|| ui.content_size_revision());
             let mut discovery: Option<(usize, usize, usize)> = None;
+            // How many times since the last scroll rows have measured short
+            // (`SHORT_PASSES`).
+            let mut short = 0_usize;
             let mut handled_request = 0;
             // Scroll-to-row requests (`NodeHandle::scroll_to_row`).
             let rows = heights.clone();
@@ -1039,6 +1049,17 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     .as_ref()
                     .map(|navigation| navigation.request.get());
                 let (serial, row, align) = reveal.get();
+                // Out of layout (hidden, or a box with no room yet): the rows
+                // it has stay as they are, so a list kept built while hidden
+                // shows again at once. With rows added or removed meanwhile
+                // it goes on: those it has may be gone.
+                if measured
+                    && (width <= 0. || height <= 0.)
+                    && entries.iter().next().is_some()
+                    && heights.index.borrow().count() == last_length
+                {
+                    return;
+                }
                 let mut pending_measurement = false;
                 let mut measurement_changed = false;
                 let mut deferred_measurement = false;
@@ -1240,10 +1261,25 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         model.visible_range_and_row(position, height, overscan);
                     if measured && !range.is_empty() {
                         let first = first.unwrap();
+                        // More rows than it had, with no scroll asking for
+                        // them: those it has measured short of the view.
+                        let scrolled = anchor
+                            .as_ref()
+                            .is_none_or(|previous| requested != previous.position);
+                        let more = !scrolled
+                            && discovery.is_some_and(|(row, _, end)| {
+                                (row == first && range.end > end)
+                                    || (first < row && range.end == end)
+                            });
+                        short = match (scrolled, more) {
+                            (true, _) => 0,
+                            (_, more) => short + usize::from(more),
+                        };
+                        let hurry = more && short > SHORT_PASSES;
                         if let Some((previous_first, previous_start, previous_end)) = discovery
                             && previous_first == first
                         {
-                            if range.end > previous_end {
+                            if hurry {
                                 // Large overestimates otherwise discover only
                                 // one tiny row per layout feedback pass.
                                 range.end = range
@@ -1260,10 +1296,9 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             if pending_measurement {
                                 range.start = range.start.min(previous_start);
                             }
-                        } else if let Some((previous_first, previous_start, previous_end)) =
-                            discovery
+                        } else if let Some((previous_first, previous_start, _)) = discovery
+                            && hurry
                             && first < previous_first
-                            && range.end == previous_end
                         {
                             // Resting at the end (End, a jump): the rows
                             // measured smaller than estimated pull the view
