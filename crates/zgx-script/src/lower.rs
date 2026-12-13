@@ -10804,6 +10804,14 @@ fn align(v: &str) -> Align {
 
 /// A grid's tracks, areas or flow, an item's area or lines, or `display`,
 /// checked as they came in (`node::lit`).
+/// Every auto track `size` points. Out of line, as an arm of `apply` that
+/// holds `s` across a call of its own (the text made here) made every prop's
+/// apply keep `s` in a saved register.
+#[cold]
+#[inline(never)]
+fn auto_tracks<S: Styled>(s: S, prop: Prop, size: f32) -> S {
+    track_list(s, prop, &size.max(0.).to_string())
+}
 #[cold]
 #[inline(never)]
 fn grid_text<S: Styled>(s: S, prop: Prop, text: &str) -> S {
@@ -10997,8 +11005,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (Grid, Lit::Bool(true)) => s.grid(),
         (Cols, Lit::Num(v)) => s.grid_cols(v.max(1.) as u16),
         (Rows, Lit::Num(v)) => s.grid_rows(v.max(1.) as u16),
-        // A size in points: every auto track that size.
-        (AutoCols | AutoRows, Lit::Num(v)) => track_list(s, prop, &v.max(0.).to_string()),
+        (AutoCols | AutoRows, Lit::Num(v)) => auto_tracks(s, prop, *v),
         // One arm for the layout texts few nodes set: an arm more makes the
         // match, and every prop's apply, cost more.
         (
