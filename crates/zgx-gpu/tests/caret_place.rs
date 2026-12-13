@@ -7,10 +7,16 @@
 //! parity harness's `field_caret`, `field_caret_start` and
 //! `field_selection` scenes, at whole and fractional scales: at 1.25x and
 //! 1.75x the field's text box starts on a half pixel, and at 1.5x its line.
-use zgx::{compose::prelude::*, scene::Color, widgets::Ui};
+use zgx::{
+    compose::prelude::*,
+    scene::{Color, Direction},
+    widgets::Ui,
+};
 use zgx_gpu::{GpuRenderer, text::FontData};
 
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+/// Four Hebrew letters (`שלום`) and a space, each as wide.
+const HEBREW_FONT: &[u8] = include_bytes!("fonts/FixedHebrew-subset.ttf");
 
 const WASH: Color = Color(191, 219, 254, 255);
 
@@ -18,6 +24,21 @@ const WASH: Color = Color(191, 219, 254, 255);
 /// (`field_caret`'s), focused with `from..to` selected (in [`WASH`],
 /// square), at `scale`: its RGBA pixels and its width.
 fn field(scale: f32, from: usize, to: usize) -> (Vec<u8>, usize) {
+    field_in(LATIN, scale, from, to)
+}
+
+/// What a field holds: its text, its font's family, its direction.
+type Holds = (&'static str, &'static str, Direction);
+const LATIN: Holds = ("Retained views", "Geist", Direction::Ltr);
+const HEBREW: Holds = ("שלום שלום", "Fixed Hebrew Test", Direction::Rtl);
+
+/// [`field`], holding `holds`.
+fn field_in(
+    (text, family, direction): Holds,
+    scale: f32,
+    from: usize,
+    to: usize,
+) -> (Vec<u8>, usize) {
     let (w, h) = (
         (240. * scale).ceil() as usize,
         (56. * scale).ceil() as usize,
@@ -28,6 +49,9 @@ fn field(scale: f32, from: usize, to: usize) -> (Vec<u8>, usize) {
     FontData::new(GEIST.to_vec())
         .unwrap()
         .replace_in(&mut gpu.text_system().borrow_mut());
+    FontData::new(HEBREW_FONT.to_vec())
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
     let mut ui = Ui::new(240., 56.);
     ui.scene.borrow_mut().set_pixel_scale(scale);
     gpu.install_text(&mut ui.scene.borrow_mut());
@@ -35,7 +59,7 @@ fn field(scale: f32, from: usize, to: usize) -> (Vec<u8>, usize) {
     let paper = Color(255, 255, 255, 255);
     let view = ui.mount(
         div().size(240., 56.).bg(paper).child(
-            text_input("Name", ui.signal("Retained views".to_string()))
+            text_input("Name", ui.signal(text.to_string()))
                 .id("field")
                 .absolute()
                 .left(10.)
@@ -48,11 +72,12 @@ fn field(scale: f32, from: usize, to: usize) -> (Vec<u8>, usize) {
                 .border_color(grey)
                 .rounded(4.)
                 .focus(|s| s.border_color(grey))
-                .font_family("Geist")
+                .font_family(family)
                 .text_size(16.)
                 .text_color(Color(24, 24, 27, 255))
                 .selection_color(WASH)
-                .selection_radius(0.),
+                .selection_radius(0.)
+                .direction(direction),
         ),
     );
     ui.prepare_frame();
@@ -69,7 +94,12 @@ fn field(scale: f32, from: usize, to: usize) -> (Vec<u8>, usize) {
 /// The caret of [`field`] with it at `at`: the columns dark down most of
 /// its line (no glyph is), and the rows dark down the last of them.
 fn caret(scale: f32, at: usize) -> (Vec<usize>, (usize, usize)) {
-    let (pixels, w) = field(scale, at, at);
+    caret_in(LATIN, scale, at)
+}
+
+/// [`caret`] in a field holding `holds`.
+fn caret_in(holds: Holds, scale: f32, at: usize) -> (Vec<usize>, (usize, usize)) {
+    let (pixels, w) = field_in(holds, scale, at, at);
     let dark = |x: usize, y: usize| {
         let p = &pixels[(y * w + x) * 4..][..3];
         p.iter().map(|&v| u32::from(v)).sum::<u32>() < 200
@@ -128,5 +158,28 @@ fn a_fields_caret_and_selection_sit_on_chromes_rows() {
     ] {
         assert_eq!(caret(scale, 14).1, rows, "the caret's rows at {scale}x");
         assert_eq!(wash(scale), washed, "the selection at {scale}x");
+    }
+}
+
+/// A right-to-left field's text ends at its padding, as an input's text
+/// aligns where a div's does (Blink keeps no caret's room past it), and its
+/// caret rounds in the line's box: the text's own, plus how far the aligned
+/// line lies into the field. zgx kept a point's room past the end, so its
+/// text and caret were a point left of Chrome's, and rounded from the
+/// text's start, a device pixel more at 1.25x and 2x. Chrome's columns for
+/// `dir="rtl"` in the same face (offsets in UTF-16 there: 0, 3 and 9).
+/// (At 1.5x and 1.75x the field's box snaps a device pixel wider than
+/// Chrome's content box, which moves the line's right end with it.)
+#[test]
+fn a_right_to_left_fields_caret_sits_on_chromes_columns() {
+    for (scale, start, middle, end) in [
+        (1., vec![220], vec![180], vec![100]),
+        (1.25, vec![275], vec![226], vec![126]),
+        (2., vec![440, 441], vec![361, 362], vec![200, 201]),
+    ] {
+        let at = |at| caret_in(HEBREW, scale, at).0;
+        assert_eq!(at(0), start, "at its start, its right, at {scale}x");
+        assert_eq!(at(6), middle, "after its first three letters at {scale}x");
+        assert_eq!(at(17), end, "at its end, its left, at {scale}x");
     }
 }
