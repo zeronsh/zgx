@@ -64,7 +64,7 @@ png = { version = "0.18", default-features = false, optional = true }
 # (vendor/zune-jpeg/ZGX_PATCH.md); `image` reads their format alone.
 zune-jpeg = { package = "zgx-zune-jpeg", version = "0.5.15", path = "../../vendor/zune-jpeg", optional = true }
 # zgx's fork: `vector-effect: non-scaling-stroke` (vendor/resvg/ZGX_PATCH.md).
-resvg = { package = "zgx-resvg", version = "0.51.0", path = "../../vendor/resvg", default-features = false, optional = true }
+resvg = { package = "zgx-resvg", version = "0.51.1", path = "../../vendor/resvg", default-features = false, optional = true }
 # Canvas, decoration and image rasterization (what resvg draws with).
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
 unicode-segmentation = "1.12"
@@ -139,6 +139,8 @@ wgpu = { version = "29.0.4", default-features = false, features = ["counters"] }
 unicode-script = "0.5.8"
 # The modules parsed at build, checked against a parse now (`parsed_tests`).
 naga = { version = "29.0.4", default-features = false, features = ["wgsl-in", "serialize"] }
+# zgx-components' controls beside Chrome's (examples/chrome_parity).
+zgx-components = { path = "../zgx-components" }
 
 [target.'cfg(windows)'.dev-dependencies]
 # Every ready-made shader fill, drawn with Direct3D 11 (tests/d3d11_parity.rs).

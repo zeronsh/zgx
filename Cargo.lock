@@ -5566,6 +5566,7 @@ dependencies = [
  "self_cell",
  "smol_str 0.3.6",
  "sys-locale",
+ "tiny-skia 0.12.0",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-script",
@@ -5663,6 +5664,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "zgx",
+ "zgx-components",
  "zgx-script",
 ]
 
@@ -5723,6 +5725,7 @@ dependencies = [
  "winit",
  "x11rb",
  "zgx",
+ "zgx-components",
  "zgx-cosmic-text",
  "zgx-fx",
  "zgx-harfrust",
@@ -5803,7 +5806,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-resvg"
-version = "0.51.0"
+version = "0.51.1"
 dependencies = [
  "filtra",
  "log",
@@ -5811,6 +5814,7 @@ dependencies = [
  "rgb",
  "svgtypes",
  "tiny-skia 0.12.0",
+ "wide",
  "zgx-usvg",
 ]
 
@@ -5923,6 +5927,7 @@ dependencies = [
  "hypher",
  "rustc-hash 2.1.3",
  "smallvec",
+ "unicode-script",
  "unicode-segmentation",
  "windows",
  "zgx",
@@ -5932,7 +5937,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-usvg"
-version = "0.51.0"
+version = "0.51.1"
 dependencies = [
  "data-url",
  "filtra_types",

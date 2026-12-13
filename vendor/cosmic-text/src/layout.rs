@@ -108,6 +108,30 @@ impl LayoutGlyph {
 
         PhysicalGlyph { cache_key, x, y }
     }
+
+    /// zgx patch: `physical` at no offset, as zgx-gpu places each glyph it
+    /// draws: the same key and place, worked out without calls into libm.
+    /// A fused multiply-add of nothing is the product, and below 2^23 a
+    /// conversion to an integer truncates as `truncf` does (past it a float
+    /// is whole already), where x86-64's baseline has no instruction for
+    /// either and called `fmaf` and `truncf` for every glyph.
+    #[inline]
+    pub fn physical_at(&self, scale: f32) -> PhysicalGlyph {
+        let x = (self.x + self.font_size * self.x_offset) * scale;
+        let y = (self.y - self.font_size * self.y_offset) * scale;
+        // Hinting in Y axis.
+        let y = if y.abs() < 8_388_608. { y as i32 as f32 } else { y };
+        let (cache_key, x, y) = CacheKey::new(
+            self.font_id,
+            self.glyph_id,
+            self.font_size * scale,
+            (x, y),
+            self.font_weight,
+            self.font_optical,
+            self.cache_key_flags,
+        );
+        PhysicalGlyph { cache_key, x, y }
+    }
 }
 
 /// A line of laid out glyphs
