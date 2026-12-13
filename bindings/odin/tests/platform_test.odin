@@ -2,6 +2,7 @@
 // headless interface's stand-in.
 package zgx_test
 
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -268,6 +269,51 @@ a_socket_sends_hears_and_opens_again :: proc(t: ^testing.T) {
 	ui.wait(h, 0)
 	testing.expect_value(t, ui.Socket_Status(ui.get(s.status)), ui.Socket_Status.Open)
 	testing.expect_value(t, heard.opened, 3)
+}
+
+// The room a followed socket's URL reads, and what it heard: this test's
+// alone.
+@(private = "file")
+socket_room: ui.Int
+@(private = "file")
+room_heard: struct {
+	opened:   int,
+	messages: [dynamic]string,
+}
+
+@(test)
+a_socket_opens_again_where_its_url_proc_says :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	ui.echo_sockets(h)
+	defer ui.echo_sockets(h, false)
+	room_heard = {}
+	defer {
+		for m in room_heard.messages {delete(m)}
+		delete(room_heard.messages)
+	}
+	socket_room = ui.state_int(1)
+	on_open :: proc(_: rawptr) {room_heard.opened += 1}
+	on_message :: proc(message: string, _: bool, _: rawptr) {append(&room_heard.messages, strings.clone(message))}
+	room_url :: proc(_: rawptr) -> string {return fmt.tprintf("wss://chat.example/room/%d", ui.get(socket_room))}
+	s := ui.socket(room_url, {on_open = on_open, on_message = on_message})
+	defer ui.release_socket(s)
+	ui.send(s, "url")
+	ui.wait(h, 0)
+	testing.expect_value(t, room_heard.opened, 1)
+	// The room changes: it opens again at once, at the new room's URL.
+	ui.set(socket_room, 2)
+	ui.wait(h, 0)
+	testing.expect_value(t, room_heard.opened, 2)
+	testing.expect_value(t, ui.Socket_Status(ui.get(s.status)), ui.Socket_Status.Open)
+	ui.send(s, "url")
+	ui.wait(h, 0)
+	testing.expect_value(t, len(room_heard.messages), 2)
+	if len(room_heard.messages) == 2 {
+		testing.expect_value(t, room_heard.messages[0], "wss://chat.example/room/1")
+		testing.expect_value(t, room_heard.messages[1], "wss://chat.example/room/2")
+	}
 }
 
 // How the headless prompt answered: this test's alone.

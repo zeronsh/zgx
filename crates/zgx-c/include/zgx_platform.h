@@ -165,12 +165,17 @@ void zgx_folder_release(zgx_str path);
  * after a wait if `reconnect`: `min` ms, `factor` times longer each
  * attempt, at most `max`, give or take `jitter`, `attempts` times. */
 typedef struct zgx_socket zgx_socket;
+/* With `url_of`, the URL is what it writes to `out` (lent until it
+ * returns), called with the socket's data and user and followed: a state
+ * it reads changing opens the socket again at once; `url` is then unread. */
+typedef void (*zgx_url_fn)(void *data, void *user, zgx_str *out);
 typedef struct zgx_socket_options {
     zgx_str url;
     const zgx_str *protocols;
     size_t protocol_count;
     bool reconnect;
     double min, max, factor, jitter, attempts, max_buffered;
+    zgx_url_fn url_of;
 } zgx_socket_options;
 typedef void (*zgx_socket_fn)(void *data, void *user, uint32_t kind, const uint8_t *at, size_t len);
 zgx_socket *zgx_socket_open(const zgx_runtime *runtime, const zgx_socket_options *options, zgx_socket_fn f, void *data, void *user, zgx_free free);

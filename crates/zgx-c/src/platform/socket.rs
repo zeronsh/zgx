@@ -22,7 +22,10 @@ mod transport;
 /// or fails (`reconnect`), waiting `min` ms after the first failure,
 /// `factor` times longer each attempt after, at most `max`, give or take
 /// `jitter` of it, for at most `attempts`; and the bytes it queues at most
-/// (`max_buffered`, 0 or less: 16 MB). Each lent for the call.
+/// (`max_buffered`, 0 or less: 16 MB). Each lent for the call. With
+/// `url_of`, the URL is what it writes to `out` (lent until it returns),
+/// called with the socket's `data` and `user` and followed: a state it
+/// reads changing opens the socket again at once; `url` is then unread.
 #[repr(C)]
 pub struct RawSocketOptions {
     pub url: RawStr,
@@ -35,7 +38,11 @@ pub struct RawSocketOptions {
     pub jitter: f64,
     pub attempts: f64,
     pub max_buffered: f64,
+    pub url_of: Option<UrlFn>,
 }
+
+/// A socket's URL, written to `out` (`RawSocketOptions::url_of`).
+pub type UrlFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, out: *mut RawStr);
 
 /// What a socket's handler hears: `kind` 0 it opened, 1 a text message, 2
 /// a binary message, 3 it ended (`bytes` why if it failed, else empty);
@@ -97,13 +104,15 @@ thread_local! {
 }
 
 /// A peer answering each message with itself, for headless tests: the
-/// text "end" ends the connection, "fail" fails it.
-async fn echo(socket: Socket) -> Result<(), String> {
+/// text "end" ends the connection, "fail" fails it, "url" is answered with
+/// the URL it was opened to.
+async fn echo(url: String, socket: Socket) -> Result<(), String> {
     socket.opened();
     while let Some(message) = socket.next().await {
         match &message {
             Message::Text(t) if t == "end" => return Ok(()),
             Message::Text(t) if t == "fail" => return Err("the peer failed".into()),
+            Message::Text(t) if t == "url" => socket.receive(Message::Text(url.clone())),
             _ => socket.receive(message),
         }
     }
@@ -111,16 +120,17 @@ async fn echo(socket: Socket) -> Result<(), String> {
 }
 
 /// Sockets opened from now on reach a peer that answers each message with
-/// itself (`echo`: the text "end" ends the connection, "fail" fails it),
-/// not the network; false: the network again.
+/// itself (`echo`: the text "end" ends the connection, "fail" fails it,
+/// "url" is answered with its URL), not the network; false: the network
+/// again.
 ///
 /// # Safety
 /// `headless` is live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_headless_sockets(_headless: *mut crate::Headless, echoing: bool) {
     let transport: Option<Transport> = echoing.then(|| {
-        Rc::new(|_: SocketRequest, socket: Socket| {
-            Box::pin(echo(socket)) as Pin<Box<dyn Future<Output = Result<(), String>>>>
+        Rc::new(|request: SocketRequest, socket: Socket| {
+            Box::pin(echo(request.url, socket)) as Pin<Box<dyn Future<Output = Result<(), String>>>>
         }) as Transport
     });
     STAND_IN.set(transport);
@@ -155,8 +165,25 @@ pub unsafe extern "C" fn zgx_socket_open(
         // SAFETY: the caller's: `protocol_count` names.
         unsafe { std::slice::from_raw_parts(o.protocols, o.protocol_count) }
     };
+    let url_of = o.url_of.map(|url_of| {
+        Box::new(move || {
+            let mut out = RawStr {
+                at: std::ptr::null(),
+                len: 0,
+            };
+            // SAFETY: the app's, with the socket's `data` and `user`, live
+            // until it is released, as this (the socket's) is.
+            unsafe { url_of(data, user, &mut out) };
+            text(&out)
+        }) as Box<dyn Fn() -> String>
+    });
     let options = SocketOptions {
-        url: text(&o.url),
+        url: if url_of.is_some() {
+            String::new()
+        } else {
+            text(&o.url)
+        },
+        url_of,
         protocols: protocols.iter().map(text).collect(),
         reconnect: o
             .reconnect

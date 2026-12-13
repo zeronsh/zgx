@@ -676,7 +676,12 @@ ask_download :: proc(
 //	chat := ui.socket("wss://chat.example/room/1", {on_message = on_message})
 //	defer ui.release_socket(chat)
 //	ui.send(chat, "hello")
-//	ui.text({ui.computed(proc() -> string {return "open" if ui.get(chat.status) == 1 else "…"})})
+//
+// Its URL may be a proc: a state it reads changing (a room, a token) opens
+// it again at once, its attempts from none.
+//
+//	room_url :: proc(_: rawptr) -> string {return fmt.tprintf("wss://chat.example/room/%d", ui.get(room))}
+//	chat := ui.socket(room_url, {on_message = on_message})
 Socket :: struct {
 	raw:      rawptr,
 	// 0 connecting, 1 open, 2 reconnecting, 3 closed (`Socket_Status`).
@@ -725,11 +730,18 @@ Raw_Socket_Options :: struct {
 	protocol_count:                                   uint,
 	reconnect:                                        bool,
 	min, max, factor, jitter, attempts, max_buffered: f64,
+	url_of:                                           proc "c" (data, user: rawptr, out: ^Raw_Str),
+}
+// A socket's handlers and, if followed, its URL's proc.
+@(private)
+Held_Socket :: struct {
+	using opts: Socket_Options,
+	url:        proc(data: rawptr) -> string,
 }
 @(private)
 socket_heard :: proc "c" (data, _: rawptr, kind: u32, at: [^]u8, len: uint) {
 	context = handler_context
-	o := cast(^Socket_Options)data
+	o := cast(^Held_Socket)data
 	text := string(at[:len])
 	switch kind {
 	case 0:
@@ -743,18 +755,36 @@ socket_heard :: proc "c" (data, _: rawptr, kind: u32, at: [^]u8, len: uint) {
 @(private)
 socket_free :: proc "c" (data, _: rawptr) {
 	context = handler_context
-	free(cast(^Socket_Options)data, runtime.heap_allocator())
+	free(cast(^Held_Socket)data, runtime.heap_allocator())
+}
+@(private)
+socket_url :: proc "c" (data, _: rawptr, out: ^Raw_Str) {
+	context = handler_context
+	s := cast(^Held_Socket)data
+	out^ = raw_str(s.url(s.data))
 }
 
-// Opens a WebSocket to `url`.
-socket :: proc(url: string, opts := Socket_Options{}) -> Socket {
+// Opens a WebSocket to `url`: a string, or a proc given `opts.data`
+// returning one (`socket_followed`).
+socket :: proc {
+	socket_to,
+	socket_followed,
+}
+socket_to :: proc(url: string, opts := Socket_Options{}) -> Socket {return open_socket(url, nil, opts)}
+// Opens a WebSocket to what `url` returns, followed: a state it reads
+// changing opens it again at once, its attempts from none. The string it
+// returns need only live until it returns (`fmt.tprintf`'s).
+socket_followed :: proc(url: proc(data: rawptr) -> string, opts := Socket_Options{}) -> Socket {return open_socket("", url, opts)}
+@(private)
+open_socket :: proc(url: string, url_of: proc(data: rawptr) -> string, opts: Socket_Options) -> Socket {
 	protocols := make([]Raw_Str, len(opts.protocols), context.temp_allocator)
 	for p, i in opts.protocols {protocols[i] = raw_str(p)}
 	r := opts.reconnect
 	if r == {} {r = {500, 30_000, 2, 0.2, max(f64)}}
-	raw := Raw_Socket_Options{raw_str(url), raw_data(protocols), uint(len(protocols)), !opts.no_reconnect, r.min, r.max, r.factor, r.jitter, r.attempts, opts.max_buffered}
-	held := new(Socket_Options, runtime.heap_allocator())
-	held^ = opts
+	raw := Raw_Socket_Options{raw_str(url), raw_data(protocols), uint(len(protocols)), !opts.no_reconnect, r.min, r.max, r.factor, r.jitter, r.attempts, opts.max_buffered, nil}
+	if url_of != nil {raw.url_of = socket_url}
+	held := new(Held_Socket, runtime.heap_allocator())
+	held^ = {opts, url_of}
 	held.protocols = nil
 	s := zgx_socket_open(current_runtime, &raw, socket_heard, held, nil, socket_free)
 	return {s, Int(zgx_socket_state(s, 0)), Int(zgx_socket_state(s, 1)), Num(zgx_socket_state(s, 2)), Num(zgx_socket_state(s, 3))}
