@@ -147,6 +147,12 @@ pub struct ShapeBuffer {
     /// reads for Han's fonts: written only where a run has Han.
     pub(crate) han: u32,
 
+    /// zgx: the language the run being shaped says it is in, where its text
+    /// says one (`FontFeatures::said_language`, HTML's `lang`), for the
+    /// platform's fallback (`FontSystem::platform_face`): its script's
+    /// standard font first. Written for each run beyond ASCII.
+    pub(crate) said: u32,
+
     /// zgx: whether the line being shaped holds an inline box
     /// (`BufferLine::set_inline_boxes`), for its words: false outside
     /// `BufferLine::shape`.
@@ -451,6 +457,7 @@ fn hinted(attrs_list: &AttrsList, han: u32) -> Option<AttrsList> {
         let mut features = attrs.font_features.clone();
         if features.han() == HAN_NONE {
             features.set(FontFeatures::HAN, han);
+            features.set(FontFeatures::HAN_HINTED, 1);
         }
         AttrsOwned::new(&attrs.as_attrs().font_features(features))
     };
@@ -894,6 +901,7 @@ fn shape_run(
     let run = &line[start_run..end_run];
     let emoji = !run.is_ascii() && {
         font_system.shape_buffer.family = true;
+        font_system.shape_buffer.said = attrs_list.get_span(start_run).font_features.said_language();
         run_scripts(
             run,
             &mut scripts,
@@ -1844,10 +1852,16 @@ impl ShapeWord {
             // Complex text path: Full grapheme iteration and attribute processing
             let mut start_run = word_range.start;
             let mut attrs = attrs_list.defaults();
+            // zgx: where each run's glyphs start, for a right-to-left word's
+            // order (`runs_in_visual_order`).
+            let mut runs = RunStarts::new();
             for (egc_i, _egc) in word.grapheme_indices(true) {
                 let start_egc = word_range.start + egc_i;
                 let attrs_egc = attrs_list.get_span(start_egc);
                 if !attrs.compatible(&attrs_egc) {
+                    if span_rtl {
+                    runs.push(glyphs.len());
+                }
                     shaping.run(
                         &mut glyphs,
                         font_system,
@@ -1863,6 +1877,9 @@ impl ShapeWord {
                 }
             }
             if start_run < word_range.end {
+                if span_rtl {
+                    runs.push(glyphs.len());
+                }
                 shaping.run(
                     &mut glyphs,
                     font_system,
@@ -1872,6 +1889,9 @@ impl ShapeWord {
                     word_range.end,
                     span_rtl,
                 );
+            }
+            if span_rtl {
+                runs_in_visual_order(&mut glyphs, &runs);
             }
         }
 
@@ -1907,6 +1927,8 @@ fn build_boxed(
     let word = &line[word_range.clone()];
     let mut start_run = word_range.start;
     let mut attrs = attrs_list.defaults();
+    let first = glyphs.len();
+    let mut runs = RunStarts::new();
     for (egc_i, egc) in word.grapheme_indices(true) {
         let start_egc = word_range.start + egc_i;
         let attrs_egc = attrs_list.get_span(start_egc);
@@ -1915,8 +1937,14 @@ fn build_boxed(
         let inline = attrs_egc.inline_box_of();
         if let Some(inline) = inline {
             if start_run < start_egc {
+                if span_rtl {
+                    runs.push(glyphs.len());
+                }
                 shaping.run(glyphs, font_system, line, attrs_list, start_run, start_egc, span_rtl);
             }
+            if span_rtl {
+                    runs.push(glyphs.len());
+                }
             let text = !egc.starts_with('\u{FFFC}');
             let after = start_egc + if text { egc.len() } else { '\u{FFFC}'.len_utf8() };
             let width = if !text
@@ -1936,6 +1964,9 @@ fn build_boxed(
             };
         } else if !attrs.compatible(&attrs_egc) {
             if start_run < start_egc {
+                if span_rtl {
+                    runs.push(glyphs.len());
+                }
                 shaping.run(glyphs, font_system, line, attrs_list, start_run, start_egc, span_rtl);
             }
             start_run = start_egc;
@@ -1943,7 +1974,45 @@ fn build_boxed(
         }
     }
     if start_run < word_range.end {
+        if span_rtl {
+                    runs.push(glyphs.len());
+                }
         shaping.run(glyphs, font_system, line, attrs_list, start_run, word_range.end, span_rtl);
+    }
+    if span_rtl {
+        let runs: RunStarts = runs.iter().map(|start| start - first).collect();
+        runs_in_visual_order(&mut glyphs[first..], &runs);
+    }
+}
+
+/// zgx: where each run of a right-to-left word's glyphs starts
+/// (`build_boxed` and `ShapeWord::build`'s runs, one per span of attributes
+/// or inline box). Empty, and never allocated, left to right.
+type RunStarts = Vec<usize>;
+
+/// zgx: a right-to-left word's runs, each in its glyphs' visual order as
+/// shaping gives a right-to-left run, put in visual order themselves: the
+/// last run first. They come in logical order, the word's first run first,
+/// so a word split into runs (a fallback family's letters and the primary
+/// font's comma, `font_fallbacks`) drew its runs the wrong way round: the
+/// comma after a Hebrew word at its right. Nothing for a word of one run.
+fn runs_in_visual_order(glyphs: &mut [ShapeGlyph], runs: &[usize]) {
+    if runs.len() < 2 {
+        return;
+    }
+    reverse_runs(glyphs, runs);
+}
+
+#[cold]
+#[inline(never)]
+fn reverse_runs(glyphs: &mut [ShapeGlyph], runs: &[usize]) {
+    // All reversed puts the runs last first, each backwards; each run
+    // reversed again is as shaping gave it.
+    let len = glyphs.len();
+    glyphs.reverse();
+    for (i, &start) in runs.iter().enumerate() {
+        let end = runs.get(i + 1).copied().unwrap_or(len);
+        glyphs[len - end..len - start].reverse();
     }
 }
 

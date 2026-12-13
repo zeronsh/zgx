@@ -551,6 +551,37 @@ fn a_tree_items_level_reaches_aria_level_and_follows() {
     assert!(moved.is_connected(), "the same element, not a new one");
 }
 
+/// What a tab controls (`View::controls`) reaches `aria-controls`, by the
+/// ids its panels have as DOM ids.
+#[wasm_bindgen_test]
+fn a_tab_controls_its_panel_by_id() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(
+                button()
+                    .role(zgx::semantics::Role::Tab)
+                    .controls(["panel-one", "panel-two"])
+                    .child(text("One")),
+            )
+            .child(
+                column()
+                    .id("panel-one")
+                    .role(zgx::semantics::Role::TabPanel)
+                    .child(text("First page")),
+            ),
+    );
+    let tab = host.query_selector("[role=tab]").unwrap().unwrap();
+    assert_eq!(
+        tab.get_attribute("aria-controls").as_deref(),
+        Some("panel-one panel-two")
+    );
+    assert!(host.query_selector("#panel-one").unwrap().is_some());
+}
+
 #[wasm_bindgen_test]
 fn clocks_and_tracing_read_the_browser_clock() {
     // std's clock panics in a browser; zgx's reads `performance.now()`.
