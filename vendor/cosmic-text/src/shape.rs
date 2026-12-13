@@ -912,8 +912,8 @@ fn shape_run(
     let own = kept.is_some();
 
     // zgx: on Windows a named family's characters its faces lack take
-    // CSS's sans-serif next, Arial (Chrome's there, its
-    // `locale_settings_win.grd`), as a page writing `font-family: X,
+    // CSS's sans-serif next, Arial (the face Chrome draws it in there), as
+    // a page writing `font-family: X,
     // sans-serif` has them in Chrome, before the platform's fallback and
     // the lists. The generic sans-serif is the interface face (Segoe UI,
     // CSS's `system-ui`: zgx-text's `platform_families`).

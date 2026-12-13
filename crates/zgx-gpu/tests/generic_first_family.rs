@@ -44,9 +44,10 @@ fn a_generic_family_keeps_what_its_face_has() {
     );
 }
 
-/// On Windows CSS's generic families are Chrome's there (its
-/// `locale_settings_win.grd`): `serif` Times New Roman and `monospace`
-/// Courier New (zgx drew Cascadia Mono). zgx's sans-serif, the interface
+/// On Windows CSS's generic families are the faces Chrome draws them in
+/// there (Chrome 157 on windows-latest, `CSS.getPlatformFontsForNode`):
+/// `serif` Times New Roman and `monospace` Consolas (zgx drew Cascadia
+/// Mono where installed). zgx's sans-serif, the interface
 /// face (CSS's `system-ui`), stays Segoe UI. A named family's characters it
 /// lacks take CSS's `sans-serif` next, Arial, as a page writing
 /// `font-family: Geist, sans-serif` has them in Chrome: Hebrew after Geist
@@ -80,7 +81,7 @@ fn generic_families_are_chromes_on_windows() {
         names
     };
     assert_eq!(faces(FontFamily::Serif, "Quartz"), ["Times New Roman"]);
-    assert_eq!(faces(FontFamily::Monospace, "Quartz"), ["Courier New"]);
+    assert_eq!(faces(FontFamily::Monospace, "Quartz"), ["Consolas"]);
     let ui = faces(FontFamily::SansSerif, "Quartz");
     assert!(ui[0].starts_with("Segoe UI"), "the interface face: {ui:?}");
     assert_eq!(
