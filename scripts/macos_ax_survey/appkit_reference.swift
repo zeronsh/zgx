@@ -10,12 +10,32 @@ import AppKit
 let entryText = "Hello world. Second sentence here."
 let viewText = "First line of text.\nSecond line, which is a little longer than the first.\nThird."
 
+/// A table of rows "Row 1" to "Row 30", one chosen at a time, as an app's
+/// list is in AppKit (a SwiftUI List is one too).
+final class Rows: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    func numberOfRows(in tableView: NSTableView) -> Int { 30 }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let cell = NSTableCellView()
+        let field = NSTextField(labelWithString: "Row \(row + 1)")
+        field.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(field)
+        cell.textField = field
+        NSLayoutConstraint.activate([
+            field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
+            field.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
+    }
+}
+
 final class Delegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
+    let rows = Rows()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 840),
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 840),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "AppKit text survey"
         // The key view loop as AppKit works it out from the views' places,
@@ -118,7 +138,30 @@ final class Delegate: NSObject, NSApplicationDelegate {
         progress.widthAnchor.constraint(equalToConstant: 300).isActive = true
         stack.addArrangedSubview(progress)
 
-        window.contentView = stack
+        // Beside them, as zgx's example has them: the list.
+        let table = NSTableView()
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row"))
+        column.width = 180
+        table.addTableColumn(column)
+        table.headerView = nil
+        table.rowHeight = 28
+        table.allowsMultipleSelection = false
+        table.dataSource = rows
+        table.delegate = rows
+        table.setAccessibilityLabel("Survey list")
+        let tableScroll = NSScrollView()
+        tableScroll.documentView = table
+        tableScroll.hasVerticalScroller = true
+        tableScroll.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        tableScroll.heightAnchor.constraint(equalToConstant: 168).isActive = true
+        let side = NSStackView(views: [tableScroll])
+        side.orientation = .vertical
+        side.alignment = .leading
+        side.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        let both = NSStackView(views: [stack, side])
+        both.orientation = .horizontal
+        both.alignment = .top
+        window.contentView = both
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

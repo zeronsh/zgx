@@ -37,12 +37,22 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Win32 text survey'
-$form.ClientSize = New-Object System.Drawing.Size(640, 760)
+$form.ClientSize = New-Object System.Drawing.Size(900, 760)
 $form.StartPosition = 'Manual'
 $form.Location = New-Object System.Drawing.Point(40, 20)
 $panel = New-Object System.Windows.Forms.FlowLayoutPanel
-$panel.FlowDirection = 'TopDown'; $panel.WrapContents = $false; $panel.Dock = 'Fill'; $panel.Padding = 16
+$panel.FlowDirection = 'TopDown'; $panel.WrapContents = $false; $panel.Dock = 'Left'; $panel.Width = 460; $panel.Padding = 16
 $form.Controls.Add($panel)
+# Beside them, as zgx's example has them: a list view (SysListView32) of
+# rows, one chosen at a time.
+$list = New-Object System.Windows.Forms.ListView
+$list.AccessibleName = 'Survey list'
+$list.View = 'Details'; $list.HeaderStyle = 'None'; $list.FullRowSelect = $true; $list.MultiSelect = $false
+$list.HideSelection = $false
+$list.Location = New-Object System.Drawing.Point(480, 16); $list.Size = New-Object System.Drawing.Size(200, 168)
+[void]$list.Columns.Add('Row', 176)
+foreach ($n in 1..30) { [void]$list.Items.Add("Row $n") }
+$form.Controls.Add($list)
 function Add($control, $name, $width) {
     if ($name) { $control.AccessibleName = $name }
     if ($width) { $control.Width = $width }
@@ -94,11 +104,21 @@ WPF = r"""
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 $A = [System.Windows.Automation.AutomationProperties]
 $window = New-Object System.Windows.Window
-$window.Title = 'WPF text survey'; $window.Width = 680; $window.Height = 820
+$window.Title = 'WPF text survey'; $window.Width = 940; $window.Height = 820
 $window.WindowStartupLocation = 'Manual'; $window.Left = 40; $window.Top = 20
 $panel = New-Object System.Windows.Controls.StackPanel
-$panel.Margin = 16
-$window.Content = $panel
+$panel.Margin = 16; $panel.Width = 460
+$outer = New-Object System.Windows.Controls.StackPanel
+$outer.Orientation = 'Horizontal'
+[void]$outer.Children.Add($panel)
+# Beside them, as zgx's example has them: a list view of rows, one chosen at
+# a time (XAML's ListView, whose peers WinUI's follow).
+$list = New-Object System.Windows.Controls.ListView
+$A::SetName($list, 'Survey list')
+$list.SelectionMode = 'Single'; $list.Width = 200; $list.Height = 168; $list.Margin = 16; $list.VerticalAlignment = 'Top'
+foreach ($n in 1..30) { [void]$list.Items.Add("Row $n") }
+[void]$outer.Children.Add($list)
+$window.Content = $outer
 function Add($control, $name, $width) {
     if ($name) { $A::SetName($control, $name) }
     if ($width) { $control.Width = $width }
@@ -330,6 +350,17 @@ def survey(args):
                 else:
                     steps.append(step(k, lambda k=k: win.key(k)))
             result["fields"][name] = dict(node=find(name), steps=steps)
+        # The list's rows through the keys, from a click on its first: where
+        # focus is, what the list says is chosen (Selection) and what is told.
+        result["list"] = dict(steps=[])
+        # The first row, or the list's top where its rows have no name.
+        first = find("Row 1") or find("Survey list")
+        if first is not None:
+            result["list"]["steps"].append(step("click", lambda: click(first, 40)))
+            for k in ("down", "down", "end", "home", "pagedown", "up", "ctrl+down", "space"):
+                result["list"]["steps"].append(step(k, lambda k=k: win.key(k)))
+            result["list"]["list"] = find("Survey list")
+            result["list"]["rows"] = [r for r in tree() if r["name"] in ("Row 1", "Row 2", "Row 30")]
         # Over the controls, from the password field.
         click(find("Survey password"), 20)
         settle()
@@ -353,7 +384,8 @@ def survey(args):
 
 # The controls compared, by name: the reference's own and zgx's alike.
 COMPARED = ("Survey", "Survey entry", "Survey text view", "Survey password", "Survey button", "Survey check",
-            "Survey scale", "Survey spin", "One", "Two", "Tab one", "Tab two", "Survey drop down", "Survey progress")
+            "Survey scale", "Survey spin", "One", "Two", "Tab one", "Tab two", "Survey drop down", "Survey progress",
+            "Survey list", "Row 1", "Row 2")
 # What follows where focus and the pointer are, or where a window lies, not
 # what a control is.
 PASSING = {"focused", "rect", "offscreen", "depth", "automation_id", "class", "framework"}
@@ -390,6 +422,12 @@ def compare(zgx, other):
             if told(a) != told(b) or a.get("selections") != b.get("selections") or a.get("focused") != b.get("focused"):
                 print(f"   {a['step']}: zgx {told(a)} at {a.get('focused')} {a.get('selections')}")
                 print(f"   {' ' * len(a['step'])}  {them} {told(b)} at {b.get('focused')} {b.get('selections')}")
+    print("\n== keys in Survey list")
+    zs, os_ = ((survey.get("list") or {}).get("steps", []) for survey in (zgx, other))
+    for a, b in zip(zs, os_):
+        if told(a) != told(b) or a.get("focused") != b.get("focused") or a.get("chosen") != b.get("chosen"):
+            print(f"   {a['step']}: zgx {told(a)} at {a.get('focused')} chosen {a.get('chosen')}")
+            print(f"   {' ' * len(a['step'])}  {them} {told(b)} at {b.get('focused')} chosen {b.get('chosen')}")
     print("\n== Tab from the password field")
     for survey, who in ((zgx, "zgx"), (other, them)):
         print(f"   {who}: " + ", ".join(t.get("focused") or "none" for t in survey["tab"] if t["step"].startswith("Tab ")))
