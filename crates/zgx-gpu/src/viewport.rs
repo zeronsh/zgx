@@ -511,6 +511,10 @@ struct Shown {
     targets: (wgpu::TextureView, Option<wgpu::TextureView>),
 }
 impl Views {
+    /// Whether a view drew a frame since its batch was last taken.
+    pub(crate) fn drew(&self) -> bool {
+        self.batch.borrow().encoder.is_some()
+    }
     pub(crate) fn take_batch(&self) -> Option<wgpu::CommandBuffer> {
         let mut batch = self.batch.borrow_mut();
         let (_, encoder) = batch.encoder.take()?;

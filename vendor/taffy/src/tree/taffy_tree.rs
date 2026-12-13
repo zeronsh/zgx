@@ -104,6 +104,10 @@ struct NodeData {
     /// Whether the node has context data associated with it or not
     pub(crate) has_context: bool,
 
+    /// zgx: the grid area its grid last placed it in, the size its
+    /// percentages count from there (`TaffyTree::layout_in_grid`).
+    pub(crate) grid_area: Size<f32>,
+
     /// The cached results of the layout computation
     pub(crate) cache: Cache,
 
@@ -122,6 +126,7 @@ impl NodeData {
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
             has_context: false,
+            grid_area: Size::ZERO,
             #[cfg(feature = "detailed_layout_info")]
             detailed_layout_info: DetailedLayoutInfo::None,
         }
@@ -506,6 +511,11 @@ where
     }
 
     #[inline(always)]
+    fn set_grid_area(&mut self, child_node_id: NodeId, area: Size<f32>) {
+        self.taffy.nodes[child_node_id.into()].grid_area = area;
+    }
+
+    #[inline(always)]
     #[cfg(feature = "detailed_layout_info")]
     fn set_detailed_grid_info(&mut self, node_id: NodeId, detailed_grid_info: DetailedGridInfo) {
         self.taffy.nodes[node_id.into()].detailed_layout_info = DetailedLayoutInfo::Grid(Box::new(detailed_grid_info));
@@ -858,6 +868,16 @@ impl<NodeContext> TaffyTree<NodeContext> {
         } else {
             Ok(&self.nodes[node.into()].unrounded_layout)
         }
+    }
+
+    /// zgx: a grid item's `layout`, and the grid area it was placed in
+    /// there, the size its percentages count from (zero for a node no grid
+    /// has placed), from one look-up.
+    #[inline]
+    pub fn layout_in_grid(&self, node: NodeId) -> (&Layout, Size<f32>) {
+        let data = &self.nodes[node.into()];
+        let layout = if self.config.use_rounding { &data.final_layout } else { &data.unrounded_layout };
+        (layout, data.grid_area)
     }
 
     /// Returns this node layout with unrounded values relative to its parent.
