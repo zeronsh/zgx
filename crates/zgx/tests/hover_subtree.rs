@@ -172,3 +172,51 @@ fn removing_the_hovered_child_keeps_its_parent_hovered() {
     move_to(&mut ui, 250., 10.);
     assert_eq!(take(&log), ["parent-"]);
 }
+
+/// A disabled child takes no input, but the pointer over it is still inside
+/// its parent: the parent stays hovered (a card that hides when the pointer
+/// leaves it must not go as the pointer crosses a disabled button on it), and
+/// the disabled child hears neither enter nor leave. Presses reach nothing.
+#[test]
+fn a_disabled_child_keeps_its_parent_hovered() {
+    let log = Log::default();
+    let pressed = Rc::new(RefCell::new(0));
+    let mut ui = Ui::new(400., 300.);
+    let parent_pressed = pressed.clone();
+    ui.mount(
+        logged(
+            row()
+                .size(200., 100.)
+                .child(logged(div().size(80., 80.), "a", &log))
+                .child(logged(div().size(80., 80.), "off", &log).disabled(true)),
+            "parent",
+            &log,
+        )
+        .on_event(move |cx| {
+            if matches!(cx.event, InputEvent::PointerDown { .. }) {
+                *parent_pressed.borrow_mut() += 1;
+            }
+        }),
+    );
+    ui.prepare_frame();
+    move_to(&mut ui, 10., 10.);
+    assert_eq!(take(&log), ["parent+", "a+"]);
+    // Onto the disabled child: `a` is left, the parent isn't, and the child
+    // isn't entered.
+    move_to(&mut ui, 100., 10.);
+    assert_eq!(take(&log), ["a-"]);
+    move_to(&mut ui, 120., 20.);
+    assert!(take(&log).is_empty());
+    // A press there reaches neither it nor the parent.
+    ui.dispatch(InputEvent::PointerDown {
+        x: 120.,
+        y: 20.,
+        button: zgx::input::PointerButton::Primary,
+    });
+    assert_eq!(*pressed.borrow(), 0);
+    // Back to `a`, then out: the parent hears its leave once.
+    move_to(&mut ui, 10., 10.);
+    assert_eq!(take(&log), ["a+"]);
+    move_to(&mut ui, 300., 200.);
+    assert_eq!(take(&log), ["a-", "parent-"]);
+}

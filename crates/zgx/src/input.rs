@@ -1947,13 +1947,13 @@ impl InputDispatcher {
         let Some((x, y)) = pointer else {
             return;
         };
-        let hit = self.hit_target(&scene.borrow(), x, y);
+        let hit = self.hover_target(&scene.borrow(), x, y);
         self.set_hover(scene, hit);
     }
     /// Hover where the pointer passed (`Ui::try_pointer_passed`): what a
     /// move to `x, y` does to hover, its enters and leaves, and nothing more.
     pub fn pointer_passed(&self, scene: &Rc<RefCell<Scene>>, x: f32, y: f32) {
-        let hit = self.hit_target(&scene.borrow(), x, y);
+        let hit = self.hover_target(&scene.borrow(), x, y);
         self.set_hover(scene, hit);
     }
     /// What a press at `x, y` lands on, as dispatch finds it: the nearest
@@ -3207,6 +3207,59 @@ impl InputDispatcher {
             None
         })
     }
+    /// What the pointer at `x, y` hovers: what a press there reaches, or,
+    /// over a disabled node, what is around it (`hover_past_disabled`).
+    fn hover_target(&self, scene: &Scene, x: f32, y: f32) -> Option<NodeId> {
+        self.hit_target(scene, x, y)
+            .or_else(|| self.hover_past_disabled(scene, x, y))
+    }
+    /// `hover_past_disabled`, for a move that hit nothing.
+    fn move_past_disabled(&self, scene: &Rc<RefCell<Scene>>, event: &InputEvent) -> Option<NodeId> {
+        match event {
+            InputEvent::PointerMove { x, y } => {
+                self.hover_past_disabled(&scene.borrow(), *x, *y)
+            }
+            _ => None,
+        }
+    }
+    /// The parent of the disabled node the pointer is over, where a press
+    /// reaches nothing. A disabled node takes no input, hover included, but
+    /// the pointer is still inside its ancestors, as over a disabled button
+    /// in the DOM: a card that hides when the pointer leaves it must not go
+    /// as the pointer crosses a disabled button on it. Costs the walk the
+    /// hit took, only where it found nothing.
+    #[cold]
+    #[inline(never)]
+    fn hover_past_disabled(&self, scene: &Scene, x: f32, y: f32) -> Option<NodeId> {
+        let under = scene.with_hits(x, y, |hits| {
+            'hits: for &hit in hits {
+                if self.boxless(scene, hit) {
+                    continue;
+                }
+                let mut node = Some(hit);
+                let mut disabled = None;
+                while let Some(id) = node {
+                    let (options, hollow) = self.options_hollow(id);
+                    if options.is_some_and(|options| options.pass_through)
+                        || (hollow && !scene.displays_content(id))
+                    {
+                        continue 'hits;
+                    }
+                    if options.is_some_and(|options| options.disabled) {
+                        disabled = Some(id);
+                    }
+                    node = scene.parent(id);
+                }
+                if disabled.is_some() {
+                    return disabled;
+                }
+            }
+            None
+        });
+        under
+            .and_then(|id| scene.parent(id))
+            .filter(|id| self.enabled(scene, *id))
+    }
     fn hit_target(&self, scene: &Scene, x: f32, y: f32) -> Option<NodeId> {
         scene.with_hits(x, y, |hits| self.hit_target_in(scene, hits))
     }
@@ -3513,7 +3566,7 @@ impl InputDispatcher {
         if matches!(
             event,
             InputEvent::PointerMove { .. } | InputEvent::PointerLeave
-        ) && self.set_hover(scene, hit)
+        ) && self.set_hover(scene, hit.or_else(|| self.move_past_disabled(scene, &event)))
         {
             let scene = scene.borrow();
             hit = hit.filter(|id| scene.contains(*id));
