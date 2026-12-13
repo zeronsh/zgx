@@ -6192,7 +6192,8 @@ mod atspi_tests {
                     let row = adapter.platform_node(grid.selected_child(i).unwrap().unwrap());
                     assert_eq!(row.role().unwrap(), AtspiRole::TableRow);
                     // Its cell's row in the table, the header's 0.
-                    let cell = row.child_at_index(0).unwrap().expect("its cell");
+                    let cell =
+                        adapter.platform_node(row.child_at_index(0).unwrap().expect("its cell"));
                     cell.table_cell_position().unwrap().0 - 1
                 })
                 .collect::<Vec<_>>()
