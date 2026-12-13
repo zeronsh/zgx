@@ -42,6 +42,7 @@ SMOKES = [
     ("scroll", "python3 scripts/scroll_smoke.py {bin}/scroll --output {out}", True),
     ("scroll-raster", "env ZGX_RENDERER=raster ZGX_PRESENT_LOG=1 ZGX_SHADER_LOG=1 python3 scripts/scroll_smoke.py {bin}/scroll --output {out}", True),
     ("raster-window", "python3 scripts/raster_window_smoke.py {bin}/scroll --viewport {bin}/viewport --menus {bin}/menus --output {out}", False),
+    ("resize-presents", "env ZGX_RENDERER=raster RESIZE_PROBE_LOAD=40 python3 scripts/live_resize_probe.py --app {bin}/resize_probe --title Resize.probe --output {out} --rate 30 --check", False),
     ("focus-scroll", "python3 scripts/focus_scroll_smoke.py {bin}/focus_scroll --output {out}", True),
     ("horizontal-scroll", "python3 scripts/horizontal_scroll_smoke.py {bin}/horizontal_scroll --output {out}", True),
     ("scrollbars", "python3 scripts/scrollbars_smoke.py {bin}/scrollbars --output {out}", True),
