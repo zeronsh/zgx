@@ -201,8 +201,8 @@ pub struct RawShadow {
 /// A background layer (`tag::LAYERS`): a linear gradient (`stop_count`
 /// [`RawStop`]s at `stops`, two at least, at CSS's `angle`), or else an
 /// image by path (`bg_image`); and its `bg_size`, `bg_position`,
-/// `bg_repeat`, `bg_clip` and `bg_origin` in CSS's syntax, each empty for
-/// the box's own or CSS's default.
+/// `bg_repeat`, `bg_clip`, `bg_origin` and `bg_attachment` in CSS's syntax,
+/// each empty for the box's own or CSS's default.
 #[doc(hidden)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -216,6 +216,7 @@ pub struct RawBackgroundLayer {
     pub bg_repeat: RawStr,
     pub bg_clip: RawStr,
     pub bg_origin: RawStr,
+    pub bg_attachment: RawStr,
 }
 /// The words styles take (`items`, `justify`, `direction`, `overflow`…),
 /// in the order of their indices: a word crosses as its index, and its
@@ -1740,7 +1741,8 @@ fn rgba(word: u32) -> Color {
 unsafe fn layers_lit(p: &RawProp) -> Option<Lit> {
     use crate::node::{LayerLit, LayerSource};
     use zgx::decoration::{
-        BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize, CssBackground,
+        BackgroundAttachment, BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize,
+        CssBackground,
     };
     if p.a == 0 {
         return None;
@@ -1784,6 +1786,7 @@ unsafe fn layers_lit(p: &RawProp) -> Option<Lit> {
                     size: text(layer.bg_size).and_then(BackgroundSize::parse),
                     position: text(layer.bg_position).and_then(BackgroundPosition::parse),
                     repeat: text(layer.bg_repeat).and_then(BackgroundRepeat::parse),
+                    attachment: text(layer.bg_attachment).and_then(BackgroundAttachment::parse),
                 },
             })
         })

@@ -7,9 +7,9 @@ use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 /// dilated by `(0.0058 + 0.01 * level) * size` pixels, at most 0.3, read
 /// from CoreGraphics); Core Text's only for a face whose shapes swash can't
 /// draw (macOS 26's PingFang, `hvgl` only). On Windows DirectWrite's, as
-/// Chrome asks it (`direct_write_glyphs`), swash's for a face it can't draw;
-/// a mask's coverage takes Chrome's text contrast for `SMOOTHING`'s level
-/// (`chrome_contrast`).
+/// Chrome asks it (`direct_write_glyphs`), swash's for a face it can't draw.
+/// On Windows and Linux a mask's coverage takes Chrome's text contrast
+/// there for `SMOOTHING`'s level (`chrome_contrast`).
 /// Asked only on a glyph cache
 /// miss. None past `MAX_GLYPH_SIZE` pixels: its mask grows with the size
 /// squared, so a script's `size = 1e6` (or a canvas zoomed far in) would
@@ -20,6 +20,43 @@ pub fn glyph_image(
     fonts: &mut FontSystem,
     key: cosmic_text::CacheKey,
 ) -> Option<cosmic_text::SwashImage> {
+    let mut kept = std::mem::take(&mut swash.image_cache);
+    let image = glyph_coverage(swash, fonts, key, Some(&mut kept)).map(|(image, contrast)| {
+        let mut image = image.into_owned();
+        if let Some(table) = contrast {
+            for a in &mut image.data {
+                *a = table[usize::from(*a)];
+            }
+        }
+        image
+    });
+    swash.image_cache = kept;
+    image
+}
+/// `glyph_image` before Chrome's contrast: the coverage, and for a mask on
+/// Windows and Linux the table that gives it its class's (`chrome_contrast`),
+/// for a caller that copies the mask anyway to take it there (the GPU
+/// renderer's atlas texels). A coverage kept in `kept` (the swash cache's
+/// image map, taken out of it while the caller reads one) is lent, not
+/// copied; with none (a caller drawing its glyphs in one class), nothing
+/// is kept.
+#[doc(hidden)]
+pub fn glyph_coverage<'a, S: std::hash::BuildHasher>(
+    swash: &mut cosmic_text::SwashCache,
+    fonts: &mut FontSystem,
+    key: cosmic_text::CacheKey,
+    kept: Option<
+        &'a mut std::collections::HashMap<
+            cosmic_text::CacheKey,
+            Option<cosmic_text::SwashImage>,
+            S,
+        >,
+    >,
+) -> Option<(
+    std::borrow::Cow<'a, cosmic_text::SwashImage>,
+    Option<&'static [u8; 256]>,
+)> {
+    use std::borrow::Cow;
     let size = f32::from_bits(key.font_size_bits);
     if size.is_nan() || size > MAX_GLYPH_SIZE {
         return None;
@@ -33,71 +70,460 @@ pub fn glyph_image(
     // `Render::dilate_box`).
     #[cfg(target_os = "macos")]
     if let Some(image) = crate::core_text_glyphs::glyph_image(fonts, key) {
+        return Some((Cow::Owned(image), None));
+    }
+    let Some(platform) = ChromeText::HERE else {
+        return drawn(swash, fonts, key).map(|image| (Cow::Owned(image), None));
+    };
+    // Every class's mask is one coverage given its class's table: drawn
+    // once, at level 0's key, and kept in the swash cache's image map
+    // (`KEPT_COVERAGE` at most, till the renderer rests: `GpuRenderer::trim`)
+    // for the other classes' (a colour's own glyphs, beside the same
+    // text's in another colour).
+    let plain = smoothed(key, 0);
+    let coverage = match kept {
+        Some(kept) => {
+            if kept.len() >= KEPT_COVERAGE && !kept.contains_key(&plain) {
+                kept.clear();
+            }
+            Cow::Borrowed(
+                kept.entry(plain)
+                    .or_insert_with(|| drawn(swash, fonts, plain))
+                    .as_ref()?,
+            )
+        }
+        None => Cow::Owned(drawn(swash, fonts, plain)?),
+    };
+    let level = ((key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6) as u8;
+    let contrast = (coverage.content == cosmic_text::SwashContent::Mask)
+        .then(|| chrome_contrast_table(level, platform));
+    Some((coverage, contrast))
+}
+/// The most glyphs' coverage `glyph_image` keeps for their other classes:
+/// a few hundred kilobytes of small masks.
+const KEPT_COVERAGE: usize = 1024;
+/// `key`'s glyph as its rasterizer draws it: on Windows DirectWrite's, as
+/// Chrome draws it there (`direct_write_glyphs`), else swash's.
+fn drawn(
+    swash: &mut cosmic_text::SwashCache,
+    fonts: &mut FontSystem,
+    key: cosmic_text::CacheKey,
+) -> Option<cosmic_text::SwashImage> {
+    #[cfg(target_os = "windows")]
+    if let Some(image) = crate::direct_write_glyphs::glyph_image(fonts, key) {
         return Some(image);
     }
-    // On Windows, DirectWrite's, as Chrome draws it there
-    // (`direct_write_glyphs`), else swash's; either given Chrome's contrast.
-    #[cfg(target_os = "windows")]
-    let image = crate::direct_write_glyphs::glyph_image(fonts, key)
-        .or_else(|| swash.get_image_uncached(fonts, key));
-    #[cfg(not(target_os = "windows"))]
-    let image = swash.get_image_uncached(fonts, key);
-    #[cfg(target_os = "windows")]
-    let image = image.map(|mut image| {
-        let level = ((key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6) as u8;
-        if image.content == cosmic_text::SwashContent::Mask {
-            for a in &mut image.data {
-                *a = chrome_contrast(*a, level);
-            }
-        }
-        image
-    });
-    image
+    swash.get_image_uncached(fonts, key)
 }
-/// A glyph mask's coverage `a` as Chrome draws text on Windows, for
+/// The platforms whose text zgx gives Chrome's contrast (`chrome_contrast`),
+/// each with the gamma and contrast Chromium builds Skia with there
+/// (`skia/BUILD.gn`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChromeText {
+    /// sRGB gamma, contrast 1 (`SK_GAMMA_SRGB`, `SK_GAMMA_CONTRAST=1.0`).
+    Windows,
+    /// Gamma 1.2, contrast 0.2 (`SK_GAMMA_EXPONENT=1.2`,
+    /// `SK_GAMMA_CONTRAST=0.2`).
+    Linux,
+}
+impl ChromeText {
+    /// This platform's, where zgx draws text as Chrome does there: none on
+    /// macOS, whose font smoothing thickens the glyph instead.
+    pub const HERE: Option<ChromeText> = if cfg!(target_os = "windows") {
+        Some(ChromeText::Windows)
+    } else if cfg!(target_os = "linux") {
+        Some(ChromeText::Linux)
+    } else {
+        None
+    };
+}
+/// A glyph mask's coverage `a` as Chrome draws text on `platform`, for
 /// `text::smoothing`'s `level`, the text's luminance class (0, black, to 7,
 /// white): Skia's preblend table for the class against its opposite ground
-/// (`SkMaskGamma`), sRGB gamma and contrast 1. Measured from Chrome's text
+/// (`SkMaskGamma`'s `SkTMaskGamma_build_correcting_lut`), the class's
+/// luminance its 3 bits repeated through a byte (`sk_t_scale255`), with the
+/// platform's gamma and contrast. On Windows, measured from Chrome's text
 /// over DirectWrite's own coverage: black text's mid coverage drawn lighter
 /// (a half-covered pixel 0.46), its nearly whole coverage firmer, and white
 /// text's coverage sRGB-encoded (a half-covered pixel 188), as the table
-/// says to a level; with contrast 0.5 dark text was 2 to 9 levels off.
+/// says to a level; with contrast 0.5 dark text was 2 to 9 levels off. On
+/// Linux, gamma 1.2 and a fifth of the contrast change it far less (white
+/// text's half-covered pixel 144).
 #[doc(hidden)]
-pub fn chrome_contrast(a: u8, level: u8) -> u8 {
-    static TABLES: std::sync::OnceLock<[[u8; 256]; 8]> = std::sync::OnceLock::new();
-    let tables = TABLES.get_or_init(|| {
-        let to_linear = |c: f32| {
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
+pub fn chrome_contrast(a: u8, level: u8, platform: ChromeText) -> u8 {
+    chrome_contrast_table(level, platform)[usize::from(a)]
+}
+/// `chrome_contrast` for every coverage at `level` on `platform`: Skia's
+/// tables (`chrome_contrast_tables`, made by its formula there, to the
+/// byte with glibc's and Apple's `powf` alike), kept as data so no text
+/// works them out.
+fn chrome_contrast_table(level: u8, platform: ChromeText) -> &'static [u8; 256] {
+    let tables = match platform {
+        ChromeText::Windows => &WINDOWS_CONTRAST,
+        ChromeText::Linux => &LINUX_CONTRAST,
+    };
+    &tables[usize::from(level.min(7))]
+}
+/// Skia's preblend tables on Windows, by luminance class: sRGB gamma,
+/// contrast 1.
+#[rustfmt::skip]
+static WINDOWS_CONTRAST: [[u8; 256]; 8] = [
+    [
+          0,   1,   2,   3,   4,   4,   5,   6,   7,   8,   9,  10,  11,  11,  12,  13,
+         14,  15,  16,  17,  18,  19,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,
+         28,  29,  30,  31,  32,  33,  34,  35,  36,  37,  37,  38,  39,  40,  41,  42,
+         43,  44,  45,  46,  47,  47,  48,  49,  50,  51,  52,  53,  54,  55,  56,  57,
+         58,  58,  59,  60,  61,  62,  63,  64,  65,  66,  67,  68,  69,  70,  71,  72,
+         72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  82,  83,  84,  85,  86,  87,
+         88,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101, 102,
+        103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118,
+        119, 120, 121, 122, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
+        135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150,
+        151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 165, 166, 167,
+        168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 179, 180, 181, 182, 183, 184,
+        185, 186, 187, 188, 190, 191, 192, 193, 194, 195, 196, 198, 199, 200, 201, 202,
+        203, 204, 206, 207, 208, 209, 210, 212, 213, 214, 215, 216, 218, 219, 220, 221,
+        223, 224, 225, 226, 228, 229, 230, 231, 233, 234, 235, 237, 238, 239, 241, 242,
+        244, 245, 246, 248, 249, 250, 251, 252, 253, 253, 254, 254, 255, 255, 255, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   4,   5,   6,   7,   8,   9,  10,  11,  12,  12,  13,
+         14,  15,  16,  17,  18,  19,  20,  20,  21,  22,  23,  24,  25,  26,  27,  28,
+         29,  29,  30,  31,  32,  33,  34,  35,  36,  37,  38,  38,  39,  40,  41,  42,
+         43,  44,  45,  46,  47,  48,  49,  49,  50,  51,  52,  53,  54,  55,  56,  57,
+         58,  59,  60,  60,  61,  62,  63,  64,  65,  66,  67,  68,  69,  70,  71,  72,
+         72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  82,  83,  84,  85,  86,  87,
+         87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101, 102,
+        103, 104, 105, 106, 107, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117,
+        118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
+        134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149,
+        150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165,
+        166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 179, 180, 181, 182,
+        183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 196, 197, 198, 199,
+        200, 201, 202, 203, 204, 205, 206, 208, 209, 210, 211, 212, 213, 214, 215, 217,
+        218, 219, 220, 221, 222, 223, 225, 226, 227, 228, 229, 230, 232, 233, 234, 235,
+        236, 238, 239, 240, 241, 242, 244, 245, 246, 247, 249, 250, 251, 252, 254, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   5,   6,   7,   8,   9,   9,  10,  11,  12,  13,  14,
+         15,  16,  17,  18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  28,  29,
+         30,  31,  32,  33,  34,  35,  36,  37,  38,  39,  40,  41,  42,  43,  44,  45,
+         46,  47,  48,  49,  50,  51,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,
+         61,  62,  63,  64,  65,  66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  76,
+         77,  78,  79,  80,  81,  82,  83,  84,  84,  85,  86,  87,  88,  89,  90,  91,
+         92,  93,  94,  95,  96,  97,  98,  99, 100, 101, 102, 103, 104, 105, 106, 107,
+        108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123,
+        124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139,
+        140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155,
+        156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171,
+        172, 173, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188,
+        189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204,
+        205, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221,
+        222, 223, 224, 225, 226, 227, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238,
+        239, 240, 241, 242, 243, 244, 245, 246, 248, 249, 250, 251, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   5,   7,   8,   9,  10,  11,  12,  13,  14,  15,  16,
+         17,  18,  19,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31,  32,  33,
+         35,  36,  37,  38,  39,  40,  41,  42,  43,  44,  45,  46,  47,  48,  49,  51,
+         52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  64,  65,  66,  67,
+         69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  82,  83,  84,
+         85,  86,  87,  88,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101,
+        102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117,
+        118, 119, 120, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134,
+        135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150,
+        151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166,
+        167, 168, 169, 170, 171, 172, 173, 174, 174, 175, 176, 177, 178, 179, 180, 181,
+        182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197,
+        198, 199, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212,
+        213, 214, 215, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 226,
+        227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 236, 237, 238, 239, 240, 241,
+        242, 243, 244, 244, 245, 246, 247, 248, 249, 250, 251, 252, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   3,   4,   6,   7,   8,  10,  11,  12,  14,  15,  17,  18,  19,  21,
+         22,  23,  25,  26,  27,  29,  30,  31,  32,  34,  35,  36,  38,  39,  40,  41,
+         43,  44,  45,  46,  48,  49,  50,  51,  53,  54,  55,  56,  58,  59,  60,  61,
+         62,  64,  65,  66,  67,  68,  70,  71,  72,  73,  74,  76,  77,  78,  79,  80,
+         81,  83,  84,  85,  86,  87,  88,  89,  91,  92,  93,  94,  95,  96,  97,  98,
+         99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 114, 115, 116,
+        117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132,
+        133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148,
+        149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 162, 163,
+        164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 174, 175, 176, 177, 178,
+        179, 180, 181, 182, 182, 183, 184, 185, 186, 187, 188, 189, 190, 190, 191, 192,
+        193, 194, 195, 196, 196, 197, 198, 199, 200, 201, 201, 202, 203, 204, 205, 206,
+        207, 207, 208, 209, 210, 211, 211, 212, 213, 214, 215, 216, 216, 217, 218, 219,
+        220, 220, 221, 222, 223, 223, 224, 225, 226, 227, 227, 228, 229, 230, 230, 231,
+        232, 233, 234, 234, 235, 236, 237, 237, 238, 239, 240, 240, 241, 242, 243, 243,
+        244, 245, 246, 246, 247, 248, 249, 249, 250, 251, 251, 252, 253, 254, 254, 255,
+    ],
+    [
+          0,   2,   4,   6,   8,  10,  12,  14,  16,  18,  20,  22,  24,  25,  27,  29,
+         31,  32,  34,  36,  38,  39,  41,  42,  44,  46,  47,  49,  50,  52,  53,  55,
+         56,  58,  59,  61,  62,  64,  65,  67,  68,  69,  71,  72,  74,  75,  76,  78,
+         79,  80,  82,  83,  84,  85,  87,  88,  89,  90,  92,  93,  94,  95,  97,  98,
+         99, 100, 101, 102, 104, 105, 106, 107, 108, 109, 110, 112, 113, 114, 115, 116,
+        117, 118, 119, 120, 121, 122, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
+        134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 146, 147, 148,
+        149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 158, 159, 160, 161, 162, 163,
+        164, 165, 166, 166, 167, 168, 169, 170, 171, 172, 172, 173, 174, 175, 176, 177,
+        177, 178, 179, 180, 181, 181, 182, 183, 184, 185, 185, 186, 187, 188, 189, 189,
+        190, 191, 192, 193, 193, 194, 195, 196, 196, 197, 198, 199, 199, 200, 201, 202,
+        202, 203, 204, 205, 205, 206, 207, 208, 208, 209, 210, 210, 211, 212, 213, 213,
+        214, 215, 215, 216, 217, 218, 218, 219, 220, 220, 221, 222, 222, 223, 224, 224,
+        225, 226, 226, 227, 228, 228, 229, 230, 230, 231, 232, 232, 233, 234, 234, 235,
+        236, 236, 237, 238, 238, 239, 240, 240, 241, 241, 242, 243, 243, 244, 245, 245,
+        246, 246, 247, 248, 248, 249, 250, 250, 251, 251, 252, 253, 253, 254, 254, 255,
+    ],
+    [
+          0,   4,   8,  12,  16,  19,  22,  25,  28,  31,  33,  36,  39,  41,  43,  46,
+         48,  50,  52,  54,  56,  58,  60,  62,  64,  65,  67,  69,  71,  72,  74,  76,
+         77,  79,  80,  82,  83,  85,  86,  88,  89,  91,  92,  93,  95,  96,  98,  99,
+        100, 101, 103, 104, 105, 106, 108, 109, 110, 111, 112, 114, 115, 116, 117, 118,
+        119, 120, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135,
+        136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 147, 148, 149, 150,
+        151, 152, 153, 154, 155, 155, 156, 157, 158, 159, 160, 161, 161, 162, 163, 164,
+        165, 166, 166, 167, 168, 169, 170, 170, 171, 172, 173, 173, 174, 175, 176, 177,
+        177, 178, 179, 180, 180, 181, 182, 183, 183, 184, 185, 185, 186, 187, 188, 188,
+        189, 190, 190, 191, 192, 193, 193, 194, 195, 195, 196, 197, 197, 198, 199, 199,
+        200, 201, 201, 202, 203, 203, 204, 205, 205, 206, 207, 207, 208, 209, 209, 210,
+        210, 211, 212, 212, 213, 214, 214, 215, 215, 216, 217, 217, 218, 218, 219, 220,
+        220, 221, 221, 222, 223, 223, 224, 224, 225, 226, 226, 227, 227, 228, 229, 229,
+        230, 230, 231, 231, 232, 233, 233, 234, 234, 235, 235, 236, 236, 237, 238, 238,
+        239, 239, 240, 240, 241, 241, 242, 242, 243, 244, 244, 245, 245, 246, 246, 247,
+        247, 248, 248, 249, 249, 250, 250, 251, 251, 252, 252, 253, 253, 254, 254, 255,
+    ],
+    [
+          0,  13,  22,  28,  34,  38,  42,  46,  50,  53,  56,  59,  61,  64,  66,  69,
+         71,  73,  75,  77,  79,  81,  83,  85,  86,  88,  90,  92,  93,  95,  96,  98,
+         99, 101, 102, 104, 105, 106, 108, 109, 110, 112, 113, 114, 115, 117, 118, 119,
+        120, 121, 122, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136,
+        137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 148, 149, 150, 151,
+        152, 153, 154, 155, 155, 156, 157, 158, 159, 159, 160, 161, 162, 163, 163, 164,
+        165, 166, 167, 167, 168, 169, 170, 170, 171, 172, 173, 173, 174, 175, 175, 176,
+        177, 178, 178, 179, 180, 180, 181, 182, 182, 183, 184, 185, 185, 186, 187, 187,
+        188, 189, 189, 190, 190, 191, 192, 192, 193, 194, 194, 195, 196, 196, 197, 197,
+        198, 199, 199, 200, 200, 201, 202, 202, 203, 203, 204, 205, 205, 206, 206, 207,
+        208, 208, 209, 209, 210, 210, 211, 212, 212, 213, 213, 214, 214, 215, 215, 216,
+        216, 217, 218, 218, 219, 219, 220, 220, 221, 221, 222, 222, 223, 223, 224, 224,
+        225, 226, 226, 227, 227, 228, 228, 229, 229, 230, 230, 231, 231, 232, 232, 233,
+        233, 234, 234, 235, 235, 236, 236, 237, 237, 238, 238, 238, 239, 239, 240, 240,
+        241, 241, 242, 242, 243, 243, 244, 244, 245, 245, 246, 246, 246, 247, 247, 248,
+        248, 249, 249, 250, 250, 251, 251, 251, 252, 252, 253, 253, 254, 254, 255, 255,
+    ],
+];
+/// Skia's preblend tables on Linux, by luminance class: gamma 1.2,
+/// contrast 0.2.
+#[rustfmt::skip]
+static LINUX_CONTRAST: [[u8; 256]; 8] = [
+    [
+          0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15,
+         16,  17,  18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31,
+         32,  33,  34,  35,  36,  37,  38,  39,  40,  41,  42,  43,  44,  44,  45,  46,
+         47,  48,  49,  50,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,
+         63,  64,  65,  66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  76,  77,  77,
+         78,  79,  80,  81,  82,  83,  84,  85,  86,  87,  88,  89,  90,  91,  92,  93,
+         94,  95,  96,  97,  98,  99, 100, 101, 101, 102, 103, 104, 105, 106, 107, 108,
+        109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 122, 123,
+        124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139,
+        140, 141, 142, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154,
+        155, 156, 157, 158, 159, 160, 161, 162, 162, 163, 164, 165, 166, 167, 168, 169,
+        170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185,
+        186, 187, 188, 189, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200,
+        201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216,
+        218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 233, 234,
+        235, 236, 237, 238, 239, 241, 242, 243, 244, 246, 247, 248, 250, 251, 253, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15,
+         16,  17,  18,  19,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31,  32,
+         33,  34,  35,  36,  37,  38,  39,  40,  41,  42,  43,  44,  45,  46,  47,  48,
+         49,  50,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  64,
+         65,  66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  79,  80,
+         81,  82,  83,  84,  85,  86,  87,  88,  89,  90,  91,  92,  93,  94,  95,  96,
+         97,  98,  99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112,
+        113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128,
+        129, 130, 131, 132, 133, 134, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143,
+        144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
+        160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
+        176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 188, 189, 190,
+        191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206,
+        207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222,
+        223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238,
+        239, 240, 241, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  12,  13,  14,  15,  16,
+         17,  18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31,  32,
+         33,  34,  35,  36,  38,  39,  40,  41,  42,  43,  44,  45,  46,  47,  48,  49,
+         50,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  64,  65,
+         66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  77,  78,  79,  80,  81,  82,
+         83,  84,  85,  86,  87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,
+         99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114,
+        115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130,
+        131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146,
+        147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162,
+        163, 164, 165, 166, 167, 168, 169, 169, 170, 171, 172, 173, 174, 175, 176, 177,
+        178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193,
+        194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209,
+        210, 211, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224,
+        225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240,
+        241, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   5,   6,   7,   9,  10,  11,  12,  13,  14,  15,  16,
+         17,  18,  19,  20,  21,  22,  23,  25,  26,  27,  28,  29,  30,  31,  32,  33,
+         34,  35,  36,  37,  38,  39,  40,  41,  42,  43,  45,  46,  47,  48,  49,  50,
+         51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  64,  65,  66,
+         67,  69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  82,  83,
+         84,  85,  86,  87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99,
+        100, 101, 102, 103, 104, 105, 106, 107, 109, 110, 111, 112, 113, 114, 115, 116,
+        117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132,
+        133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148,
+        149, 150, 151, 152, 153, 154, 155, 156, 157, 157, 158, 159, 160, 161, 162, 163,
+        164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179,
+        180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195,
+        196, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210,
+        211, 212, 213, 214, 215, 216, 217, 217, 218, 219, 220, 221, 222, 223, 224, 225,
+        226, 227, 228, 229, 230, 231, 232, 233, 234, 234, 235, 236, 237, 238, 239, 240,
+        241, 242, 243, 244, 245, 246, 247, 248, 249, 249, 250, 251, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   2,   3,   4,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15,  16,
+         18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  30,  31,  32,  33,  34,
+         35,  36,  37,  38,  39,  40,  41,  42,  44,  45,  46,  47,  48,  49,  50,  51,
+         52,  53,  54,  55,  56,  57,  58,  59,  61,  62,  63,  64,  65,  66,  67,  68,
+         69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  83,  84,  85,
+         86,  87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101,
+        102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117,
+        118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
+        134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149,
+        150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165,
+        166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 180,
+        181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196,
+        197, 198, 199, 200, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211,
+        212, 213, 214, 215, 216, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226,
+        227, 228, 229, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 240,
+        241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 250, 251, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   2,   3,   5,   6,   7,   8,   9,  10,  12,  13,  14,  15,  16,  17,
+         18,  19,  21,  22,  23,  24,  25,  26,  27,  28,  30,  31,  32,  33,  34,  35,
+         36,  37,  38,  40,  41,  42,  43,  44,  45,  46,  47,  48,  49,  51,  52,  53,
+         54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  65,  66,  67,  68,  69,  70,
+         71,  72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  82,  84,  85,  86,  87,
+         88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101, 102, 103,
+        104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119,
+        120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135,
+        136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151,
+        152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167,
+        168, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182,
+        183, 184, 185, 186, 187, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197,
+        198, 199, 200, 201, 202, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212,
+        213, 214, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 224, 225, 226,
+        227, 228, 229, 230, 231, 232, 233, 234, 234, 235, 236, 237, 238, 239, 240, 241,
+        242, 243, 243, 244, 245, 246, 247, 248, 249, 250, 251, 251, 252, 253, 254, 255,
+    ],
+    [
+          0,   1,   3,   4,   5,   6,   8,   9,  10,  11,  13,  14,  15,  16,  17,  19,
+         20,  21,  22,  24,  25,  26,  27,  28,  29,  31,  32,  33,  34,  35,  36,  38,
+         39,  40,  41,  42,  43,  44,  46,  47,  48,  49,  50,  51,  52,  53,  54,  56,
+         57,  58,  59,  60,  61,  62,  63,  64,  65,  66,  68,  69,  70,  71,  72,  73,
+         74,  75,  76,  77,  78,  79,  80,  81,  82,  84,  85,  86,  87,  88,  89,  90,
+         91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101, 102, 103, 104, 105, 106,
+        107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122,
+        123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138,
+        139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 152, 153,
+        154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169,
+        170, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 183,
+        184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 195, 196, 197, 198,
+        199, 200, 201, 202, 203, 204, 205, 205, 206, 207, 208, 209, 210, 211, 212, 213,
+        214, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 223, 224, 225, 226, 227,
+        228, 229, 230, 230, 231, 232, 233, 234, 235, 236, 237, 238, 238, 239, 240, 241,
+        242, 243, 244, 245, 245, 246, 247, 248, 249, 250, 251, 252, 252, 253, 254, 255,
+    ],
+    [
+          0,   3,   4,   6,   8,  10,  11,  13,  14,  16,  17,  19,  20,  21,  23,  24,
+         25,  27,  28,  29,  31,  32,  33,  34,  36,  37,  38,  39,  40,  42,  43,  44,
+         45,  46,  48,  49,  50,  51,  52,  53,  54,  56,  57,  58,  59,  60,  61,  62,
+         63,  65,  66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  80,
+         81,  82,  83,  84,  85,  86,  87,  88,  89,  90,  91,  92,  93,  94,  95,  96,
+         97,  98,  99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112,
+        113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128,
+        128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143,
+        144, 145, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 157,
+        158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 168, 169, 170, 171, 172,
+        173, 174, 175, 176, 177, 177, 178, 179, 180, 181, 182, 183, 184, 185, 185, 186,
+        187, 188, 189, 190, 191, 192, 193, 193, 194, 195, 196, 197, 198, 199, 200, 200,
+        201, 202, 203, 204, 205, 206, 207, 207, 208, 209, 210, 211, 212, 213, 213, 214,
+        215, 216, 217, 218, 219, 219, 220, 221, 222, 223, 224, 225, 225, 226, 227, 228,
+        229, 230, 231, 231, 232, 233, 234, 235, 236, 237, 237, 238, 239, 240, 241, 242,
+        242, 243, 244, 245, 246, 247, 247, 248, 249, 250, 251, 252, 252, 253, 254, 255,
+    ],
+];
+/// A 3-bit value repeated through a byte, as Skia widens a luminance class
+/// (`sk_t_scale255<3>`): 2 is 0x49.
+#[inline]
+fn scale255(class: u8) -> u8 {
+    let class = class & 7;
+    class << 5 | class << 2 | class >> 1
+}
+/// The luminance class (0 to 7) Skia draws text of `color` (its alpha
+/// aside) with, as an A8 glyph mask's: each channel cut to its top 3 bits
+/// and widened again (`SkMaskGamma::CanonicalColor`), their luminance
+/// (`SkComputeLuminance`), and that cut to 3 bits
+/// (`SkScalerContext::PreprocessRec`). So (50, 200, 30) is 5, where its
+/// own channels' luminance, 155, would be 4.
+#[doc(hidden)]
+#[inline]
+pub fn luminance_class(color: zgx::scene::Color) -> u8 {
+    let channel = |c: u8| u32::from(scale255(c >> 5));
+    let luminance = (channel(color.0) * 54 + channel(color.1) * 183 + channel(color.2) * 19) >> 8;
+    (luminance >> 5) as u8
+}
+/// `key`'s glyph drawn in device space through `matrix` (`[a, b, c, d]`,
+/// y down) and moved `offset` pixels, as Chrome draws text under a turned
+/// or unevenly scaled transform: its outline taken through the matrix, not
+/// a drawing of it upright resampled. Core Text's on macOS and
+/// DirectWrite's on Windows, as upright glyphs are (`glyph_image`), else
+/// swash's; on Windows given Chrome's contrast, as upright glyphs are.
+#[doc(hidden)]
+pub fn glyph_image_transformed(
+    swash: &mut cosmic_text::SwashCache,
+    fonts: &mut FontSystem,
+    key: cosmic_text::CacheKey,
+    matrix: [f32; 4],
+    offset: (f32, f32),
+) -> Option<cosmic_text::SwashImage> {
+    let size = f32::from_bits(key.font_size_bits);
+    let stretch = matrix.iter().fold(0_f32, |most, v| most.max(v.abs()));
+    if size.is_nan() || size * stretch.max(1.) > MAX_GLYPH_SIZE {
+        return None;
+    }
+    // Core Text's on macOS, as upright glyphs are (`glyph_image`).
+    #[cfg(target_os = "macos")]
+    if let Some(image) =
+        crate::core_text_glyphs::glyph_image_transformed(fonts, key, matrix, offset)
+    {
+        return Some(image);
+    }
+    #[cfg(target_os = "windows")]
+    let image = crate::direct_write_glyphs::glyph_image_transformed(fonts, key, matrix, offset)
+        .or_else(|| swash.get_image_transformed(fonts, key, matrix, offset))
+        .map(|mut image| {
+            let level = ((key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6) as u8;
+            if image.content == cosmic_text::SwashContent::Mask {
+                for a in &mut image.data {
+                    *a = chrome_contrast(*a, level, ChromeText::Windows);
+                }
             }
-        };
-        let from_linear = |l: f32| {
-            if l <= 0.0031308 {
-                l * 12.92
-            } else {
-                1.055 * l.powf(1. / 2.4) - 0.055
-            }
-        };
-        let mut tables = [[0_u8; 256]; 8];
-        for (i, table) in tables.iter_mut().enumerate() {
-            // The class's luminance, and the ground it is drawn against.
-            let src = i as f32 / 7.;
-            let dst = 1. - src;
-            let (lin_src, lin_dst) = (to_linear(src), to_linear(dst));
-            let contrast = lin_dst;
-            for (a, out) in table.iter_mut().enumerate() {
-                let raw = a as f32 / 255.;
-                let srca = raw + (1. - raw) * contrast * raw;
-                let lin_out = lin_src * srca + (1. - srca) * lin_dst;
-                let t = (from_linear(lin_out) - dst) / (src - dst);
-                *out = (t.clamp(0., 1.) * 255.).round() as u8;
-            }
-        }
-        tables
-    });
-    tables[usize::from(level.min(7))][usize::from(a)]
+            image
+        });
+    #[cfg(not(target_os = "windows"))]
+    let image = swash.get_image_transformed(fonts, key, matrix, offset);
+    image
 }
 /// `glyph_image` of each of `keys`, in `images` by index: Core Text's
 /// drawn on the system's threads at once (a page's first frame draws a
@@ -128,15 +554,17 @@ pub fn glyph_images(
     images.extend(keys.iter().map(|&key| glyph_image(swash, fonts, key)));
 }
 /// How macOS's font smoothing thickens text of colour `color` (its alpha
-/// aside), for `smoothed`: 0 not at all (on Linux, and where the user
-/// turned smoothing off), else 1 to 5, its luminance in the four steps Core
-/// Graphics takes, plus one. macOS thickens all text, light text most: a
-/// line of Geist at 2x gains 17% coverage in black and 30% in white.
+/// aside), for `smoothed`: 0 not at all (where the user turned smoothing
+/// off), else 1 to 5, its luminance in the four steps Core Graphics takes,
+/// plus one. macOS thickens all text, light text most: a line of Geist at
+/// 2x gains 17% coverage in black and 30% in white.
 ///
-/// On Windows, the contrast Chrome gives text of `color` (`chrome_contrast`):
-/// Skia's luminance class of it, 0 (black, as glyphs not keyed by a colour
-/// are drawn) to 7 (white, whose half-covered pixel draws at 188).
+/// On Windows and Linux, the contrast Chrome gives text of `color`
+/// (`chrome_contrast`): Skia's luminance class of it (`luminance_class`), 0
+/// (black, as glyphs not keyed by a colour are drawn) to 7 (white). 0
+/// elsewhere.
 #[doc(hidden)]
+#[inline]
 pub fn smoothing(color: zgx::scene::Color) -> u8 {
     #[cfg(target_os = "macos")]
     if font_smoothing() {
@@ -154,19 +582,11 @@ pub fn smoothing(color: zgx::scene::Color) -> u8 {
             0.2126 * linear(color.0) + 0.7152 * linear(color.1) + 0.0722 * linear(color.2);
         return 1 + (4. * luminance + 0.5).floor().clamp(0., 4.) as u8;
     }
-    // As Skia buckets it (`SkScalerContext`'s `computeLuminance`, 3 bits).
-    #[cfg(target_os = "windows")]
-    let level = {
-        let luminance =
-            (u32::from(color.0) * 54 + u32::from(color.1) * 183 + u32::from(color.2) * 19) >> 8;
-        (luminance >> 5) as u8
-    };
-    #[cfg(not(target_os = "windows"))]
-    let level = {
-        let _ = color;
-        0
-    };
-    level
+    // As Skia buckets it, where zgx gives Chrome's contrast.
+    match ChromeText::HERE {
+        Some(_) => luminance_class(color),
+        None => 0,
+    }
 }
 /// What `set_font_smoothing` was last given: 0 the system's, 1 on, 2 off.
 static FONT_SMOOTHING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -642,12 +1062,31 @@ pub struct ShapedText {
     /// capacity hold `size` instead (a terminal's run is one a frame).
     line_offsets: Box<[usize]>,
     line_height: f32,
+    /// Its lines' heights were set (`sets_lines`).
+    set_lines: bool,
     /// Whether `buffer` ends with a synthetic `'…'` appended by truncation
     /// (`glyph.metadata == usize::MAX`), which is not part of `self.text`.
     has_ellipsis: bool,
     /// Its width and height (`size`), measured once: it is never laid out
     /// again.
     size: (f32, f32),
+}
+/// The start of the grapheme holding byte `at` of `text` (its end past it),
+/// found from `at`: walking the text's graphemes from its start cost a key
+/// in a long paragraph 2.6% of its main thread.
+fn grapheme_start(text: &str, at: usize) -> usize {
+    if at >= text.len() {
+        return text.len();
+    }
+    let mut at = at;
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let mut cursor = unicode_segmentation::GraphemeCursor::new(at, text.len(), true);
+    match cursor.is_boundary(text, 0) {
+        Ok(true) => at,
+        _ => cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0),
+    }
 }
 impl ShapedText {
     /// `text` shaped in the default font at `font_size`, wrapped at `width`
@@ -703,6 +1142,7 @@ impl ShapedText {
             text,
             line_offsets,
             line_height,
+            set_lines: sets_lines(font),
             has_ellipsis: false,
             size,
         }
@@ -766,6 +1206,7 @@ impl ShapedText {
             text: rich.text_arc(),
             line_offsets,
             line_height,
+            set_lines: rich_sets_lines(rich),
             has_ellipsis,
             size,
         }
@@ -910,7 +1351,10 @@ impl ShapedText {
     /// `scale`, where the renderer draws it (`drawn_baseline`).
     #[doc(hidden)]
     pub fn drawn_baselines(&self, scale: f32) -> Vec<f32> {
-        let (mut runs, mut at) = (self.buffer.layout_runs(), Baselines::default());
+        without_line_phase(|| self.baselines_at(scale))
+    }
+    fn baselines_at(&self, scale: f32) -> Vec<f32> {
+        let (mut runs, mut at) = (self.buffer.layout_runs(), Baselines::new(self.set_lines));
         let mut out = Vec::new();
         while let Some(run) = runs.next() {
             out.push(at.of(&run, &runs, scale));
@@ -1127,31 +1571,39 @@ impl zgx::text_layout::TextLayout for ShapedText {
                     top: run.line_top,
                     height: run.line_height,
                     carets: vec![0.],
+                    ends: Vec::new(),
                 });
                 continue;
             };
             let end = clusters.iter().map(|c| c.1).max().unwrap_or(start);
             let mut carets = Vec::new();
+            // Each grapheme's trailing edge too: where the direction changes
+            // after it, the next caret is the other run's.
+            let mut ends = Vec::new();
             for grapheme in zgx::text_layout::grapheme_ranges(&self.text[start..end]) {
                 let at = start + grapheme.start;
                 let k = clusters.partition_point(|c| c.0 <= at);
-                let x = match k.checked_sub(1).map(|k| clusters[k]) {
+                let (x, trailing) = match k.checked_sub(1).map(|k| clusters[k]) {
                     Some((s, e, x, w, rtl)) if at < e => {
                         let cluster = &self.text[s..e];
                         let count = zgx::text_layout::grapheme_ranges(cluster).count().max(1);
                         let before = zgx::text_layout::grapheme_ranges(cluster)
                             .filter(|range| s + range.start < at)
                             .count();
-                        let fraction = before as f32 / count as f32;
-                        if rtl {
-                            x + w * (1. - fraction)
-                        } else {
-                            x + w * fraction
-                        }
+                        let edge = |graphemes: usize| {
+                            let fraction = graphemes as f32 / count as f32;
+                            if rtl {
+                                x + w * (1. - fraction)
+                            } else {
+                                x + w * fraction
+                            }
+                        };
+                        (edge(before), edge(before + 1))
                     }
-                    _ => 0.,
+                    _ => (0., 0.),
                 };
                 carets.push(x);
+                ends.push(trailing);
             }
             // Its end: the trailing edge of the cluster ending there.
             let last = clusters.iter().rev().find(|c| c.1 == end).copied();
@@ -1165,6 +1617,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
                 top: run.line_top,
                 height: run.line_height,
                 carets,
+                ends,
             });
         }
         Some(lines)
@@ -1227,16 +1680,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
     }
     fn caret_position(&self, position: zgx::text_layout::TextPosition) -> Rect {
         use zgx::text_layout::TextAffinity;
-        let offset = if position.byte_offset >= self.text.len() {
-            self.text.len()
-        } else {
-            self.text
-                .grapheme_indices(true)
-                .map(|(i, _)| i)
-                .take_while(|&i| i <= position.byte_offset)
-                .last()
-                .unwrap_or(0)
-        };
+        let offset = grapheme_start(&self.text, position.byte_offset);
         let affinity = match position.affinity {
             TextAffinity::Before => Affinity::Before,
             TextAffinity::After => Affinity::After,
@@ -1349,6 +1793,19 @@ pub trait StrutRuns<'a>: Iterator<Item = cosmic_text::LayoutRun<'a>> {
     /// The strut of the run `next` last gave (zeros: none).
     fn strut(&self) -> [f32; 3];
 }
+/// Whether a text in `font` has its line heights set (`Baselines::new`): a
+/// height in pixels, or normal at a device scale (`LineHeight::normal_at`),
+/// measured where it is drawn. Not `NORMAL`, a normal line measured at 1x.
+#[doc(hidden)]
+pub fn sets_lines(font: &zgx::text_layout::FontStyle) -> bool {
+    font.line_height != zgx::text_layout::LineHeight::NORMAL
+}
+/// `sets_lines` for a rich paragraph: its first run's, whose line height
+/// is the paragraph's (`ShapedText::with_runs`).
+#[doc(hidden)]
+pub fn rich_sets_lines(rich: &zgx::rich_text::RichText) -> bool {
+    rich.runs().first().is_some_and(|run| sets_lines(&run.font))
+}
 impl<'a> StrutRuns<'a> for cosmic_text::LayoutRunIter<'a> {
     #[inline]
     fn strut(&self) -> [f32; 3] {
@@ -1390,10 +1847,12 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 /// above floored, the baseline that half and the ascent below the line's
 /// top, and as far again below that as layout put it below the strut's own
 /// place (a box reaching above the strut in a CSS line box: none in a line
-/// of text alone). A line as tall as its strut's ascent and descent (CSS's
-/// `normal`, which Chrome works out in device pixels, so a pixel more or
-/// less than this at 2x) has no leading. A run without a strut keeps its
-/// own baseline.
+/// of text alone). A line of normal height measured at 1x, as tall as its
+/// strut's ascent and descent there (CSS's `normal`, which Chrome works
+/// out in device pixels, so a pixel more or less than this at 2x), has no
+/// leading; a line whose height was set (`Baselines::new`) as tall has the
+/// leading Chrome gives it in device pixels. A run without a strut
+/// keeps its own baseline.
 ///
 /// A line's strut is looked up only when its height or its baseline's place
 /// in it differs from the line before (in any text: a terminal's rows, a
@@ -1403,15 +1862,18 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 #[doc(hidden)]
 pub struct Baselines {
     kept: Placed,
+    /// Its lines' heights were set (`sets_lines`).
+    set: bool,
 }
 /// What `Baselines` last worked out, for lines of `height` with the baseline
-/// `offset` below their top at `scale`: a line's baseline, `less` above its
-/// own, `above` device pixels lower.
+/// `offset` below their top at `scale`, their heights `set` or not: a line's
+/// baseline, `less` above its own, `above` device pixels lower.
 #[derive(Clone, Copy)]
 struct Placed {
     height: f32,
     offset: f32,
     scale: f32,
+    set: bool,
     less: f32,
     above: f32,
 }
@@ -1420,18 +1882,34 @@ const KEPT: usize = 4;
 thread_local! {
     static PLACED: [std::cell::Cell<Placed>; KEPT] = const {
         [const {
-            std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., less: 0., above: 0. })
+            std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., set: false, less: 0., above: 0. })
         }; KEPT]
     };
 }
 impl Default for Baselines {
     fn default() -> Self {
-        Self {
-            kept: PLACED.with(|placed| placed[0].get()),
-        }
+        Self::new(false)
     }
 }
 impl Baselines {
+    /// Baselines of lines whose heights were `set` (`sets_lines`): a line
+    /// as tall as its strut's ascent and descent at 1x has its leading.
+    #[inline]
+    pub fn new(set: bool) -> Self {
+        // The last placement, if for lines like these: all this one places
+        // are (`of` compares the rest).
+        let last = PLACED.with(|placed| placed[0].get());
+        Self {
+            kept: match last.set == set {
+                true => last,
+                false => Placed {
+                    height: f32::NAN,
+                    ..last
+                },
+            },
+            set,
+        }
+    }
     /// `run`'s baseline at `scale`, `runs` the iterator it came from.
     #[inline]
     pub fn of<'a>(
@@ -1445,7 +1923,7 @@ impl Baselines {
         if run.line_height != kept.height || offset != kept.offset || scale != kept.scale {
             self.place(run.line_height, offset, runs.strut(), scale);
         }
-        round_px((run.line_y - self.kept.less) * scale + self.kept.above)
+        baseline(run.line_y - self.kept.less, self.kept.above, scale)
     }
     #[cold]
     #[inline(never)]
@@ -1455,7 +1933,8 @@ impl Baselines {
             // with the last.
             for kept in &placed[1..] {
                 let p = kept.get();
-                if p.height == height && p.offset == offset && p.scale == scale {
+                if p.height == height && p.offset == offset && p.scale == scale && p.set == self.set
+                {
                     kept.set(placed[0].get());
                     placed[0].set(p);
                     self.kept = p;
@@ -1484,7 +1963,8 @@ impl Baselines {
             // alone is exactly there.
             true => {
                 let (a, d) = (round_px(ascent * scale), round_px(descent * scale));
-                let above = match strut_height == round_px(ascent) + round_px(descent) {
+                let above = match !self.set && strut_height == round_px(ascent) + round_px(descent)
+                {
                     true => a,
                     false => floor_px((strut_height * scale - a - d) / 2.) + a,
                 };
@@ -1496,10 +1976,68 @@ impl Baselines {
             height,
             offset,
             scale,
+            set: self.set,
             less,
             above,
         };
     }
+}
+thread_local! {
+    /// The phase lines are placed for (`begin_line_phase`), in 64ths of a
+    /// device pixel, and whether a line placed since lay part way into one.
+    static LINE_PHASE: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((0, false)) };
+}
+/// Lines placed from here (`Baselines::of`) are a text's whose top lies
+/// `phase` 64ths of a device pixel past the pixel it is drawn from (-32 up
+/// to 32): Chrome rounds a line's place on the page once, its box's and
+/// the line's own together, so a line a fraction into a pixel goes to
+/// whichever the two make. Until `end_line_phase`; with none, a phase of 0.
+#[doc(hidden)]
+#[inline]
+pub fn begin_line_phase(phase: i32) {
+    LINE_PHASE.set((phase, false));
+}
+/// The phase lines were placed for since `begin_line_phase`, if one of them
+/// lay part way into a device pixel (only such a line's place moves with
+/// it); lines placed after are for none.
+#[doc(hidden)]
+#[inline]
+pub fn end_line_phase() -> Option<i32> {
+    let (phase, moves) = LINE_PHASE.replace((0, false));
+    moves.then_some(phase)
+}
+/// `f`, its lines placed for no text's phase (`begin_line_phase`): text
+/// placed apart from a frame's shaping (a canvas's, a hit test's), the
+/// phase a text being shaped armed kept for it.
+#[doc(hidden)]
+#[inline(never)]
+pub fn without_line_phase<T>(f: impl FnOnce() -> T) -> T {
+    let kept = LINE_PHASE.replace((0, false));
+    let out = f();
+    LINE_PHASE.set(kept);
+    out
+}
+/// A line's baseline in device pixels, `y` (its place less its strut's
+/// centring, in points) at `scale` and `above` on: to a 64th of a device
+/// pixel first, as a LayoutUnit holds it (a line at a half, 54.5 for 18 px
+/// lines at 1.75x, is one, not the float a hair short of it that layout's
+/// sums leave), then with the text's phase (`begin_line_phase`), a half up.
+/// A call of its own: inlined, it moved the frame's code about
+/// (`render_flat_taking`, where lines are placed when a text is shaped).
+#[inline(never)]
+fn baseline(y: f32, above: f32, scale: f32) -> f32 {
+    let exact = floor_i((y * scale + above) * 64. + 0.5);
+    let (phase, moves) = LINE_PHASE.get();
+    if exact & 63 != 0 && !moves {
+        LINE_PHASE.set((phase, true));
+    }
+    ((exact + phase + 32) >> 6) as f32
+}
+/// `floor_px`, as an integer.
+#[inline]
+fn floor_i(x: f32) -> i32 {
+    let whole = x as i32;
+    whole - i32::from(x < whole as f32)
 }
 /// `x.round()` for a pixel coordinate (under 2^23), without the libm call
 /// x86-64's baseline makes of it: exact, halves away from zero.
@@ -1665,6 +2203,18 @@ impl CpuTextRaster {
         self.layouts.clear();
         (&mut self.fonts, &mut self.swash)
     }
+    /// `key`'s glyph drawn through `matrix` and moved `offset` pixels
+    /// (`glyph_image_transformed`), not kept: a turned label's, as a
+    /// window draws it in device space.
+    #[doc(hidden)]
+    pub fn glyph_transformed(
+        &mut self,
+        key: cosmic_text::CacheKey,
+        matrix: [f32; 4],
+        offset: (f32, f32),
+    ) -> Option<cosmic_text::SwashImage> {
+        glyph_image_transformed(&mut self.swash, &mut self.fonts, key, matrix, offset)
+    }
     /// `key`'s glyph image (`glyph_image`), kept for the next time it is asked.
     #[doc(hidden)]
     pub fn glyph(&mut self, key: cosmic_text::CacheKey) -> Option<Arc<cosmic_text::SwashImage>> {
@@ -1743,6 +2293,33 @@ impl CpuTextRaster {
 #[cfg(test)]
 mod visual_line_tests {
     use super::*;
+    /// `grapheme_start` agrees with a walk of every grapheme from the start,
+    /// at every byte: clusters of marks, emoji sequences, flags, Hangul.
+    #[test]
+    fn grapheme_start_finds_the_grapheme_from_its_byte() {
+        for text in [
+            "",
+            "plain words",
+            "e\u{301}a\u{308}\u{323}x",
+            "a\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}b\u{1f1ef}\u{1f1f5}\u{1f1eb}\u{1f1f7}c",
+            "\u{d55c}\u{ad6d}\u{c5b4} \u{1100}\u{1161}\u{11a8}",
+            "\r\nline\r\n",
+            "\u{fdfa} \u{645}\u{631}\u{62d}\u{628}\u{627}",
+        ] {
+            for at in 0..=text.len() + 2 {
+                let walked = if at >= text.len() {
+                    text.len()
+                } else {
+                    text.grapheme_indices(true)
+                        .map(|(i, _)| i)
+                        .take_while(|&i| i <= at)
+                        .last()
+                        .unwrap_or(0)
+                };
+                assert_eq!(grapheme_start(text, at), walked, "{text:?} at {at}");
+            }
+        }
+    }
     use zgx::text_layout::{TextAffinity, TextLayout, TextPosition};
 
     /// With hyphenation, words break inside at their points, a hyphen
@@ -2011,6 +2588,48 @@ mod visual_line_tests {
             start = next;
         }
         lines
+    }
+
+    #[test]
+    fn a_grapheme_where_the_direction_changes_ends_at_its_own_edge() {
+        let mut fonts = FontSystem::new();
+        // Right to left, `ABC` a run left to right in it: the space before
+        // it is the Hebrew run's, and the caret after it (before `A`) at the
+        // far side of `ABC`.
+        let content = "אב ABC גד";
+        let layout = ShapedText::new(&mut fonts, content, 18., Some(400.));
+        let lines = layout.line_carets(content).unwrap();
+        let line = &lines[0];
+        let count = content.graphemes(true).count();
+        assert_eq!(line.ends.len(), count);
+        let width = |i: usize| (line.ends[i] - line.carets[i]).abs();
+        let (space, c) = (2, 5);
+        assert!(width(space) > 1. && width(space) < 10., "{line:?}");
+        assert!(
+            (line.carets[space + 1] - line.carets[space]).abs() > 20.,
+            "the next caret is past ABC: {line:?}"
+        );
+        assert!(width(c) > 1. && width(c) < 20., "{line:?}");
+        // Within a run each grapheme ends at the next caret.
+        for i in [0, 1, 3, 4, 6, 7] {
+            assert!(
+                (line.ends[i] - line.carets[i + 1]).abs() < 0.01,
+                "{i}: {line:?}"
+            );
+        }
+        // Each grapheme's edges hold it alone: none overlap.
+        let mut spans: Vec<(f32, f32)> = (0..count)
+            .map(|i| {
+                (
+                    line.carets[i].min(line.ends[i]),
+                    line.carets[i].max(line.ends[i]),
+                )
+            })
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for pair in spans.windows(2) {
+            assert!(pair[0].1 <= pair[1].0 + 0.01, "{spans:?}");
+        }
     }
 
     #[test]
@@ -4569,6 +5188,14 @@ mod line_pitch_tests {
             (20., Some(26.), 2., 40.),
             (13., None, 1., 13.),
             (18., None, 2., 36.),
+            // A line set as tall as its font's ascent and descent at 1x
+            // (22 and 6) takes the leading Chrome gives it at 2x: 44 and 13
+            // in a line of 56, a pixel less above. A normal one measured at
+            // 1x, as tall, has none.
+            (22., Some(28.), 2., 43.),
+            (22., None, 2., 44.),
+            // 28 and 8 at 1x, 56 and 17 in 72 at 2x.
+            (28., Some(36.), 2., 55.),
         ] {
             let laid = ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(line));
             assert_eq!(
@@ -4580,6 +5207,17 @@ mod line_pitch_tests {
         // A second line one line height below the first.
         let two = ShapedText::with_font(&mut fonts, "Quartz\nQuartz", 15., None, &geist(Some(22.)));
         assert_eq!(two.drawn_baselines(1.), [16., 38.]);
+        // 18 px lines at 1.75x are 31.5 device pixels apart: the second's
+        // baseline at 54.5 below the top, which Chrome (a LayoutUnit holds
+        // the half exactly) rounds to 55.
+        let wrapped = ShapedText::with_font(
+            &mut fonts,
+            "Toggle switch help text that wraps onto a second line",
+            13.,
+            Some(196.),
+            &geist(Some(18.)),
+        );
+        assert_eq!(wrapped.drawn_baselines(1.75), [23., 55.]);
         // Texts of five styles in turn, more than `Baselines` keeps: each
         // its own baseline whichever was placed before it.
         let styles = [(13., 20.), (11., 16.), (15., 22.), (13., 17.), (20., 26.)];
@@ -4778,4 +5416,68 @@ fn runs_size(buffer: &Buffer) -> (f32, f32) {
     buffer.layout_runs().fold((0_f32, 0_f32), |(w, h), run| {
         (w.max(run.line_w), h.max(run.line_top + run.line_height))
     })
+}
+
+#[cfg(test)]
+mod chrome_contrast_tables {
+    use super::{ChromeText, chrome_contrast_table, scale255};
+
+    /// Skia's `SkTMaskGamma_build_correcting_lut` for luminance class
+    /// `class`: gamma `None` for sRGB's curve, else a power.
+    fn skia_table(gamma: Option<f32>, contrast: f32, class: u8) -> [u8; 256] {
+        // `SkColorSpaceLuminance`.
+        let to_luma = |c: f32| match gamma {
+            None if c <= 0.04045 => c / 12.92,
+            None => ((c + 0.055) / 1.055).powf(2.4),
+            Some(gamma) => c.powf(gamma),
+        };
+        let from_luma = |l: f32| match gamma {
+            None if l <= 0.0031308 => l * 12.92,
+            None => 1.055 * l.powf(1. / 2.4) - 0.055,
+            Some(gamma) => l.powf(1. / gamma),
+        };
+        // `sk_float_round2int`.
+        let round = |v: f32| (v + 0.5).floor().clamp(0., 255.) as u8;
+        // The class's luminance, and the ground it is drawn against.
+        let src = f32::from(scale255(class)) / 255.;
+        let dst = 1. - src;
+        let (lin_src, lin_dst) = (to_luma(src), to_luma(dst));
+        let adjusted = contrast * lin_dst;
+        let mut table = [0_u8; 256];
+        for (a, out) in (0_u8..=255).zip(table.iter_mut()) {
+            let raw = f32::from(a) / 255.;
+            let srca = raw + (1. - raw) * adjusted * raw;
+            *out = if (src - dst).abs() < 1. / 256. {
+                round(255. * srca)
+            } else {
+                let lin_out = lin_src * srca + (1. - srca) * lin_dst;
+                round(255. * (from_luma(lin_out) - dst) / (src - dst))
+            };
+        }
+        table
+    }
+
+    #[test]
+    fn the_tables_are_skias() {
+        for class in 0..8 {
+            assert_eq!(
+                *chrome_contrast_table(class, ChromeText::Windows),
+                skia_table(None, 1., class),
+                "Windows, class {class}"
+            );
+            assert_eq!(
+                *chrome_contrast_table(class, ChromeText::Linux),
+                skia_table(Some(1.2), 0.2, class),
+                "Linux, class {class}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_class_is_its_bits_through_a_byte() {
+        assert_eq!(
+            (0..8).map(scale255).collect::<Vec<_>>(),
+            [0, 36, 73, 109, 146, 182, 219, 255]
+        );
+    }
 }

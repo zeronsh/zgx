@@ -172,8 +172,8 @@ float4 ZeroValuefloat4() {
 float faded(float4 b_1, float4 f, float2 p_2)
 {
     float4 t_1 = saturate((float4((p_2.y - b_1.y), (b_1.z - p_2.x), (b_1.w - p_2.y), (p_2.x - b_1.x)) / f));
-    float4 k_4 = ((f > ZeroValuefloat4()) ? ((t_1 * t_1) * ((3.0).xxxx - (2.0 * t_1))) : (1.0).xxxx);
-    return (((k_4.x * k_4.y) * k_4.z) * k_4.w);
+    float4 k_6 = ((f > ZeroValuefloat4()) ? ((t_1 * t_1) * ((3.0).xxxx - (2.0 * t_1))) : (1.0).xxxx);
+    return (((k_6.x * k_6.y) * k_6.z) * k_6.w);
 }
 
 float region(float index_1, float2 position_1)
@@ -182,17 +182,17 @@ float region(float index_1, float2 position_1)
 
     Region g_1 = ConstructRegion(asfloat(regions.Load4((naga_f2u32(index_1) - 1u)*160+0)), asfloat(regions.Load4((naga_f2u32(index_1) - 1u)*160+16)), asfloat(regions.Load4((naga_f2u32(index_1) - 1u)*160+32)), asfloat(regions.Load4((naga_f2u32(index_1) - 1u)*160+48)), asfloat(regions.Load4((naga_f2u32(index_1) - 1u)*160+64)), asfloat(regions.Load4((naga_f2u32(index_1) - 1u)*160+80)), asfloat(regions.Load4((naga_f2u32(index_1) - 1u)*160+96)), asfloat(regions.Load4((naga_f2u32(index_1) - 1u)*160+112)), asfloat(regions.Load4((naga_f2u32(index_1) - 1u)*160+128)), asfloat(regions.Load4((naga_f2u32(index_1) - 1u)*160+144)));
     float _e10 = viewport.z;
-    float2 p_7 = (position_1 / (_e10).xx);
-    const float _e17 = rounded(g_1.round0_, g_1.radii0_, g_1.tint.y, p_7);
-    const float _e22 = rounded(g_1.round1_, g_1.radii1_, g_1.tint.z, p_7);
+    float2 p_9 = (position_1 / (_e10).xx);
+    const float _e17 = rounded(g_1.round0_, g_1.radii0_, g_1.tint.y, p_9);
+    const float _e22 = rounded(g_1.round1_, g_1.radii1_, g_1.tint.z, p_9);
     k_1 = (_e17 * _e22);
     float _e25 = k_1;
-    const float _e28 = faded(g_1.fade_box, g_1.fade, p_7);
+    const float _e28 = faded(g_1.fade_box, g_1.fade, p_9);
     k_1 = (_e25 * _e28);
     if ((g_1.tint.w > 0.5)) {
         Region o = ConstructRegion(asfloat(regions.Load4((naga_f2u32(g_1.tint.w) - 1u)*160+0)), asfloat(regions.Load4((naga_f2u32(g_1.tint.w) - 1u)*160+16)), asfloat(regions.Load4((naga_f2u32(g_1.tint.w) - 1u)*160+32)), asfloat(regions.Load4((naga_f2u32(g_1.tint.w) - 1u)*160+48)), asfloat(regions.Load4((naga_f2u32(g_1.tint.w) - 1u)*160+64)), asfloat(regions.Load4((naga_f2u32(g_1.tint.w) - 1u)*160+80)), asfloat(regions.Load4((naga_f2u32(g_1.tint.w) - 1u)*160+96)), asfloat(regions.Load4((naga_f2u32(g_1.tint.w) - 1u)*160+112)), asfloat(regions.Load4((naga_f2u32(g_1.tint.w) - 1u)*160+128)), asfloat(regions.Load4((naga_f2u32(g_1.tint.w) - 1u)*160+144)));
         float _e42 = k_1;
-        const float _e45 = faded(o.fade_box, o.fade, p_7);
+        const float _e45 = faded(o.fade_box, o.fade, p_9);
         k_1 = (_e42 * _e45);
     }
     float _e47 = k_1;
@@ -365,9 +365,9 @@ float4 shade_texel(Out input, float4 given, bool has_texel, bool tiles)
                         color.w = (_e338 * _e340);
                     }
                     float _e344 = v_4.shape.z;
-                    float x_1 = (distance_ / (_e344 * 1.4142135));
-                    float x2_ = (x_1 * x_1);
-                    float e_1 = (sign(x_1) * sqrt((1.0 - exp(((-(x2_) * (1.2732395 + (0.147 * x2_))) / (1.0 + (0.147 * x2_)))))));
+                    float x_2 = (distance_ / (_e344 * 1.4142135));
+                    float x2_ = (x_2 * x_2);
+                    float e_1 = (sign(x_2) * sqrt((1.0 - exp(((-(x2_) * (1.2732395 + (0.147 * x2_))) / (1.0 + (0.147 * x2_)))))));
                     float _e367 = color.w;
                     color.w = (_e367 * (0.5 - (0.5 * e_1)));
                 } else {
@@ -583,41 +583,114 @@ float zgx_round_box(float2 p_6, float4 box_1, float4 corners)
     return ((length(max(q_4, (0.0).xx)) + min(max(q_4.x, q_4.y), 0.0)) - r_1);
 }
 
+float zgx_erf(float x_1)
+{
+    float x2_1 = (x_1 * x_1);
+    return (sign(x_1) * sqrt((1.0 - exp(((-(x2_1) * (1.2732395 + (0.147 * x2_1))) / (1.0 + (0.147 * x2_1)))))));
+}
+
+float zgx_span(float p_7, float lo_1, float hi_1, float k_2)
+{
+    const float _e7 = zgx_erf(((hi_1 - p_7) * k_2));
+    const float _e10 = zgx_erf(((lo_1 - p_7) * k_2));
+    return (0.5 * (_e7 - _e10));
+}
+
+float zgx_band(float2 p_8, float4 hole, bool top, float2 corners_1, float k_3)
+{
+    float covered = 0.0;
+    uint i_1 = 0u;
+
+    float radius_2 = max(corners_1.x, corners_1.y);
+    if ((radius_2 <= 0.0)) {
+        return 0.0;
+    }
+    float edge = (top ? hole.y : (hole.y + hole.w));
+    float reach_1 = (2.1213202 / k_3);
+    float near = clamp((top ? ((p_8.y - reach_1) - edge) : ((edge - p_8.y) - reach_1)), 0.0, radius_2);
+    float far = clamp((top ? ((p_8.y + reach_1) - edge) : ((edge - p_8.y) + reach_1)), 0.0, radius_2);
+    if ((far <= near)) {
+        return 0.0;
+    }
+    float first_1 = acos((1.0 - (near / radius_2)));
+    float step_ = ((acos((1.0 - (far / radius_2))) - first_1) / 8.0);
+    uint2 loop_bound_1 = uint2(4294967295u, 4294967295u);
+    bool loop_init = true;
+    while(true) {
+        if (all(loop_bound_1 == uint2(0u, 0u))) { break; }
+        loop_bound_1 -= uint2(loop_bound_1.y == 0u, 1u);
+        if (!loop_init) {
+            uint _e104 = i_1;
+            i_1 = (_e104 + 1u);
+        }
+        loop_init = false;
+        uint _e53 = i_1;
+        if ((_e53 < 8u)) {
+        } else {
+            break;
+        }
+        {
+            uint _e56 = i_1;
+            float angle = (first_1 + ((float(_e56) + 0.5) * step_));
+            float in_from_edge = (radius_2 * (1.0 - cos(angle)));
+            float2 into = max((corners_1 - (in_from_edge).xx), (0.0).xx);
+            float2 cut = (corners_1 - sqrt(max(((corners_1 * corners_1) - (into * into)), (0.0).xx)));
+            float t_2 = (((top ? (edge + in_from_edge) : (edge - in_from_edge)) - p_8.y) * k_3);
+            float _e85 = covered;
+            const float _e100 = zgx_span(p_8.x, (hole.x + cut.x), ((hole.x + hole.z) - cut.y), k_3);
+            covered = (_e85 + ((exp((-(t_2) * t_2)) * sin(angle)) * _e100));
+        }
+    }
+    float _e106 = covered;
+    return ((((_e106 * radius_2) * step_) * k_3) * 0.56418955);
+}
+
 float4 zgx_inset(Out v_6)
 {
+    float covered_1 = (float)0;
     float4 color_1 = (float4)0;
 
     float _e5 = viewport.z;
-    float2 p_8 = (v_6.position.xy / (_e5).xx);
-    uint first_1 = (naga_f2u32(v_6.mask.y) - 1u);
-    float2 offset = asfloat(points.Load2(first_1*8));
-    float sigma = asfloat(points.Load(0+(first_1 + 1u)*8));
-    float spread_1 = asfloat(points.Load(4+(first_1 + 1u)*8));
-    float4 hole = float4(((v_6.fade.xy + offset) + (spread_1).xx), max((v_6.fade.zw - ((spread_1 * 2.0)).xx), (0.0).xx));
-    const float _e49 = zgx_round_box(p_8, hole, max((v_6.border - (spread_1).xxxx), (0.0).xxxx));
-    float x_2 = (_e49 / (sigma * 1.4142135));
-    float x2_1 = (x_2 * x_2);
-    float e_2 = (sign(x_2) * sqrt((1.0 - exp(((-(x2_1) * (1.2732395 + (0.147 * x2_1))) / (1.0 + (0.147 * x2_1)))))));
-    float _e74 = viewport.z;
-    float aa_2 = max((1.0 / _e74), 0.5);
-    const float _e81 = zgx_round_box(p_8, v_6.fade, v_6.border);
-    float cover = clamp((0.5 - (_e81 / aa_2)), 0.0, 1.0);
-    color_1 = ((float4((v_6.color.xyz * v_6.color.w), v_6.color.w) * (0.5 + (0.5 * e_2))) * cover);
+    float2 p_10 = (v_6.position.xy / (_e5).xx);
+    uint first_2 = (naga_f2u32(v_6.mask.y) - 1u);
+    float2 offset = asfloat(points.Load2(first_2*8));
+    float sigma = asfloat(points.Load(0+(first_2 + 1u)*8));
+    float spread_1 = asfloat(points.Load(4+(first_2 + 1u)*8));
+    float4 hole_1 = float4(((v_6.fade.xy + offset) + (spread_1).xx), max((v_6.fade.zw - ((spread_1 * 2.0)).xx), (0.0).xx));
+    float4 r_2 = min(max((v_6.border - (spread_1).xxxx), (0.0).xxxx), ((min(hole_1.z, hole_1.w) * 0.5)).xxxx);
+    float k_7 = (1.0 / (max(sigma, 0.0001) * 1.4142135));
+    float a_4 = (hole_1.y + max(r_2.x, r_2.y));
+    float b_5 = ((hole_1.y + hole_1.w) - max(r_2.z, r_2.w));
+    const float _e80 = zgx_span(p_10.x, hole_1.x, (hole_1.x + hole_1.z), k_7);
+    const float _e82 = zgx_span(p_10.y, a_4, b_5, k_7);
+    covered_1 = ((b_5 > a_4) ? (_e80 * _e82) : 0.0);
+    float _e87 = covered_1;
+    const float _e90 = zgx_band(p_10, hole_1, true, r_2.xy, k_7);
+    covered_1 = (_e87 + _e90);
+    float _e92 = covered_1;
+    const float _e95 = zgx_band(p_10, hole_1, false, r_2.wz, k_7);
+    covered_1 = (_e92 + _e95);
+    float _e100 = viewport.z;
+    float aa_2 = max((1.0 / _e100), 0.5);
+    const float _e107 = zgx_round_box(p_10, v_6.fade, v_6.border);
+    float cover = clamp((0.5 - (_e107 / aa_2)), 0.0, 1.0);
+    float _e122 = covered_1;
+    color_1 = ((float4((v_6.color.xyz * v_6.color.w), v_6.color.w) * clamp((1.0 - _e122), 0.0, 1.0)) * cover);
     if ((v_6.mask.x > 0.5)) {
-        float4 _e106 = color_1;
-        const float _e111 = region(v_6.mask.x, v_6.position.xy);
-        color_1 = (_e106 * _e111);
+        float4 _e134 = color_1;
+        const float _e139 = region(v_6.mask.x, v_6.position.xy);
+        color_1 = (_e134 * _e139);
     }
-    float4 _e115 = color_1;
-    const float4 _e116 = tinted(v_6.mask.x, _e115);
-    return _e116;
+    float4 _e143 = color_1;
+    const float4 _e144 = tinted(v_6.mask.x, _e143);
+    return _e144;
 }
 
 float4 zgx_polyline(Out input_2)
 {
     float d_2 = 1000000000.0;
-    uint k_2 = (uint)0;
-    uint k_3 = (uint)0;
+    uint k_4 = (uint)0;
+    uint k_5 = (uint)0;
     float4 color_2 = (float4)0;
 
     if ((input_2.shape.x > 1.5)) {
@@ -625,90 +698,90 @@ float4 zgx_polyline(Out input_2)
         return _e5;
     }
     float _e10 = viewport.z;
-    float2 p_9 = (input_2.position.xy / (_e10).xx);
-    uint first_2 = (naga_f2u32(input_2.mask.y) - 1u);
+    float2 p_11 = (input_2.position.xy / (_e10).xx);
+    uint first_3 = (naga_f2u32(input_2.mask.y) - 1u);
     uint count_1 = naga_f2u32(input_2.mask.z);
     float h_2 = input_2.border.x;
     float cap_1 = input_2.border.y;
     float join_1 = input_2.border.z;
     float limit_1 = input_2.border.w;
-    float reach_1 = ((h_2 * max(limit_1, 1.42)) + 1.0);
-    const uint _e36 = zgx_seek(first_2, count_1, (p_9.x - reach_1));
-    uint lo_1 = ((_e36 == 0u) ? 0u : (_e36 - 1u));
-    const uint _e47 = zgx_seek(first_2, count_1, ((p_9.x + reach_1) + 0.001));
-    uint hi_1 = min(min(_e47, (count_1 - 1u)), (lo_1 + 32u));
-    k_2 = lo_1;
-    uint2 loop_bound_1 = uint2(4294967295u, 4294967295u);
-    bool loop_init = true;
+    float reach_2 = ((h_2 * max(limit_1, 1.42)) + 1.0);
+    const uint _e36 = zgx_seek(first_3, count_1, (p_11.x - reach_2));
+    uint lo_2 = ((_e36 == 0u) ? 0u : (_e36 - 1u));
+    const uint _e47 = zgx_seek(first_3, count_1, ((p_11.x + reach_2) + 0.001));
+    uint hi_2 = min(min(_e47, (count_1 - 1u)), (lo_2 + 32u));
+    k_4 = lo_2;
+    uint2 loop_bound_2 = uint2(4294967295u, 4294967295u);
+    bool loop_init_1 = true;
     while(true) {
-        if (all(loop_bound_1 == uint2(0u, 0u))) { break; }
-        loop_bound_1 -= uint2(loop_bound_1.y == 0u, 1u);
-        if (!loop_init) {
-            uint _e75 = k_2;
-            k_2 = (_e75 + 1u);
+        if (all(loop_bound_2 == uint2(0u, 0u))) { break; }
+        loop_bound_2 -= uint2(loop_bound_2.y == 0u, 1u);
+        if (!loop_init_1) {
+            uint _e75 = k_4;
+            k_4 = (_e75 + 1u);
         }
-        loop_init = false;
-        uint _e57 = k_2;
-        if ((_e57 < hi_1)) {
+        loop_init_1 = false;
+        uint _e57 = k_4;
+        if ((_e57 < hi_2)) {
         } else {
             break;
         }
         {
             float _e59 = d_2;
-            uint _e61 = k_2;
-            float2 _e64 = asfloat(points.Load2((first_2 + _e61)*8));
-            uint _e66 = k_2;
-            float2 _e71 = asfloat(points.Load2(((first_2 + _e66) + 1u)*8));
-            const float _e72 = zgx_distance(p_9, _e64, _e71);
+            uint _e61 = k_4;
+            float2 _e64 = asfloat(points.Load2((first_3 + _e61)*8));
+            uint _e66 = k_4;
+            float2 _e71 = asfloat(points.Load2(((first_3 + _e66) + 1u)*8));
+            const float _e72 = zgx_distance(p_11, _e64, _e71);
             d_2 = min(_e59, _e72);
         }
     }
     float _e77 = d_2;
     d_2 = (_e77 - h_2);
     if ((join_1 < 1.5)) {
-        k_3 = max(lo_1, 1u);
-        uint2 loop_bound_2 = uint2(4294967295u, 4294967295u);
-        bool loop_init_1 = true;
+        k_5 = max(lo_2, 1u);
+        uint2 loop_bound_3 = uint2(4294967295u, 4294967295u);
+        bool loop_init_2 = true;
         while(true) {
-            if (all(loop_bound_2 == uint2(0u, 0u))) { break; }
-            loop_bound_2 -= uint2(loop_bound_2.y == 0u, 1u);
-            if (!loop_init_1) {
-                uint _e112 = k_3;
-                k_3 = (_e112 + 1u);
+            if (all(loop_bound_3 == uint2(0u, 0u))) { break; }
+            loop_bound_3 -= uint2(loop_bound_3.y == 0u, 1u);
+            if (!loop_init_2) {
+                uint _e112 = k_5;
+                k_5 = (_e112 + 1u);
             }
-            loop_init_1 = false;
-            uint _e84 = k_3;
-            if ((_e84 < hi_1)) {
+            loop_init_2 = false;
+            uint _e84 = k_5;
+            if ((_e84 < hi_2)) {
             } else {
                 break;
             }
             {
-                uint _e87 = k_3;
-                float2 a_4 = asfloat(points.Load2(((first_2 + _e87) - 1u)*8));
-                uint _e94 = k_3;
-                float2 b_5 = asfloat(points.Load2((first_2 + _e94)*8));
-                uint _e99 = k_3;
-                float2 c_1 = asfloat(points.Load2(((first_2 + _e99) + 1u)*8));
+                uint _e87 = k_5;
+                float2 a_5 = asfloat(points.Load2(((first_3 + _e87) - 1u)*8));
+                uint _e94 = k_5;
+                float2 b_6 = asfloat(points.Load2((first_3 + _e94)*8));
+                uint _e99 = k_5;
+                float2 c_1 = asfloat(points.Load2(((first_3 + _e99) + 1u)*8));
                 float _e105 = d_2;
-                const float _e110 = zgx_join(_e105, p_9, b_5, normalize((b_5 - a_4)), normalize((c_1 - b_5)), h_2, join_1, limit_1);
+                const float _e110 = zgx_join(_e105, p_11, b_6, normalize((b_6 - a_5)), normalize((c_1 - b_6)), h_2, join_1, limit_1);
                 d_2 = _e110;
             }
         }
     }
     if ((cap_1 < 1.5)) {
-        if ((lo_1 == 0u)) {
+        if ((lo_2 == 0u)) {
             float _e118 = d_2;
-            float2 _e121 = asfloat(points.Load2(first_2*8));
-            float2 _e124 = asfloat(points.Load2(first_2*8));
-            float2 _e129 = asfloat(points.Load2((first_2 + 1u)*8));
-            const float _e132 = zgx_cap(_e118, p_9, _e121, normalize((_e124 - _e129)), h_2, cap_1);
+            float2 _e121 = asfloat(points.Load2(first_3*8));
+            float2 _e124 = asfloat(points.Load2(first_3*8));
+            float2 _e129 = asfloat(points.Load2((first_3 + 1u)*8));
+            const float _e132 = zgx_cap(_e118, p_11, _e121, normalize((_e124 - _e129)), h_2, cap_1);
             d_2 = _e132;
         }
-        if ((hi_1 == (count_1 - 1u))) {
-            float2 e_3 = asfloat(points.Load2(((first_2 + count_1) - 1u)*8));
+        if ((hi_2 == (count_1 - 1u))) {
+            float2 e_2 = asfloat(points.Load2(((first_3 + count_1) - 1u)*8));
             float _e142 = d_2;
-            float2 _e148 = asfloat(points.Load2(((first_2 + count_1) - 2u)*8));
-            const float _e151 = zgx_cap(_e142, p_9, e_3, normalize((e_3 - _e148)), h_2, cap_1);
+            float2 _e148 = asfloat(points.Load2(((first_3 + count_1) - 2u)*8));
+            const float _e151 = zgx_cap(_e142, p_11, e_2, normalize((e_2 - _e148)), h_2, cap_1);
             d_2 = _e151;
         }
     }

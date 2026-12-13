@@ -6,6 +6,7 @@
 //! Chrome's is), and text's glyphs (`text::glyph_image`) are
 //! DirectWrite's, given Chrome's contrast for their colour.
 use cosmic_text::{CacheKey, CacheKeyFlags, FontSystem, SwashCache, SwashImage, fontdb};
+use zgx_gpu::text::ChromeText;
 
 const DEJAVU: &[u8] = include_bytes!("../../../comparisons/fonts/DejaVuSans.ttf");
 const GEIST: &[u8] = include_bytes!("fonts/GeistVariable-subset.ttf");
@@ -127,7 +128,7 @@ fn texts_glyphs_are_direct_writes() {
                 let ours = zgx_gpu::text::smoothed(key(0.), level);
                 let ours = zgx_gpu::text::glyph_image(&mut swash, &mut fonts, ours).expect("drawn");
                 let contrasted: Vec<u8> = (theirs.data.iter())
-                    .map(|&a| zgx_gpu::text::chrome_contrast(a, level))
+                    .map(|&a| zgx_gpu::text::chrome_contrast(a, level, ChromeText::Windows))
                     .collect();
                 assert_eq!(
                     (at(ours.placement), &ours.data),
