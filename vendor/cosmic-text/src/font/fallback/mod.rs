@@ -326,17 +326,19 @@ impl<'a> FontFallbackIter<'a> {
 
     /// zgx patch: as `next` leaves it after giving the font found at `place`.
     pub(crate) fn pass_to(&mut self, place: SearchPlace) {
-        self.default_i = 1;
+        // Every default family passed: the search went on from there.
+        self.default_i = self.default_families.len();
         self.given = true;
         self.script_i = place.script_i;
         self.common_i = place.common_i;
         self.other_i = place.other_i;
     }
 
-    /// zgx patch: whether the search gave its font with its default family
-    /// passed and none left to look at: one `pass_to` can come back to.
+    /// zgx patch: whether the search gave its font with its default
+    /// families passed (a named family and, on Windows, Arial after it:
+    /// `shape_run`) and none left to look at: one `pass_to` can come back to.
     pub(crate) fn past_default(&self) -> bool {
-        self.default_i == 1 && !self.end
+        self.default_i == self.default_families.len() && !self.end
     }
 
     /// zgx patch: `FontSystem::first_fallback` for the run's scripts, which
