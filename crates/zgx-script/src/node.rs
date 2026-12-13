@@ -7640,7 +7640,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 let handle = stop.handle();
                 retain(&env, Box::new(stop));
                 lua.create_function(move |_, ()| {
-                    handle.set(false);
+                    handle.stop();
                     Ok(())
                 })
             })?,
