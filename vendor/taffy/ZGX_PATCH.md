@@ -92,6 +92,15 @@ caches as they were.
     alone, so a flexed `aspect_ratio(1.)` image came out its pixels' shape,
     and `flex-grow: 1; aspect-ratio: 3` grown to 240 was 0 high where
     Chrome makes it 80.
+11. In `src/compute/flexbox.rs` and `src/compute/grid/alignment.rs`, an
+    absolute box of no set width lays out in the width its insets and
+    margins leave in its containing block (its area in a grid), as CSS's
+    shrink-to-fit width is: upstream gave it the whole block, so text
+    pinned near the block's end ran past it instead of wrapping (zgx's own
+    path, for a box escaping to a relative ancestor, already did). Its
+    height is its content's, so the room down the block stays the
+    block's: a picture moving in a scrolling terminal keeps its cached
+    layout.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
@@ -100,8 +109,9 @@ constrained-axis cache entries for pinned dimensions, takes a stretched
 item's line size as its hypothetical cross size, refreshes every grid
 item's contribution before sizing its tracks again, sizes a stretched item
 of an aspect ratio from its cross size and passes no limit through a flex
-item's ratio, and sizes an item's cross side from its flexed main
-size through its aspect ratio (the zgx tests are
+item's ratio, sizes an item's cross side from its flexed main size
+through its aspect ratio, and gives an absolute box the room its insets
+leave (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
 `viewports_within.rs`, `grid_tracks.rs`'s
 `a_min_content_grid_track_sizes_its_row_to_the_wrapped_height`,
@@ -112,4 +122,5 @@ size through its aspect ratio (the zgx tests are
 `a_stretched_item_in_a_taffy_line_of_fixed_height_is_laid_out_once`,
 `grid_aspect_stretch.rs`, `advanced_layout.rs`'s
 `a_stretched_aspect_ratio_sizes_from_the_row_and_a_cap_keeps_a_set_width`,
-and `image_aspect.rs`).
+`image_aspect.rs`, and `layout_box_model.rs`'s
+`an_absolute_box_of_text_wraps_in_the_room_its_insets_leave`).

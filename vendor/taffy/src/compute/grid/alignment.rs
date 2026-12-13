@@ -199,11 +199,23 @@ pub(super) fn align_and_position_item(
 
     // Layout node
     drop(style);
+    // zgx: an absolute box sized by its content has the width its insets
+    // leave in its area, as CSS's (and the flexbox's): its height is its
+    // content's whatever room is left.
+    let room = if position == Position::Absolute && width.is_none() {
+        let w = grid_area_minus_item_margins_size.width;
+        Size {
+            width: f32_max(w - inset_horizontal.start.unwrap_or(0.0) - inset_horizontal.end.unwrap_or(0.0), 0.0),
+            height: grid_area_minus_item_margins_size.height,
+        }
+    } else {
+        grid_area_minus_item_margins_size
+    };
     let layout_output = tree.perform_child_layout(
         node,
         Size { width, height },
         grid_area_size.map(Option::Some),
-        grid_area_minus_item_margins_size.map(AvailableSpace::Definite),
+        room.map(AvailableSpace::Definite),
         SizingMode::InherentSize,
         Line::FALSE,
     );
