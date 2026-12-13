@@ -1163,6 +1163,13 @@ fn rounded_casting(fill: Color, shadow: BoxShadow) -> impl Fn(usize, usize) -> u
 fn a_sharp_ring_shadow_is_antialiased_round_its_corners() {
     let _gpu_fixture = gpu_fixture();
     let alpha = rounded_casting(Color(255, 255, 255, 255), black(0., 0., 0., 6.));
+    // (Direct3D 11 draws a sharp shadow's quads with draw.hlsl's shader,
+    // `d3d11_leave_out`: stepped.)
+    #[cfg(d3d11)]
+    if GpuRenderer::debug_d3d11_left_out().contains(&"continuous corners (drawn circular)") {
+        eprintln!("skipped: Direct3D 11 draws sharp shadows stepped (d3d11_left_out)");
+        return;
+    }
     let partial = (0..40)
         .flat_map(|y| (0..40).map(move |x| (x, y)))
         .filter(|&(x, y)| (x as f32 + 0.5 - 40.).hypot(y as f32 + 0.5 - 40.) > 23.)
