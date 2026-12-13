@@ -393,6 +393,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "grid_row",
             "image_rendering",
             "outline_style",
+            "overflow_wrap",
         ],
     ),
     // Wrapping, or `"balance"`: wrapped, its lines balanced.
@@ -403,6 +404,8 @@ const TAKES: &[(&str, &[&str])] = &[
             "items",
             "justify",
             "self",
+            "justify_items",
+            "justify_self",
             "content",
             "overflow",
             "overflow_x",
