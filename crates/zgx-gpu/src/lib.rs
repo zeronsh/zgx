@@ -3609,23 +3609,31 @@ struct Patchable {
 /// A frame walked whole to be kept that wasn't, for the items drawn in
 /// layers of their own among it (`ids`): frames after it keep none (nor
 /// walk to) while each is there with no composite change, in the flushes
-/// read since (up to `flushes`).
+/// read since (up to `flushes`). One of them composited otherwise makes it
+/// `stale`: frames walk to keep again, and the next refused holds it again,
+/// with the same items (an item whose opacity moves each frame refuses
+/// each frame: noted once, not each frame).
 struct KeepBlock {
     ids: Vec<NodeId>,
     flushes: u64,
+    stale: bool,
 }
 impl KeepBlock {
-    /// Whether it still holds for `scene`: every flush since read, none of
-    /// its items gone or composite otherwise (now drawn flat, perhaps).
-    fn holds(&mut self, scene: &Scene) -> bool {
+    /// Whether it blocks keeping in `scene`: `None` when a flush went
+    /// unread or one of its items is gone, stale (`false`) from the first
+    /// of its items composited otherwise (now drawn flat, perhaps).
+    fn holds(&mut self, scene: &Scene) -> Option<bool> {
         let (covered, repaints) = scene.repaints();
-        let holds = *covered.start() == self.flushes + 1
-            && self.ids.iter().all(|&id| scene.contains(id))
-            && !repaints.iter().any(|&(id, flags)| {
-                flags & zgx::scene::repaint::COMPOSITE != 0 && self.ids.contains(&id)
-            });
+        let whole =
+            *covered.start() == self.flushes + 1 && self.ids.iter().all(|&id| scene.contains(id));
         self.flushes = *covered.end();
-        holds
+        if !whole {
+            return None;
+        }
+        self.stale |= repaints.iter().any(|&(id, flags)| {
+            flags & zgx::scene::repaint::COMPOSITE != 0 && self.ids.contains(&id)
+        });
+        Some(!self.stale)
     }
 }
 /// The items a frame loop leaves (`render_flat`, which may return early),
@@ -6076,6 +6084,8 @@ pub struct GpuRenderer {
     keep_walks: usize,
     /// Kept frames refused by layered items still there (`KeepBlock`).
     keep_block: Option<Box<KeepBlock>>,
+    /// `KeepBlock`s made (`debug_keep_blocks`).
+    keep_blocks: usize,
     /// Texts a kept frame patched (at most `SHAPED_LIKE`): the ones a kept
     /// frame gives spare room to grow into (`text_room`).
     changed_texts: rustc_hash::FxHashSet<NodeId>,
@@ -7516,6 +7526,7 @@ impl GpuRenderer {
             never_keep: false,
             keep_walks: 0,
             keep_block: None,
+            keep_blocks: 0,
             changed_texts: Default::default(),
             box_draws: Vec::new(),
             draw_made: false,
@@ -8190,12 +8201,25 @@ impl GpuRenderer {
     pub fn debug_kept_items(&self) -> Option<usize> {
         self.kept.as_ref().map(|kept| kept.items.len())
     }
-    /// A frame walked whole to be kept wasn't: blocked while the layered
-    /// items among `items` that refused it stay as they are (`KeepBlock`).
-    /// Refused for none of them (effects, planes), frames keep trying.
+    /// A frame walked whole to be kept was (`kept`), and frames after try
+    /// again as they would have; or wasn't: blocked while the layered items
+    /// among `items` that refused it stay as they are (`KeepBlock`), those
+    /// of a stale block again. Refused for none of them (effects, planes),
+    /// frames keep trying.
     #[cold]
     #[inline(never)]
-    fn keep_refused(&mut self, scene: &Scene, items: &[zgx::scene::PaintItem<'_>]) {
+    fn keep_settled(&mut self, scene: &Scene, items: &[zgx::scene::PaintItem<'_>], kept: bool) {
+        match (&mut self.keep_block, kept) {
+            (_, true) => {
+                self.keep_block = None;
+                return;
+            }
+            (Some(block), false) => {
+                block.stale = false;
+                return;
+            }
+            (None, false) => {}
+        }
         let ids: Vec<NodeId> = items
             .iter()
             .filter(|item| item.isolated || changes_unmarked(item.kind))
@@ -8205,8 +8229,15 @@ impl GpuRenderer {
             Box::new(KeepBlock {
                 ids,
                 flushes: *scene.repaints().0.end(),
+                stale: false,
             })
         });
+        self.keep_blocks += usize::from(self.keep_block.is_some());
+    }
+    /// `KeepBlock`s made since the renderer was. For tests.
+    #[doc(hidden)]
+    pub fn debug_keep_blocks(&self) -> usize {
+        self.keep_blocks
     }
     /// Frames that walked the window whole to keep it to patch, kept or
     /// not. For tests.
@@ -8991,13 +9022,14 @@ impl GpuRenderer {
         // first, a full repaint), one after a patched frame, so that
         // patching goes on after a change it can't patch, or one after
         // frames it would have patched.
-        let blocked = self
-            .keep_block
-            .as_mut()
-            .is_some_and(|block| block.holds(scene));
-        if !blocked {
-            self.keep_block = None;
-        }
+        let blocked = match self.keep_block.as_mut().map(|block| block.holds(scene)) {
+            Some(Some(blocks)) => blocks,
+            Some(None) => {
+                self.keep_block = None;
+                false
+            }
+            None => false,
+        };
         let mut keep = !maintained
             && !blocked
             && !self.never_keep
@@ -9177,8 +9209,8 @@ impl GpuRenderer {
         // their own: frames after walk only their damage until one of them
         // goes or changes how it composites (a window scrolling over a
         // layered item walked whole each frame for nothing).
-        if wanted && !keep {
-            self.keep_refused(scene, &items);
+        if wanted && (!keep || self.keep_block.is_some()) {
+            self.keep_settled(scene, &items, keep);
         }
         self.banding = banding;
         let mut stats = match keep {

@@ -140,3 +140,42 @@ fn a_window_that_cant_be_kept_stops_walking_whole_to_keep_it() {
     }
     window.matches_afresh("blinking with the badge opaque");
 }
+
+#[test]
+fn a_layer_fading_each_frame_is_noted_once_not_each_frame() {
+    let mut window = Window::new(0., 0.5, 0);
+    for step in 1..=3 {
+        window.offset.set(step as f32 * 6.);
+        window.draw();
+    }
+    let blocks = window.gpu.debug_keep_blocks();
+    assert_eq!(
+        blocks, 1,
+        "scrolling over the badge refused the window once"
+    );
+    // The badge's opacity moving each frame: each frame tries to keep (it
+    // might now draw flat) and is refused by the same badge, noted again
+    // without being made again.
+    for step in 4..=20 {
+        window.opacity.set(0.5 + step as f32 * 0.01);
+        window.offset.set(step as f32 * 6.);
+        window.draw();
+    }
+    assert_eq!(
+        window.gpu.debug_keep_blocks(),
+        blocks,
+        "a fading badge made a block of keeping each frame"
+    );
+    // Faded in place: scrolling walks only its damage again.
+    let before = window.gpu.debug_keep_walks();
+    for step in 21..=40 {
+        window.offset.set(step as f32 * 6.);
+        window.draw();
+    }
+    let walks = window.gpu.debug_keep_walks() - before;
+    assert!(
+        walks <= 1,
+        "20 scroll frames after the fade walked the window whole {walks} times"
+    );
+    window.matches_afresh("scrolled after the fade");
+}
