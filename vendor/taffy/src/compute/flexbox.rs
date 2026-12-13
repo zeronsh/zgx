@@ -2200,10 +2200,11 @@ fn final_layout_pass(
 }
 
 /// Perform absolute layout on all absolutely positioned children.
-// zgx: out of line (upstream inlined it into `compute_preliminary`, its one
-// caller), and called only for a container with absolute or hidden children:
-// its absolute boxes' rules weighed on every flex container's layout.
-#[inline(never)]
+// zgx: called only for a container with absolute or hidden children (its one
+// caller's guard), and inlined there as upstream has it: out of line, every
+// container that has such children paid for the call more than the guard
+// saved (video's absolute controls, +190K a run).
+#[inline]
 fn perform_absolute_layout_on_absolute_children(
     tree: &mut impl LayoutFlexboxContainer,
     node: NodeId,
