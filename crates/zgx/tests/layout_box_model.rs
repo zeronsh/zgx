@@ -1012,3 +1012,99 @@ fn a_child_aligns_itself_across() {
         assert_eq!(r("right").x - r("overlay").x, 80., "taffy {taffy}");
     }
 }
+
+/// An absolute box sized by its text (CSS's shrink-to-fit) has the room its
+/// insets leave in its containing block: pinned 220 from the left of a 300
+/// wide block it wraps at 80, as Chrome wraps it (the layout2 parity
+/// scene `geo2_intrinsic`), and 250 from the right at 50; in a grid too.
+#[test]
+fn an_absolute_box_of_text_wraps_in_the_room_its_insets_leave() {
+    const WORDS: &str = "Absolute, its text's width and more";
+    for grid in [false, true] {
+        let label = |id: &str| text(WORDS).text_wrap(true).id(id).absolute().top(10.);
+        let block = column()
+            .w(300.)
+            .h(200.)
+            .when(grid, |v| v.grid())
+            .child(label("free").left(0.))
+            .child(label("left").left(220.))
+            .child(label("right").right(250.));
+        let (ui, h) = mount(block);
+        let case = format!("grid {grid}");
+        let free = rect(&ui, &h, "free");
+        assert!(free.width > 80., "{case}: {free:?}");
+        let left = rect(&ui, &h, "left");
+        assert!(
+            left.width <= 80. && left.height > free.height,
+            "{case}: {left:?}"
+        );
+        assert_eq!(left.x, 220., "{case}");
+        let right = rect(&ui, &h, "right");
+        assert!(
+            right.width <= 50. && right.height > left.height,
+            "{case}: {right:?}"
+        );
+        assert_eq!(right.x + right.width, 50., "{case}");
+    }
+}
+
+/// An absolute box of an aspect ratio is no shorter than the text it
+/// holds, as a browser sizes it (CSS Sizing 4's automatic minimum, the
+/// layout2 parity scene `geo2_aspect`): 50 wide at 2:1 is 25 tall empty,
+/// as tall as its wrapped lines with text; one that clips keeps its ratio.
+#[test]
+fn an_absolute_box_of_a_ratio_is_as_tall_as_its_text() {
+    const WORDS: &str = "Text taller than its ratio";
+    let boxed = |id: &str| div().id(id).absolute().top(0.).w(50.).aspect_ratio(2.);
+    let (ui, h) = mount(
+        column()
+            .w(300.)
+            .h(300.)
+            .child(boxed("empty").left(0.))
+            .child(
+                boxed("text")
+                    .left(60.)
+                    .child(text(WORDS).text_wrap(true).id("words")),
+            )
+            .child(
+                boxed("clipped")
+                    .left(120.)
+                    .overflow_hidden()
+                    .child(text(WORDS).text_wrap(true)),
+            ),
+    );
+    assert_eq!(rect(&ui, &h, "empty"), Rect::new(0., 0., 50., 25.));
+    let words = rect(&ui, &h, "words");
+    assert!(words.height > 25., "{words:?}");
+    assert_eq!(rect(&ui, &h, "text"), Rect::new(60., 0., 50., words.height));
+    assert_eq!(rect(&ui, &h, "clipped"), Rect::new(120., 0., 50., 25.));
+    // Laid out by taffy itself (a child with layout options), the same.
+    let (ui, h) = mount(
+        column().w(300.).h(300.).child(
+            boxed("advanced")
+                .left(0.)
+                .child(text(WORDS).text_wrap(true).id("words"))
+                .child(advanced()),
+        ),
+    );
+    let words = rect(&ui, &h, "words");
+    assert_eq!(
+        rect(&ui, &h, "advanced"),
+        Rect::new(0., 0., 50., words.height)
+    );
+    // A ratio taller than its text: the ratio's height.
+    let (ui, h) = mount(
+        column().w(300.).h(300.).child(
+            div()
+                .id("tall")
+                .absolute()
+                .left(0.)
+                .top(0.)
+                .w(100.)
+                .aspect_ratio(0.5)
+                .child(text("Short").id("short"))
+                .child(advanced()),
+        ),
+    );
+    assert_eq!(rect(&ui, &h, "tall"), Rect::new(0., 0., 100., 200.));
+}

@@ -236,6 +236,7 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
     // 1. Generate anonymous flex items as described in §4 Flex Items.
     debug_log!("generate_anonymous_flex_items");
     let mut flex_items = generate_anonymous_flex_items(tree, node, &constants);
+    let in_flow = flex_items.len();
 
     // 9.2. Line Length Determination
 
@@ -370,7 +371,12 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
 
     // Before returning we perform absolute layout on all absolutely positioned children
     debug_log!("perform_absolute_layout_on_absolute_children");
-    let absolute_content_size = perform_absolute_layout_on_absolute_children(tree, node, &constants);
+    // zgx: only a container with children out of its lines (absolute, or
+    // hidden) has any to place there; the rest skip the call.
+    let absolute_content_size = match in_flow < tree.child_count(node) {
+        true => perform_absolute_layout_on_absolute_children(tree, node, &constants),
+        false => Size::ZERO,
+    };
 
     debug_log!("hidden_layout");
     let len = tree.child_count(node);
@@ -2077,7 +2083,10 @@ fn final_layout_pass(
 }
 
 /// Perform absolute layout on all absolutely positioned children.
-#[inline]
+// zgx: out of line (upstream inlined it into `compute_preliminary`, its one
+// caller), and called only for a container with absolute or hidden children:
+// its absolute boxes' rules weighed on every flex container's layout.
+#[inline(never)]
 fn perform_absolute_layout_on_absolute_children(
     tree: &mut impl LayoutFlexboxContainer,
     node: NodeId,
@@ -2127,11 +2136,8 @@ fn perform_absolute_layout_on_absolute_children(
             child_style.inset().bottom.maybe_resolve(inset_relative_size.height, |val, basis| tree.calc(val, basis));
 
         // Compute known dimensions from min/max/inherent size styles
-        let style_size = child_style
-            .size()
-            .maybe_resolve(inset_relative_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .maybe_add(box_sizing_adjustment);
+        let own_size = child_style.size().maybe_resolve(inset_relative_size, |val, basis| tree.calc(val, basis));
+        let style_size = own_size.maybe_apply_aspect_ratio(aspect_ratio).maybe_add(box_sizing_adjustment);
         let min_size = child_style
             .min_size()
             .maybe_resolve(inset_relative_size, |val, basis| tree.calc(val, basis))
@@ -2166,12 +2172,24 @@ fn perform_absolute_layout_on_absolute_children(
             known_dimensions.height = Some(f32_max(new_height_raw, 0.0));
             known_dimensions = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
         }
+        // zgx: sized by its content (shrink-to-fit), it has the width its
+        // insets and margins leave in the containing block (`shrink_to_fit_room`).
+        // Sized (a picture), or down the block, the container's room as before.
+        let room_width = match known_dimensions.width {
+            Some(_) => container_width,
+            None => shrink_to_fit_room(inset_relative_size.width, left, right, margin),
+        };
+        // zgx: a height its aspect ratio alone gives it, its own layout works out
+        // (`leaf::ratio_measured_height`): no shorter than its content.
+        if aspect_ratio.is_some() {
+            ratio_height_from_content(&mut known_dimensions, own_size.height, top, bottom);
+        }
         let layout_output = tree.perform_child_layout(
             child,
             known_dimensions,
             constants.node_inner_size,
             Size {
-                width: AvailableSpace::Definite(container_width.maybe_clamp(min_size.width, max_size.width)),
+                width: AvailableSpace::Definite(room_width.maybe_clamp(min_size.width, max_size.width)),
                 height: AvailableSpace::Definite(container_height.maybe_clamp(min_size.height, max_size.height)),
             },
             SizingMode::InherentSize,
@@ -2351,6 +2369,38 @@ fn perform_absolute_layout_on_absolute_children(
     }
 
     content_size
+}
+
+/// zgx: the width an absolute box of no set width lays out in: what its insets
+/// and margins leave of its containing block (`inner`), as CSS's shrink-to-fit
+/// width; text pinned near the block's end wraps there. Its height is its
+/// content's whatever room is left, so down the block it has the block's, and a
+/// box that moves (a picture in a scrolling terminal) keeps the space taffy
+/// cached it in. Out of line: sized boxes, the common case, take the block's.
+#[cold]
+#[inline(never)]
+fn shrink_to_fit_room(inner: f32, left: Option<f32>, right: Option<f32>, margin: Rect<Option<f32>>) -> f32 {
+    f32_max(
+        inner - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margin.left.unwrap_or(0.0) - margin.right.unwrap_or(0.0),
+        0.0,
+    )
+}
+
+/// zgx: an absolute box of an aspect ratio and no height of its own, not
+/// pinned top and bottom, is laid out with no known height: its own layout
+/// works out the ratio's height as a floor under its content's
+/// (`leaf::ratio_measured_height`). Out of line: few boxes have a ratio.
+#[cold]
+#[inline(never)]
+fn ratio_height_from_content(
+    known: &mut Size<Option<f32>>,
+    own_height: Option<f32>,
+    top: Option<f32>,
+    bottom: Option<f32>,
+) {
+    if own_height.is_none() && (top.is_none() || bottom.is_none()) {
+        known.height = None;
+    }
 }
 
 /// Computes the total space taken up by gaps in an axis given:
