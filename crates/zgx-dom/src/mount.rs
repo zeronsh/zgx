@@ -1214,6 +1214,7 @@ fn mount_kind(
         }
         ElementKind::Region(region) => mount_region(region, id, scope, block),
         ElementKind::Canvas(draw) => mount_canvas(draw, id, runtime, block),
+        ElementKind::Svg { label, source } => mount_svg(label, source, id, runtime, block),
         ElementKind::Overlay(overlay) => return Some(mount_overlay(*overlay, id, runtime, block)),
         ElementKind::Rich(inlines) => mount_rich(inlines, id, scope, runtime, block),
         ElementKind::Unsupported(name) => ops::with(|ops| {
@@ -1612,6 +1613,52 @@ fn make_inline(ops: &mut Ops, inline: &Inline, ids: &mut Vec<u32>) -> u32 {
 /// Canvas 2D at the element's size (a ResizeObserver's) and the screen's
 /// pixel ratio, again as the size or what the drawing reads changes, and
 /// only when the commands differ from the last drawn.
+/// An `svg` view: its artwork drawn by the browser over the box
+/// (`__dom::svg_css`), positioned over it as a canvas's is, again as its
+/// source changes.
+fn mount_svg(
+    label: String,
+    mut source: Box<dyn FnMut() -> std::sync::Arc<zgx::svg::SvgData>>,
+    id: u32,
+    runtime: &Runtime,
+    block: &mut Block,
+) {
+    let art = ops::with(|ops| {
+        ops.op_str(ops::ATTR, id, "role");
+        ops.str("img");
+        ops.op_str(ops::ATTR, id, "aria-label");
+        ops.str(&label);
+        let art = block.node(ops);
+        ops.op(&[ops::CREATE, art, Tag::Div as u32]);
+        let class = sheet::plain(ops, "zcv");
+        ops.op(&[ops::CLASS, art, class]);
+        ops.op(&[ops::APPEND, id, art]);
+        let class = sheet::plain(ops, "zr");
+        ops.op(&[ops::CLASS_ADD, id, class]);
+        art
+    });
+    let mut last: Option<std::sync::Arc<zgx::svg::SvgData>> = None;
+    block.effect(art, runtime, move || {
+        let data = source();
+        if last.as_ref().is_some_and(|last| {
+            std::sync::Arc::ptr_eq(last, &data)
+                || (last.same_pixels(&data)
+                    && last.follows_text_color() == data.follows_text_color()
+                    && last.transform() == data.transform())
+        }) {
+            return;
+        }
+        let css = __dom::svg_css(&data);
+        let op = if __dom::svg_reads_color(&data) {
+            ops::STYLE_COLOR
+        } else {
+            ops::STYLE
+        };
+        ops::with(|ops| ops.op_str(op, art, &css));
+        last = Some(data);
+    });
+}
+
 fn mount_canvas(
     mut draw: Box<dyn FnMut((f32, f32)) -> zgx::canvas::Canvas>,
     id: u32,
