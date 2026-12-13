@@ -26,7 +26,8 @@ pub(super) struct AdvancedLayoutCache {
     /// a leaf's cached size by its known and available sizes alone.
     bases: (Option<f32>, Option<f32>),
     /// Whether a child was mapped with a size from what it holds
-    /// (`min-content` and the like): what the container measures first.
+    /// (`min-content` and the like, or a basis of its content): what the
+    /// container measures first, or apart (`compute_retained_sized`).
     content_sized: bool,
 }
 /// What a child's leaf style was mapped from: its style and the style of
@@ -497,9 +498,10 @@ impl Scene {
         bases: (Option<f32>, Option<f32>),
     ) {
         if cache.content_sized {
-            self.measure_content_widths(cache, ids, keys, bases);
+            self.size_by_content(cache, ids, keys, bases);
+        } else {
+            self.rebase(cache, ids, keys, bases);
         }
-        self.rebase(cache, ids, keys, bases);
         let root = cache.root;
         cache
             .tree
@@ -524,6 +526,133 @@ impl Scene {
                 }
             })
             .expect("retained tree is structurally valid");
+    }
+    /// `compute_retained`'s preparation of a container with a child sized by
+    /// what it holds (`content_sized`): those of `min-content` and the like
+    /// measured and sized by it, the bases rebased, and those of a basis of
+    /// their content given it (`set_content_basis`), so that taffy lays them
+    /// out as items of a basis and a minimum of so many pixels, with the
+    /// one measure every container has.
+    #[cold]
+    #[inline(never)]
+    fn size_by_content(
+        &mut self,
+        cache: &mut AdvancedLayoutCache,
+        ids: &[NodeId],
+        keys: &[t::NodeId],
+        bases: (Option<f32>, Option<f32>),
+    ) {
+        self.measure_content_widths(cache, ids, keys, bases);
+        self.rebase(cache, ids, keys, bases);
+        for (child, key) in ids.iter().zip(keys) {
+            let laid = self.laid_out_as(*child);
+            if self.basis_content(laid)
+                && let Some(row) = self.line_row(*child)
+                && self
+                    .node(laid)
+                    .style
+                    .layout_options
+                    .as_deref()
+                    .and_then(|o| o.basis)
+                    == Some(Length::Auto)
+            {
+                self.set_content_basis(cache, (*child, *key), laid, row, bases);
+            }
+        }
+    }
+    /// Give `child` (keyed `key`, laid out as `laid`), of a basis of its
+    /// content along its line (`row`: a row's), that basis in pixels, its
+    /// size along the line set aside: its max-content size, measured as
+    /// `measure_content_basis` measures. Its automatic minimum (no minimum
+    /// of its own, and not clipping) becomes its size measured with no room
+    /// along the line, no more than its own size (CSS's specified size
+    /// suggestion), which taffy, its size set aside, would otherwise take
+    /// from a measure of it with that size.
+    fn set_content_basis(
+        &mut self,
+        cache: &mut AdvancedLayoutCache,
+        (child, key): (NodeId, t::NodeId),
+        laid: NodeId,
+        row: bool,
+        bases: (Option<f32>, Option<f32>),
+    ) {
+        let style = &self.node(child).style;
+        let margin = style.margin;
+        let across = match row {
+            true => margin.top + margin.bottom,
+            false => margin.left + margin.right,
+        };
+        let own = match row {
+            true => style
+                .width
+                .or(style.width_percent.zip(bases.0).map(|(p, b)| p * b)),
+            false => style
+                .height
+                .or(style.height_percent.zip(bases.1).map(|(p, b)| p * b)),
+        };
+        let cross = match row {
+            true => bases.1,
+            false => bases.0,
+        };
+        // Measured as taffy measures an item for its base size: unbounded
+        // along the line, within the container across it.
+        let cross = cross.map(|c| (c - across).max(0.));
+        let probe = Constraints {
+            width: if row { None } else { cross },
+            height: if row { cross } else { None },
+            percent_width: bases.0,
+            percent_height: bases.1,
+            force_width: None,
+            force_height: None,
+        };
+        let main = |size: (f32, f32)| if row { size.0 } else { size.1 };
+        let basis = main(self.measure_content_basis(child, probe, row));
+        let held = cache.tree.style(key).expect("retained style");
+        let mut mapped = held.clone();
+        match row {
+            true => mapped.size.width = t::Dimension::auto(),
+            false => mapped.size.height = t::Dimension::auto(),
+        }
+        mapped.flex_basis = t::Dimension::length(basis);
+        if self.minimum_automatic(laid, row) {
+            let least = Constraints {
+                width: if row { Some(0.) } else { probe.width },
+                height: if row { probe.height } else { Some(0.) },
+                ..probe
+            };
+            let least = main(self.measure_content_basis(child, least, row));
+            let least = own.map_or(least, |own| least.min(own));
+            match row {
+                true => mapped.min_size.width = t::Dimension::length(least),
+                false => mapped.min_size.height = t::Dimension::length(least),
+            }
+        }
+        if &mapped != held {
+            cache
+                .tree
+                .set_style(key, mapped)
+                .expect("retained style update");
+        }
+    }
+    /// Whether `id` has CSS's automatic minimum along its line (`row`: a
+    /// row's): no minimum of its own, and not clipping.
+    fn minimum_automatic(&self, id: NodeId, row: bool) -> bool {
+        let style = &self.node(id).style;
+        let options = style.layout_options.as_deref();
+        let sizes = self.size_calcs(id);
+        let own = match row {
+            true => {
+                style.min_width.is_some()
+                    || options.is_some_and(|o| o.min_width.is_some())
+                    || sizes.is_some_and(|s| s.min_width.is_some())
+            }
+            false => {
+                style.min_height.is_some()
+                    || options.is_some_and(|o| o.min_height.is_some())
+                    || sizes.is_some_and(|s| s.min_height.is_some())
+            }
+        };
+        !own && !super::clips(style)
     }
     /// Where the root's in-flow children end along its main axis (`down`:
     /// a column's), with their margins and its padding: its size when
@@ -591,16 +720,29 @@ impl Scene {
     }
     /// Keep `parent`'s layout cache knowing whether a child takes a width
     /// from what it holds, as its child `id`'s sizes change.
-    pub(super) fn content_sizes_changed(&mut self, parent: NodeId) {
+    pub(super) fn content_sizes_changed(&mut self, mut parent: NodeId) {
+        // A contents parent's container lays the child out in its place.
+        while self.node(parent).contents()
+            && let Some(up) = self.node(parent).parent
+        {
+            parent = up;
+        }
         let ids = self.children_raw(self.node(parent)).clone();
         let sized = self.any_content_sized(&ids);
         if let Some(cache) = self.node_mut(parent).advanced_layout.as_deref_mut() {
             cache.content_sized = sized;
         }
     }
+    /// Whether `id` takes a size from what it holds, which its parent
+    /// measures first or apart (`compute_retained_sized`): a width of
+    /// `min-content` and the like, or a basis of its content (that of what
+    /// it lays out as, for a `contents` node).
+    fn content_sized(&self, id: NodeId) -> bool {
+        self.intrinsic_sized(id) || self.basis_content(self.laid_out_as(id))
+    }
     /// Whether `id` takes a width from what it holds (`min-content` and the
     /// like), which its parent measures first.
-    fn content_sized(&self, id: NodeId) -> bool {
+    fn intrinsic_sized(&self, id: NodeId) -> bool {
         self.size_calcs(id).is_some_and(|sizes| {
             [&sizes.width, &sizes.min_width, &sizes.max_width]
                 .into_iter()
@@ -625,7 +767,7 @@ impl Scene {
             ..Constraints::default()
         };
         for (child, key) in ids.iter().zip(keys) {
-            if !self.content_sized(*child) {
+            if !self.intrinsic_sized(*child) {
                 continue;
             }
             let least = self.min_content(*child, probe, true);
@@ -671,6 +813,70 @@ impl Scene {
         (node.style.max_width, node.style.layout_options) = saved_max;
         (node.measurement, node.alternates, node.sizes) = kept;
         width
+    }
+    /// `id` measured for its content as a flex item of a basis of `content`
+    /// (CSS `flex-basis: content`): its own size and largest size along the
+    /// line's main axis (`row`: a row's) set aside, as `max_content_width`
+    /// sets aside a width, so that it is what it holds (taffy's content-size
+    /// probe, which leaves a leaf's own size out). Its kept results are set aside with them, and so are those
+    /// of the box a contents node lays out as (its last child, measured
+    /// with its own style).
+    #[cold]
+    #[inline(never)]
+    fn measure_content_basis(&mut self, id: NodeId, probe: Constraints, row: bool) -> (f32, f32) {
+        let mut chain = vec![id];
+        let mut at = id;
+        while self.node(at).contents()
+            && let Some(last) = self.children_raw(self.node(at)).last().copied()
+        {
+            chain.push(last);
+            at = last;
+        }
+        let saved: Vec<_> = chain
+            .iter()
+            .map(|&id| {
+                let node = self.node_mut(id);
+                let style = &mut node.style;
+                let saved = (
+                    (style.width, style.width_percent, style.max_width),
+                    (style.height, style.height_percent, style.max_height),
+                    style.layout_options.clone(),
+                );
+                match row {
+                    true => {
+                        (style.width, style.width_percent, style.max_width) = (None, None, None)
+                    }
+                    false => {
+                        (style.height, style.height_percent, style.max_height) = (None, None, None)
+                    }
+                }
+                if let Some(options) = style.layout_options.as_mut() {
+                    let options = std::sync::Arc::make_mut(options);
+                    match row {
+                        true => options.max_width = None,
+                        false => options.max_height = None,
+                    }
+                }
+                let kept = (
+                    node.measurement.take(),
+                    std::mem::take(&mut node.alternates),
+                    std::mem::take(&mut node.sizes),
+                );
+                (saved, kept)
+            })
+            .collect();
+        let size = self.measure(id, probe);
+        for (&id, (saved, kept)) in chain.iter().zip(saved) {
+            let node = self.node_mut(id);
+            let style = &mut node.style;
+            (
+                (style.width, style.width_percent, style.max_width),
+                (style.height, style.height_percent, style.max_height),
+                style.layout_options,
+            ) = saved;
+            (node.measurement, node.alternates, node.sizes) = kept;
+        }
+        size
     }
     /// The sizes `ids` work out from the containing block, for new `bases`.
     #[cold]
@@ -844,6 +1050,29 @@ impl Scene {
         );
         true
     }
+    /// Whether `id`'s parent (past `contents` ones) lays it out in a flex
+    /// line along a row (`Some(true)`) or a column, as `style_with` maps
+    /// it; `None` out of a flex line.
+    fn line_row(&self, id: NodeId) -> Option<bool> {
+        let mut parent = self.node(id).parent?;
+        while self.node(parent).contents() {
+            parent = self.node(parent).parent?;
+        }
+        let node = self.node(parent);
+        let layout = match node.kind {
+            NodeKind::Container(layout) | NodeKind::Panel { layout, .. } => layout,
+            _ => return None,
+        };
+        match node.style.layout_options.as_deref().and_then(|o| o.display) {
+            Some(ViewDisplay::Grid | ViewDisplay::None) => None,
+            _ => Some(layout == Layout::Row),
+        }
+    }
+    /// Whether `id`'s basis is its content (`Styled::flex_basis_content`).
+    fn basis_content(&self, id: NodeId) -> bool {
+        self.size_calcs(id).is_some_and(|sizes| sizes.basis_content)
+    }
+
     /// Place `id` in its grid by name or line, if it has such a place.
     #[cold]
     #[inline(never)]

@@ -47,7 +47,7 @@ The types: `Color` is `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, `"rgb(…)"`, `"rgba
 | `direction` | `"row" \| "row_reverse" \| "column" \| "column_reverse"` | `column` (`row` in a row) | |
 | `grow` | `number` | `0` | share of the free space along the parent's axis |
 | `shrink` | `number` | `1` | share of an overflow given up; `0` means it never shrinks. It shrinks no further than its content needs unless `min_w`/`min_h` say otherwise |
-| `basis` | `Length` | its size | |
+| `basis` | `Length` or `"content"` | its size | its size along the parent's axis before growing or shrinking (CSS `flex-basis`); `"content"` starts from its content's size, not its `w` or `h` |
 | `flex_wrap`, `wrap_reverse` | `boolean` | `false` | wrap children onto lines |
 | `items` | `"start" \| "center" \| "end" \| "baseline" \| "stretch"` | `"stretch"` | children across the axis: stretched to the container's width (a column's) or height (a row's) unless they size themselves there, as in CSS |
 | `justify` | `"start" \| "center" \| "end" \| "between" \| "around" \| "evenly" \| "stretch"` | `"start"` | children along it |
