@@ -351,8 +351,9 @@ enum Event {
     ImagesDecoded,
     #[cfg(target_os = "linux")]
     NativeFiles(u64, crate::wayland_data::FileEvent),
-    /// The desktop's appearance settings changed (`linux_appearance`).
-    #[cfg(target_os = "linux")]
+    /// The desktop's appearance settings changed (`linux_appearance`;
+    /// on Windows `UISettings`' events, `system_colors::watch`).
+    #[cfg(any(target_os = "linux", windows))]
     AppearanceChanged,
     /// Native menu items were chosen (`NATIVE_MENU_CHOSEN`): carry them out.
     #[cfg(target_os = "macos")]
@@ -1486,7 +1487,7 @@ impl Application {
         let mut host = WindowManager {
             #[cfg(target_os = "linux")]
             native_data: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             appearance: None,
             _native_events: native_events,
             application_event: self.application_event,
@@ -5853,7 +5854,7 @@ impl Host {
             return;
         };
         let (dx, dy) = (self.cursor.0 - x, self.cursor.1 - y);
-        if dx.hypot(dy) <= self.context.ui.input.drag_threshold() {
+        if !zgx::input::past_drag_threshold(dx, dy, self.context.ui.input.drag_threshold()) {
             return;
         }
         self.title_press = None;
@@ -8527,6 +8528,8 @@ struct WindowManager {
     native_data: Option<crate::wayland_data::NativeData>,
     #[cfg(target_os = "linux")]
     appearance: Option<crate::linux_appearance::Watcher>,
+    #[cfg(windows)]
+    appearance: Option<crate::system_colors::Watcher>,
     _native_events: Option<crate::native_events::NativeApplicationEvents>,
     application_event: Option<ApplicationEventHandler>,
     quit_on_last_window_close: bool,
@@ -9373,6 +9376,15 @@ impl WindowManager {
                 let _ = proxy.send_event(Event::AppearanceChanged);
             });
         }
+        #[cfg(windows)]
+        if self.appearance.is_none() {
+            let proxy = std::sync::Mutex::new(self.factory.proxy.clone());
+            self.appearance = crate::system_colors::watch(move || {
+                if let Ok(proxy) = proxy.lock() {
+                    let _ = proxy.send_event(Event::AppearanceChanged);
+                }
+            });
+        }
         if self.factory.clipboard.borrow().is_none() {
             match crate::clipboard::Clipboard::new(
                 event_loop.owned_display_handle(),
@@ -9522,7 +9534,7 @@ impl WindowManager {
                     }
                 }
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Event::AppearanceChanged => {
                 for host in self.hosts.values_mut() {
                     crate::system_colors::sync(&host.context.ui);
@@ -13048,7 +13060,7 @@ mod tests {
         let manager = WindowManager {
             #[cfg(target_os = "linux")]
             native_data: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             appearance: None,
             _native_events: None,
             application_event: None,
@@ -14036,6 +14048,8 @@ mod tests {
             runtime: zgx::reactive::Runtime::new(),
         };
         let manager = WindowManager {
+            #[cfg(windows)]
+            appearance: None,
             _native_events: None,
             application_event: None,
             quit_on_last_window_close: true,

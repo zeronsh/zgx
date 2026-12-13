@@ -111,6 +111,21 @@ heard `ThemeChanged`, so its content kept its mode too.
    `scripts/windows_settings_smoke.py --both`: switched both ways while
    the window runs, its title bar and its content follow within a second.
 
+Under a contrast theme winit said light whatever the theme, Night sky's
+black window included, where Chrome takes `prefers-color-scheme` from the
+theme's window colour; and it asked for high contrast with a structure of
+no size.
+
+10. Under a contrast theme `should_use_dark_mode` is the theme's own: dark
+    where its window colour (`COLOR_WINDOW`) has a relative luminance under
+    0.33, as Chrome's `NativeThemeWin::CalculatePreferredColorScheme`
+    decides (`dark_mode::is_dark_window`); `SPI_GETHIGHCONTRAST` is given
+    `HIGHCONTRASTA`'s size (`src/platform_impl/windows/dark_mode.rs`).
+    Switched on or off, `WM_SETTINGCHANGE` reads it again as before.
+    Checked by `dark_mode::tests::a_contrast_theme_is_dark_by_its_window_colour`
+    and `a_contrast_theme_switched_on_is_dark_by_its_window` (CI's
+    windows job).
+
 ## Windows: `WindowEvent::Occluded`
 
 Windows has no event for a window being covered, and winit sent none, so a
