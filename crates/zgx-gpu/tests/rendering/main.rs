@@ -29,8 +29,6 @@ mod clip_inset;
 mod color_filters;
 #[path = "../continuous_corners.rs"]
 mod continuous_corners;
-#[path = "../corner_matches_appkit.rs"]
-mod corner_matches_appkit;
 #[path = "../corners_past_middle.rs"]
 mod corners_past_middle;
 #[path = "../decorations.rs"]
@@ -69,6 +67,8 @@ mod outlines;
 mod paint_order;
 #[path = "../rounded_clip.rs"]
 mod rounded_clip;
+#[path = "../rounded_corner_edge.rs"]
+mod rounded_corner_edge;
 #[path = "../shader_fill.rs"]
 mod shader_fill;
 #[path = "../shadow_tiles.rs"]
@@ -85,6 +85,8 @@ mod transforms;
 mod truncated_sizes;
 #[path = "../turned_layers.rs"]
 mod turned_layers;
+#[path = "../unblurred_shadow.rs"]
+mod unblurred_shadow;
 #[allow(clippy::module_inception)]
 #[path = "../view_painters.rs"]
 mod view_painters;
