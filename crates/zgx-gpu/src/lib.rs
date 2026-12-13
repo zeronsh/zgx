@@ -19969,6 +19969,18 @@ impl GpuRenderer {
     pub fn present(&mut self) -> Result<(), GpuError> {
         self.present_with_status().map(|_| ())
     }
+    /// Whether the window still can't be seen, asked of its swap chain
+    /// without drawing: after `PresentationStatus::Occluded`, when to draw
+    /// again. None where there is none of the renderer's own to ask.
+    pub fn presentation_occluded(&self) -> Option<bool> {
+        #[cfg(windows)]
+        {
+            let present = self.layer_present.as_ref()?;
+            present.chain.as_ref()?.occluded()
+        }
+        #[cfg(not(windows))]
+        None
+    }
     /// Present without discarding whether native acquisition skipped this frame.
     pub fn present_with_status(&mut self) -> Result<PresentationStatus, GpuError> {
         self.present_with_notify(|| {})

@@ -36,8 +36,9 @@ use windows::{
                     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
                 },
                 CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT,
-                DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
-                DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
+                DXGI_PRESENT_PARAMETERS, DXGI_PRESENT_TEST, DXGI_SCALING_STRETCH,
+                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+                DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
                 DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
                 DXGI_USAGE_SHADER_INPUT, IDXGIFactory2, IDXGISwapChain2, IDXGISwapChain3,
             },
@@ -441,6 +442,15 @@ impl Chain {
             presents.set(presents.get() + 1);
         }
         Ok(result != DXGI_STATUS_OCCLUDED)
+    }
+    /// Whether the window still can't be seen, asked without presenting
+    /// (`DXGI_PRESENT_TEST`, DXGI's way for a window that stopped drawing on
+    /// an occluded present to find when to start again). None when the test
+    /// itself failed.
+    pub fn occluded(&self) -> Option<bool> {
+        // SAFETY: A test present shows nothing and changes no buffer.
+        let result = unsafe { self.swap_chain.Present(0, DXGI_PRESENT_TEST) };
+        result.is_ok().then_some(result == DXGI_STATUS_OCCLUDED)
     }
     /// The chain made again, opaque unless `transparent`, the size it was,
     /// once every wrapper of its buffers was `release`d. The old one, and

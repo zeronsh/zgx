@@ -8001,6 +8001,23 @@ impl Host {
             &self.context.ui,
             std::time::Instant::now(),
         );
+        // A present found the window occluded, and nothing from the platform
+        // may say when it can be seen again (a display waking, a session
+        // unlocking, a window uncloaked): ask its swap chain, and draw once
+        // it can. Asked of nothing (a surface that can't be), a frame finds
+        // out, and the next ask waits longer.
+        let now = std::time::Instant::now();
+        if self.presentation.probe_due(now) && !self.native_occluded {
+            let renderer = self.renderer.as_ref();
+            let occluded = renderer.and_then(|renderer| renderer.presentation_occluded());
+            if occluded != Some(false) {
+                self.presentation.probe_again(now);
+            }
+            if occluded != Some(true) {
+                self.presentation.expose();
+                self.force = true;
+            }
+        }
         // Scene damage accumulates until the refresh paints it in one frame.
         // Do not let a timed interaction (`_due`) bypass `paced` while the
         // display link is running: that injected a second drawable 0.1 ms
