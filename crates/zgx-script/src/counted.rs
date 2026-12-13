@@ -47,6 +47,34 @@ impl Str {
             room.len()
         }))
     }
+    /// `text` added at its end where it is, if nothing else holds it and
+    /// its room has space (`Slice::room_of`: a string of `GROWN` bytes or
+    /// more has some): whether it was. A state's string a reply streams
+    /// into then grows as a `String` does, where a string made anew for
+    /// each token copied all it held each time.
+    pub(crate) fn push_in_place(&mut self, text: &str) -> bool {
+        let (len, more) = (self.0.len, text.len());
+        let Some(grown) = len.checked_add(more) else {
+            return false;
+        };
+        // The room `len` bytes were given holds `grown`: both its size.
+        if len < GROWN || Slice::<u8>::room_of(grown) != Slice::<u8>::room_of(len) {
+            return false;
+        }
+        let counts = self.0.counts();
+        if counts.strong.get() != 1 || counts.weak.get() != 1 {
+            return false;
+        }
+        // SAFETY: Held here alone; its room has `grown` bytes, the first
+        // `len` its text, which stay as they are, so the new ones are
+        // UTF-8 after them.
+        unsafe {
+            let end = self.0.at.as_ptr().add(len);
+            std::ptr::copy_nonoverlapping(text.as_ptr(), end, more);
+        }
+        self.0.len = grown;
+        true
+    }
     /// The same text as an `Rc<str>`: a copy of it.
     #[inline]
     pub fn rc(&self) -> Rc<str> {
@@ -254,6 +282,22 @@ struct Counts {
 }
 /// Where a slice's items begin, from its counts.
 const ITEMS_AT: usize = size_of::<Counts>();
+/// A string this long or longer is given room to grow in
+/// (`Slice::room_of`): a reply streaming into a state, a token at a time.
+pub(crate) const GROWN: usize = 4096;
+
+/// `Slice::room_of` for a string of [`GROWN`] bytes or more: out of line,
+/// so a short string is made and freed as it was.
+#[cold]
+#[inline(never)]
+fn grown_room(len: usize) -> usize {
+    let Some(power) = len.checked_next_power_of_two() else {
+        return len;
+    };
+    let step = power / 16;
+    len.checked_add(step - 1)
+        .map_or(len, |end| end & !(step - 1))
+}
 
 /// A slice shared, not copied, by each clone: zgx's own `Rc<[T]>`, its
 /// layout stated. A [`List`] and a [`Map`] are one.
@@ -286,9 +330,24 @@ impl<T> Slice<T> {
     /// Items start a whole number of them past the counts.
     const ALIGNED: () = assert!(align_of::<T>() <= align_of::<Counts>());
 
+    /// The items the room of a slice of `len` holds: `len`, but a string's
+    /// from [`GROWN`] bytes up, which is rounded up to the next of eight
+    /// sizes a doubling (an eighth of it at most to spare), so an append
+    /// within that size takes it where it is (`Str::push_in_place`) and
+    /// one past it copies it once into the next. Worked out from `len`
+    /// alone, by the slice's making and its freeing alike: any `len` within
+    /// a size has that size's room. (Nothing a module reads changes: its
+    /// text, length and count are where they were.)
+    #[inline(always)]
+    fn room_of(len: usize) -> usize {
+        if size_of::<T>() != 1 || len < GROWN {
+            return len;
+        }
+        grown_room(len)
+    }
     fn layout(len: usize) -> Layout {
         let () = Self::ALIGNED;
-        let items = Layout::array::<T>(len).expect("a slice's size");
+        let items = Layout::array::<T>(Self::room_of(len)).expect("a slice's size");
         Layout::new::<Counts>()
             .extend(items)
             .expect("a slice's size")
@@ -302,7 +361,7 @@ impl<T> Slice<T> {
         let align = align_of::<Counts>();
         // Its counts, its items, and up to a whole alignment: `layout`'s
         // own sum, with one check for a length no memory could hold.
-        let size = len
+        let size = Self::room_of(len)
             .checked_mul(size_of::<T>())
             .and_then(|items| items.checked_add(ITEMS_AT + align - 1))
             .map(|size| size & !(align - 1))
@@ -345,7 +404,7 @@ impl<T> Slice<T> {
         // with nothing left to check.
         unsafe {
             let align = align_of::<Counts>();
-            let size = (ITEMS_AT + len * size_of::<T>() + align - 1) & !(align - 1);
+            let size = (ITEMS_AT + Self::room_of(len) * size_of::<T>() + align - 1) & !(align - 1);
             let layout = Layout::from_size_align_unchecked(size, align);
             debug_assert!(layout == Self::layout(len));
             alloc::dealloc(at.as_ptr().cast::<u8>().sub(ITEMS_AT), layout);
@@ -763,6 +822,48 @@ mod tests {
         // SAFETY: Its count: held twice.
         assert_eq!(unsafe { *((words[0] - ITEMS_AT) as *const usize) }, 2);
         drop(again);
+    }
+
+    /// A string of `GROWN` bytes or more held once grows where it is, a few
+    /// copies a doubling rather than one an append, an eighth of it at most
+    /// to spare; its text, length and count where a module reads them.
+    /// Held twice, or weakly, or short, it doesn't: the other hold keeps
+    /// its text.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_long_string_held_once_grows_where_it_is() {
+        let mut want = "x".repeat(GROWN);
+        let mut text = Str::from(want.as_str());
+        let mut copies = 0;
+        for i in 0..20_000 {
+            let token = ["ab", "cde", "é", "\n"][i % 4];
+            want.push_str(token);
+            if !text.push_in_place(token) {
+                text = Str::joined(&text, token);
+                copies += 1;
+            }
+            let room = Slice::<u8>::room_of(text.len());
+            assert!(room >= text.len() && room - text.len() <= text.len() / 8);
+        }
+        assert_eq!(&*text, want);
+        assert!(copies < 40, "{copies} copies");
+        // SAFETY: Two words, its text's address and its length, its count
+        // `ITEMS_AT` before its text.
+        let words: [usize; 2] = unsafe { std::mem::transmute_copy(&text) };
+        assert_eq!(words, [text.as_ptr() as usize, want.len()]);
+        assert_eq!(unsafe { *((words[0] - ITEMS_AT) as *const usize) }, 1);
+        // Held twice, or weakly: it stays, and so does what the other holds.
+        let held = text.clone();
+        assert!(!text.push_in_place("z"));
+        assert_eq!(&*held, want);
+        drop(held);
+        let weak = Slice::downgrade(&text.0);
+        assert!(!text.push_in_place("z"));
+        drop(weak);
+        // Short: made to its length.
+        let mut short = Str::from("short");
+        assert!(!short.push_in_place("x"));
+        assert_eq!(Slice::<u8>::room_of(GROWN - 1), GROWN - 1);
     }
 
     #[test]
