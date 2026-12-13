@@ -923,6 +923,9 @@ impl<'a> Node<'a> {
             self.role(),
             Role::ComboBox
                 | Role::EditableComboBox
+                // zgx patch: a list's rows may be chosen, as a GtkListView's
+                // (ZGX_PATCH.md).
+                | Role::List
                 | Role::Grid
                 | Role::ListBox
                 | Role::ListGrid
