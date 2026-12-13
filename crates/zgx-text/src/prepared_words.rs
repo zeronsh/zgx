@@ -473,7 +473,8 @@ impl WordCache {
 /// cosmic-text's `inline_line_box` takes it for text holding no box: each
 /// glyph's run reaches its ascent and descent, each with half its line
 /// height's leading, above and below the shared baseline, and the line as
-/// far as any does. Apart from the loop placing glyphs: few texts mix sizes.
+/// far as any does, and its strut the run's reaching highest. Apart from
+/// the loop placing glyphs: few texts mix sizes.
 #[cold]
 #[inline(never)]
 fn css_line_box(
@@ -483,7 +484,7 @@ fn css_line_box(
     font_size: f32,
     line: &mut LayoutLine,
 ) {
-    let (mut above, mut below) = (0.0f32, 0.0f32);
+    let (mut above, mut below, mut strut) = (0.0f32, 0.0f32, [0.0f32; 2]);
     let last = end.0 + usize::from(end.1 != 0);
     for (i, (_, word)) in words.iter().enumerate().take(last).skip(start.0) {
         let all = &word.glyphs[..];
@@ -498,10 +499,14 @@ fn css_line_box(
             let (a, d) = (glyph.ascent * size, glyph.descent * size);
             let line_height = glyph.metrics_opt.map_or(a + d, |m| m.line_height);
             let half = (line_height - a - d) / 2.0;
+            if a + half > above || strut[1] == 0.0 {
+                strut = [a, line_height];
+            }
             above = above.max(a + half);
             below = below.max(d + half);
         }
     }
+    line.css = cosmic_text::CssStrut::new(strut[0], strut[1]);
     line.max_ascent = above;
     line.max_descent = below;
     line.line_height_opt = Some(above + below);
@@ -962,7 +967,7 @@ impl Words {
                     line_height_opt: None,
                     glyphs: Vec::new(),
                     decorations: Vec::new(),
-                    css_box: false,
+                    css: cosmic_text::CssStrut::NONE,
                 });
             }
             let line = &mut lines[made];
@@ -1012,7 +1017,7 @@ impl Words {
             line.w = w;
             line.max_ascent = max_ascent;
             line.max_descent = max_descent;
-            line.css_box = self.css;
+            line.css = cosmic_text::CssStrut::NONE;
             if self.css {
                 css_line_box(&self.words, start, end, font_size, line);
             }
@@ -1027,7 +1032,7 @@ impl Words {
                     line_height_opt: None,
                     glyphs: Vec::new(),
                     decorations: Vec::new(),
-                    css_box: false,
+                    css: cosmic_text::CssStrut::NONE,
                 });
             }
             let line = &mut lines[0];

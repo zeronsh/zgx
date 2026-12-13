@@ -83,3 +83,57 @@ fn a_larger_run_grows_its_line_as_css_and_a_selection_fills_it() {
         (10. + line) * SCALE
     );
 }
+
+/// The line's baseline is where Chrome lays it out at a device scale:
+/// Blink rounds each run's ascent and descent to device pixels and floors
+/// half its leading above, so 22 px Geist on a 28 px line (44.22 and 12.98
+/// device pixels at 2x, 57 in 56) reaches 43 above the baseline at 2x and
+/// 32 at 1.5x (33 and 10 in 42), where its ascent and half leading in
+/// points, scaled, put it at 43.62 and 32.72 and zgx's text a device pixel
+/// lower (Windows parity, `text_mixed_sizes`).
+#[test]
+fn a_larger_runs_baseline_is_chromes_at_a_device_scale() {
+    for (scale, above) in [(1., 22), (1.5, 32), (2., 43)] {
+        let (w, h) = ((W * scale) as u32, (H * scale) as u32);
+        let mut gpu = GpuRenderer::new(w, h).unwrap();
+        gpu.set_scale_factor(scale);
+        FontData::new(GEIST.to_vec())
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut ui = Ui::new(W, H);
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        ui.mount(
+            column().size(W, H).pt(10.).pl(10.).bg(rgb(0x000000)).child(
+                View::from(
+                    rich_text()
+                        .child(text_span("HH "))
+                        .child(text_span("HH").text_size(22.)),
+                )
+                .w(150.)
+                .font_family("Geist")
+                .text_size(14.)
+                .line_height(28.)
+                .text_color(rgb(0xffffff)),
+            ),
+        );
+        ui.prepare_frame();
+        ui.scene.borrow_mut().flush();
+        gpu.render(&ui.scene.borrow(), &[zgx::scene::Rect::new(0., 0., W, H)])
+            .unwrap();
+        let pixels = gpu.readback().unwrap();
+        // The H's flat foot stands on the baseline: its last row of ink is
+        // the one above it.
+        let inked: Vec<usize> = pixels
+            .chunks(w as usize * 4)
+            .enumerate()
+            .filter(|(_, row)| row.chunks(4).any(|p| p[1] > 128))
+            .map(|(y, _)| y)
+            .collect();
+        let top = (10. * scale) as usize;
+        assert_eq!(
+            *inked.last().unwrap() + 1 - top,
+            above,
+            "the baseline {above} device px below the line's top at {scale}x"
+        );
+    }
+}

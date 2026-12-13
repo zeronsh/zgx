@@ -3428,6 +3428,14 @@ mod tests {
     fn a_compact_is_no_larger() {
         assert_eq!(size_of::<Compact>(), 72);
     }
+    /// A laid-out line's size: every text keeps one per line, so a field
+    /// added is rest memory per line. A CSS line box's flag and strut
+    /// (`CssStrut`, two halves of a word) sit in what was its padding.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_layout_line_is_no_larger() {
+        assert_eq!(size_of::<cosmic_text::LayoutLine>(), 72);
+    }
     /// Where every word of a text sets one line height, its broken lines
     /// take that one without looking at their words: the size looking at
     /// each word gives, to the bit, at every width. A text in two families

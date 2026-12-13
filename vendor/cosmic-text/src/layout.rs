@@ -125,11 +125,62 @@ pub struct LayoutLine {
     pub glyphs: Vec<LayoutGlyph>,
     /// Text decoration spans covering ranges of glyphs
     pub decorations: Vec<DecorationSpan>,
-    /// zgx patch: a CSS line box (`inline_line_box`), whose baseline a
-    /// renderer keeps where layout put it; a line of text alone has its
-    /// strut in its own metrics (`LayoutRunIter::last_strut`). In the
-    /// line's padding: a line is no larger for it.
-    pub css_box: bool,
+    /// zgx patch: whether this is a CSS line box (`inline_line_box`), and
+    /// its strut (`css_strut`); a line of text alone has its strut in its
+    /// own metrics (`LayoutRunIter::last_strut`). In the line's padding: a
+    /// line is no larger for it.
+    pub css: CssStrut,
+}
+
+impl LayoutLine {
+    /// zgx patch: whether this is a CSS line box (`inline_line_box`).
+    #[inline]
+    pub fn css_box(&self) -> bool {
+        self.css != CssStrut::NONE
+    }
+
+    /// zgx patch: a CSS line box's strut, from which a renderer places its
+    /// baseline at its own scale: the ascent, descent and line height of
+    /// the run reaching highest above the baseline. Its descent is what
+    /// puts its ascent and half its leading at the line's `max_ascent`.
+    /// Zeros for a line holding an inline box, whose baseline stays where
+    /// layout put it.
+    #[inline]
+    pub fn css_strut(&self) -> [f32; 3] {
+        match self.css {
+            CssStrut::NONE | CssStrut::BOXED => [0.0; 3],
+            CssStrut([ascent, height]) => {
+                let (ascent, height) = (f32::from(ascent) / 64.0, f32::from(height) / 64.0);
+                [ascent, height + ascent - 2.0 * self.max_ascent, height]
+            }
+        }
+    }
+}
+
+/// zgx patch: a CSS line box's strut (`LayoutLine::css_strut`): the ascent
+/// and line height of the run reaching highest, in 64ths of a point, as a
+/// LayoutUnit holds a length (a set line height exactly). Two halves of a
+/// word, where a line has room left over beside its flag's byte.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CssStrut(pub [u16; 2]);
+
+impl CssStrut {
+    /// Not a CSS line box.
+    pub const NONE: Self = Self([0, 0]);
+    /// A CSS line box with no strut: it holds an inline box, or a run too
+    /// large to keep (a line height of 1024 points or more).
+    pub const BOXED: Self = Self([u16::MAX, u16::MAX]);
+
+    /// The strut of a run reaching `ascent` above its baseline in a line
+    /// `height` tall, both in points.
+    pub fn new(ascent: f32, height: f32) -> Self {
+        let (ascent, height) = ((ascent * 64.0).round(), (height * 64.0).round());
+        if (0.0..65535.0).contains(&ascent) && (1.0..65535.0).contains(&height) {
+            Self([ascent as u16, height as u16])
+        } else {
+            Self::BOXED
+        }
+    }
 }
 
 /// Wrapping mode
