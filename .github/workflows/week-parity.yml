@@ -1,0 +1,152 @@
+name: Week parity (scratch)
+# Scratch: NOW's scripts/parity/run.py driving WEEK START's and NOW's
+# chrome_parity binaries, with the noise floor, at 1x, 1.5x and 2x, on
+# Linux (the CI image, lavapipe, Chrome on SwiftShader) and Windows (WARP,
+# ANGLE on d3d11). Same Chrome for both trees.
+on:
+  push:
+    branches: [scratch/week-parity]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  PYTHONUTF8: "1"
+  CHROME_VERSION: "158.0.8127.107"
+  NOW_SHA: ed715d3fb556005caf540cad12128d3c067da87d
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container:
+      image: ghcr.io/zeronsh/zgx-ci-linux:d4919c88b452ef59
+      options: --shm-size 2g
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tree: start
+            sha: 69d7958566ceadafc314104bec014ce5c5bff013
+          - tree: now
+            sha: ed715d3fb556005caf540cad12128d3c067da87d
+    defaults:
+      run:
+        shell: bash
+    env:
+      XDG_RUNTIME_DIR: /tmp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.NOW_SHA }}
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          path: tree
+      - run: git config --global --add safe.directory '*'
+      # The CI image's patched Vulkan loader, as linux-setup puts it on the path.
+      - run: printf 'LD_LIBRARY_PATH=%s\n' "$ZGX_VULKAN_LOADER" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The software Vulkan adapter
+        run: |
+          vulkaninfo --summary > "$RUNNER_TEMP/vulkaninfo.txt" 2>&1 || true
+          grep -E 'deviceName|driverName|apiVersion' "$RUNNER_TEMP/vulkaninfo.txt" | head -6
+          grep -q llvmpipe "$RUNNER_TEMP/vulkaninfo.txt"
+      - name: Chrome for Testing's headless shell
+        run: |
+          chrome="$RUNNER_TEMP/cft"
+          mkdir -p "$chrome" "$RUNNER_TEMP/out"
+          curl -fsSLo "$RUNNER_TEMP/shell.zip" --retry 3 \
+            "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/linux64/chrome-headless-shell-linux64.zip"
+          unzip -q "$RUNNER_TEMP/shell.zip" -d "$chrome"
+          if ldd "$chrome/chrome-headless-shell-linux64/chrome-headless-shell" | grep "not found"; then exit 1; fi
+          "$chrome/chrome-headless-shell-linux64/chrome-headless-shell" --version | tee "$RUNNER_TEMP/out/chrome-version.txt"
+      - name: Build ${{ matrix.tree }}'s chrome_parity
+        id: build
+        continue-on-error: true
+        working-directory: tree
+        run: |
+          set -o pipefail
+          rustc --version | tee "$RUNNER_TEMP/out/rustc-version.txt"
+          cargo build -p zgx-gpu --example chrome_parity --locked 2>&1 | tee "$RUNNER_TEMP/out/build.log"
+      - name: Parity at 1x, 1.5x and 2x, with the noise floor
+        if: steps.build.outcome == 'success'
+        working-directory: tree
+        run: |
+          python3 "$GITHUB_WORKSPACE/harness/scripts/parity/run.py" \
+            --chrome "$RUNNER_TEMP/cft/chrome-headless-shell-linux64/chrome-headless-shell" \
+            --bin "$GITHUB_WORKSPACE/tree/target/debug/examples/chrome_parity" \
+            --out "$RUNNER_TEMP/out" --scales 1,1.5,2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parity-linux-${{ matrix.tree }}
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/out/report.json
+            ${{ runner.temp }}/out/scenes.tsv
+            ${{ runner.temp }}/out/*.html
+            ${{ runner.temp }}/out/*.txt
+            ${{ runner.temp }}/out/build.log
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tree: start
+            sha: 69d7958566ceadafc314104bec014ce5c5bff013
+          - tree: now
+            sha: ed715d3fb556005caf540cad12128d3c067da87d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.NOW_SHA }}
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          path: tree
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Chrome for Testing's headless shell
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\chrome-headless-shell.zip"
+          Invoke-WebRequest "https://storage.googleapis.com/chrome-for-testing-public/$env:CHROME_VERSION/win64/chrome-headless-shell-win64.zip" -OutFile $zip
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\cft"
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\out" | Out-Null
+          $v = (Get-Item "$env:RUNNER_TEMP\cft\chrome-headless-shell-win64\chrome-headless-shell.exe").VersionInfo.ProductVersion
+          "chrome-headless-shell $v" | Tee-Object -FilePath "$env:RUNNER_TEMP\out\chrome-version.txt"
+      - name: Build ${{ matrix.tree }}'s chrome_parity
+        id: build
+        continue-on-error: true
+        working-directory: tree
+        shell: bash
+        run: |
+          set -o pipefail
+          rustc --version | tee "$RUNNER_TEMP/out/rustc-version.txt"
+          cargo build -p zgx-gpu --example chrome_parity --locked 2>&1 | tee "$RUNNER_TEMP/out/build.log"
+      - name: Parity at 1x, 1.5x and 2x, with the noise floor
+        if: steps.build.outcome == 'success'
+        working-directory: tree
+        shell: pwsh
+        run: |
+          python "$env:GITHUB_WORKSPACE\harness\scripts\parity\run.py" --chrome "$env:RUNNER_TEMP\cft\chrome-headless-shell-win64\chrome-headless-shell.exe" --bin "$env:GITHUB_WORKSPACE\tree\target\debug\examples\chrome_parity.exe" --out "$env:RUNNER_TEMP\out" --scales 1,1.5,2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parity-windows-${{ matrix.tree }}
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/out/report.json
+            ${{ runner.temp }}/out/scenes.tsv
+            ${{ runner.temp }}/out/*.html
+            ${{ runner.temp }}/out/*.txt
+            ${{ runner.temp }}/out/build.log
