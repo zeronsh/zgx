@@ -127,6 +127,25 @@ ITSELF = False
 # What Chrome itself runs with besides the shell's flags: headless, and no
 # first-run dialogs.
 ITSELF_FLAGS = ["--headless=new", "--no-first-run", "--no-default-browser-check"]
+# The features Chrome for Testing turns on that change what the shell draws
+# here. Chrome itself runs with Chromium's field trial testing config
+# (chrome://version: "Variations Source field-trial-config"), the shell
+# without it. With these, the shell's pictures are Chrome itself's byte for
+# byte in every scene: Graphite drawing small paths from its atlas and
+# larger ones (from 32 device pixels) with MSAA (SVG edges), and images
+# decoded ahead at the size they're drawn (a downscaled image's filtering).
+# A feature's parameter goes inline: the shell ignores
+# --force-fieldtrial-params.
+# ZGX_PARITY_SHELL_FEATURES, comma separated, replaces this platform's list
+# (empty: none), to find them again for a new Chrome.
+SHELL_FEATURES = {
+    "Darwin": [
+        "SkiaGraphiteDrawListLayer",
+        "SkiaGraphiteSmallPathAtlas:min_path_size_for_msaa/32",
+        "SpeculativeImageDecodes",
+    ],
+    "Linux": ["SpeculativeImageDecodes"],
+}
 
 
 def screenshot(chrome, flags, page, shot, width, height, scale, profile):
@@ -324,9 +343,14 @@ def main():
         if args.dom:
             raise SystemExit("--dom takes the headless shell")
         COMMON_FLAGS.setdefault(platform.system(), []).extend(ITSELF_FLAGS)
-    elif platform.system() == "Darwin":
-        # Chrome itself has them already.
-        FAMILIES = cdp.mac_font_families()
+    else:
+        features = os.environ.get("ZGX_PARITY_SHELL_FEATURES")
+        features = features.split(",") if features is not None else SHELL_FEATURES.get(platform.system(), [])
+        if features := [f for f in features if f]:
+            COMMON_FLAGS.setdefault(platform.system(), []).append(f"--enable-features={','.join(features)}")
+        if platform.system() == "Darwin":
+            # Chrome itself has them already.
+            FAMILIES = cdp.mac_font_families()
     out = os.path.abspath(args.out or tempfile.mkdtemp(prefix="chrome-parity-"))
     gpu = GPU_FLAGS.get(platform.system(), []) if args.raster == "gpu" else SOFTWARE_FLAGS
     profile = tempfile.mkdtemp(prefix="chrome-parity-profile-")
