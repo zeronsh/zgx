@@ -95,6 +95,7 @@ fn entering_read_only_cancels_composition_once_and_preserves_undo_history() {
     let editor = ui.text_input(ui.root(), "Editor", value.clone(), 240., false);
     ui.prepare_frame();
     ui.input.focus(&ui.scene, Some(editor.node));
+    editor.set_selection(1, 1);
     ui.dispatch(InputEvent::Text("b".into()));
     ui.dispatch(InputEvent::ImePreedit {
         text: "中".into(),

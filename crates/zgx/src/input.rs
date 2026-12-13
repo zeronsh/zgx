@@ -935,6 +935,18 @@ impl ClickTracker {
         count
     }
 }
+/// What moves focus (`InputDispatcher::focus_cause`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FocusCause {
+    /// A program (`InputDispatcher::focus`), or zgx for it: focus given
+    /// back when a popup closes, a field focused once mounted.
+    #[default]
+    Program,
+    /// A press on it or inside it (`dispatch_press`).
+    Press,
+    /// Tab, Shift-Tab or an assistive technology (`navigate_focus`).
+    Navigation,
+}
 #[derive(Default)]
 struct State {
     /// Views that take keys while nothing is focused (`take_unfocused_keys`),
@@ -1056,9 +1068,9 @@ struct State {
     /// The last interaction was the pointer (a press), not the keyboard:
     /// what it focuses shows no focus ring (`focus_visible_now`).
     pointer_modality: bool,
-    /// Focus is moving by Tab or an assistive technology
-    /// (`navigate_focus`), not a press or a program.
-    navigating: bool,
+    /// What is moving focus now (`focus_cause`): a program unless a press
+    /// or Tab (or an assistive technology) is.
+    focusing: FocusCause,
     /// Tab stops at text fields and lists alone (`set_tab_reaches_text_only`).
     tab_text_only: bool,
     /// The node the pointer is locked to (`lock_pointer`): every pointer
@@ -2746,15 +2758,29 @@ impl InputDispatcher {
     /// (`focus_by_navigation`). Otherwise `focus`.
     #[doc(hidden)]
     pub fn navigate_focus(&self, scene: &Rc<RefCell<Scene>>, target: Option<NodeId>) -> bool {
-        struct Navigating<'a>(&'a RefCell<State>);
-        impl Drop for Navigating<'_> {
+        self.focus_for(FocusCause::Navigation, scene, target)
+    }
+    /// `focus`, as `cause` moves it (`focus_cause`).
+    fn focus_for(
+        &self,
+        cause: FocusCause,
+        scene: &Rc<RefCell<Scene>>,
+        target: Option<NodeId>,
+    ) -> bool {
+        let _focusing = self.focusing(cause);
+        self.focus(scene, target)
+    }
+    /// Focus moves by `cause` until what this returns is dropped, then by
+    /// what moved it before.
+    fn focusing(&self, cause: FocusCause) -> impl Drop + '_ {
+        struct Focusing<'a>(&'a RefCell<State>, FocusCause);
+        impl Drop for Focusing<'_> {
             fn drop(&mut self) {
-                self.0.borrow_mut().navigating = false;
+                self.0.borrow_mut().focusing = self.1;
             }
         }
-        self.state.borrow_mut().navigating = true;
-        let _navigating = Navigating(&self.state);
-        self.focus(scene, target)
+        let before = std::mem::replace(&mut self.state.borrow_mut().focusing, cause);
+        Focusing(&self.state, before)
     }
     /// Tab and Shift-Tab stop at text fields and lists alone (what takes
     /// text, a list box, tree or grid), as AppKit's do with macOS's keyboard
@@ -2794,10 +2820,18 @@ impl InputDispatcher {
     /// (`navigate_focus`): read by what takes it, in its `Focus` event.
     #[doc(hidden)]
     pub fn focus_by_navigation(&self) -> bool {
-        self.state.borrow().navigating
+        self.focus_cause() == FocusCause::Navigation
+    }
+    /// What is moving the focus now: read by what takes it, in its `Focus`
+    /// event.
+    pub(crate) fn focus_cause(&self) -> FocusCause {
+        self.state.borrow().focusing
     }
     /// Focus `target`, or clear focus with `None`. Returns false, changing
-    /// nothing, if `target` can't take focus.
+    /// nothing, if `target` can't take focus. A text field focused so does
+    /// as the platform's does for a program: on macOS and Linux it selects
+    /// its text; on Windows and the web it keeps its selection, its caret
+    /// at the start if it was never placed.
     pub fn focus(&self, scene: &Rc<RefCell<Scene>>, target: Option<NodeId>) -> bool {
         if target.is_some_and(|id| {
             !self.enabled(&scene.borrow(), id) || !self.options(id).is_some_and(|o| o.focusable)
@@ -3346,6 +3380,22 @@ impl InputDispatcher {
         {
             return result;
         }
+        if let InputEvent::PointerDown { .. } = event {
+            return self.dispatch_press(scene, event, modifiers);
+        }
+        self.dispatch_impl(scene, event, modifiers, true)
+    }
+    /// A press dispatched: whatever it focuses, the press does
+    /// (`FocusCause::Press`), its handlers' `focus` too (a context click on
+    /// a field), not a program.
+    #[inline(never)]
+    fn dispatch_press(
+        &self,
+        scene: &Rc<RefCell<Scene>>,
+        event: InputEvent,
+        modifiers: Option<Modifiers>,
+    ) -> DispatchResult {
+        let _pressing = self.focusing(FocusCause::Press);
         self.dispatch_impl(scene, event, modifiers, true)
     }
     fn dispatch_impl(
