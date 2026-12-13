@@ -1301,7 +1301,9 @@ impl View {
         self
     }
     /// Keep a scroll viewport at its end while its content grows, as long as
-    /// it was at the end (a chat transcript); scrolling away releases it.
+    /// it was at the end (a chat transcript); scrolling away releases it
+    /// until it is scrolled to the end again. Its content shrinking to where
+    /// it was left doesn't: that clamps it there.
     pub fn follow_end(mut self, follow: bool) -> Self {
         self.rare_mut().follow_end = Some(follow);
         self
@@ -10643,6 +10645,10 @@ fn mount_scroll(
     let wheel_size = size.clone();
     let wheel_extent = extent.clone();
     let wheel_offset = offset.clone();
+    // For `follow_end`: whether the view stays at its end as what it holds
+    // changes.
+    let pinned = std::rc::Rc::new(std::cell::Cell::new(true));
+    let wheel_pinned = pinned.clone();
     let weak = ui.downgrade();
     // `across`: the pointer was moved onto it, rather than it sliding under
     // the pointer (which moves hover, but no pointer).
@@ -10739,6 +10745,10 @@ fn mount_scroll(
             let limit =
                 (main_size(wheel_extent.get()) as f64 - main_size(wheel_size.get()) as f64).max(0.);
             let after = (before as f64 + delta as f64).clamp(0., limit) as f32;
+            // On at the end, even with nowhere further to go: it stays there.
+            if follow_end && delta > 0. && after as f64 >= limit - 0.5 {
+                wheel_pinned.set(true);
+            }
             if wheeled {
                 // The wheel's one axis is this view's now: nothing goes on,
                 // unless it's at its edge (and without Shift, says the wheel).
@@ -10762,10 +10772,12 @@ fn mount_scroll(
         }
     });
     let scene = ui.scene.clone();
-    // For `follow_end`: the position last applied, and whether it was the
-    // end. Only growth moves a pinned view; a new offset (a wheel, a script)
-    // is taken as it is and decides whether the view stays pinned.
-    let (applied, pinned) = (std::cell::Cell::new(0_f32), std::cell::Cell::new(true));
+    // For `follow_end`, the position last applied. A pinned view stays at its
+    // end; a new offset (a wheel, a script) is taken as it is, and it alone
+    // decides whether the view stays pinned. What it holds shrinking under a
+    // view left elsewhere clamps it, which isn't asking to follow: what comes
+    // in next leaves it there. With nowhere to scroll, it is at its end.
+    let applied = std::cell::Cell::new(0_f32);
     let sized_by_content = std::cell::Cell::new(false);
     // Whether a layout has sized it or what it holds: until one has, both
     // are nothing, and an offset it starts at (a page's `scrollTop` set
@@ -10782,9 +10794,10 @@ fn mount_scroll(
         }
         let limit = (main_size(held) - main_size((width, height))).max(0.);
         let requested = offset.get();
+        let moved = requested != applied.get();
         let position = if requested.is_nan() {
             0.
-        } else if follow_end && pinned.get() && requested == applied.get() {
+        } else if follow_end && pinned.get() && !moved {
             limit
         } else if measured.get() {
             requested.clamp(0., limit)
@@ -10793,7 +10806,9 @@ fn mount_scroll(
         };
         if follow_end {
             applied.set(position);
-            pinned.set(position >= limit - 0.5);
+            if moved || limit <= 0. {
+                pinned.set(position >= limit - 0.5);
+            }
         }
         if requested != position {
             offset.set(position);

@@ -913,6 +913,10 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
             let wheel_offset = offset.clone();
             let wheel_size = size.clone();
             let wheel_extent = extent.clone();
+            // A wheel down at the end, with nowhere further to go: a list
+            // anchored to its end stays there from here on.
+            let repin = Rc::new(Cell::new(false));
+            let wheel_repin = repin.clone();
             let weak = ui.downgrade();
             ui.on_event(root, false, move |cx| {
                 if cx.phase == EventPhase::Capture || cx.default_prevented() || ancestor {
@@ -942,9 +946,11 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         return;
                     }
                     let before = wheel_offset.get();
-                    let after = (before + delta_y)
-                        .max(0.0)
-                        .min((wheel_extent.get() - wheel_size.get().1).max(0.0));
+                    let limit = (wheel_extent.get() - wheel_size.get().1).max(0.0);
+                    let after = (before + delta_y).max(0.0).min(limit);
+                    if delta_y > 0. && limit - after <= 0.5 {
+                        wheel_repin.set(true);
+                    }
                     if before != after {
                         wheel_offset.set(after);
                         cx.scrolled(false);
@@ -1163,10 +1169,18 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     } else {
                         requested.clamp(0., limit)
                     };
+                    // Whether it was left at its end, which a move alone says:
+                    // rows shrinking up to a view left elsewhere clamp it
+                    // there, and that isn't asking to follow them. With
+                    // nowhere to scroll, it is at its end.
+                    let repinned = repin.replace(false);
+                    let stays = anchor
+                        .as_ref()
+                        .filter(|previous| requested == previous.position && limit > 0.)
+                        .map(|previous| previous.at_end || repinned);
                     if let Some(previous) = &anchor
                         && previous.revision != revision
-                        && requested == previous.position
-                        && previous.at_end
+                        && stays == Some(true)
                         && heights.end.get()
                     {
                         position = limit;
@@ -1331,7 +1345,9 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             position,
                             index,
                             within: (position - model.row_offset(index)).max(0.),
-                            at_end: limit - position <= 0.5,
+                            at_end: stays
+                                .filter(|_| target.is_none())
+                                .unwrap_or(limit - position <= 0.5),
                         }),
                         None if length == 0 => Some(Anchor {
                             revision,
