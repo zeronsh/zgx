@@ -1524,6 +1524,14 @@ impl View {
         self.children.push(child.into());
         self
     }
+    /// Its children, to add to in place: what a tree built from data (a C
+    /// app's) pushes each child into, where `child` would move this view
+    /// in and out for each.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn children_mut(&mut self) -> &mut Vec<View> {
+        &mut self.children
+    }
     /// Add `child` before the existing children (what an owner adds as an
     /// element's first child).
     #[doc(hidden)]
@@ -2245,6 +2253,45 @@ impl View {
     /// `accessible_label_when`; empty says none.
     pub fn description_when(mut self, description: impl FnMut() -> String + 'static) -> Self {
         self.accessibility_mut().description_when = Some(Box::new(description));
+        self
+    }
+    /// What this view controls (ARIA's `aria-controls`): the views of these
+    /// ids (`View::id`), as a tab controls its panel. Assistive technology
+    /// can go from it to them, and from them back. An id with no view
+    /// mounted, or none shown, is left out until there is.
+    ///
+    /// Set as the view's children close, with the regions of `child_when`:
+    /// an element's mount, which every view runs, keeps nothing of it.
+    #[doc(hidden)]
+    pub fn controls<I: Into<String>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
+        let ids: Box<[String]> = ids.into_iter().map(Into::into).collect();
+        if ids.is_empty() {
+            return self;
+        }
+        #[cfg(feature = "dom")]
+        {
+            self.accessibility_mut().controls = Some(ids.clone());
+            if __dom::DOM_ONLY {
+                return self;
+            }
+        }
+        self.rare_mut()
+            .conditional
+            .push(Box::new(move |ui: &mut Ui, parent, environment| {
+                // A scroll view's children go in its content, under its
+                // viewport: what controls is the view itself.
+                let scene = ui.scene.borrow();
+                let root = if scene.is_scroll_content(parent) {
+                    scene
+                        .parent(parent)
+                        .and_then(|viewport| scene.parent(viewport))
+                } else {
+                    Some(parent)
+                };
+                if let Some(root) = root {
+                    (ui.semantics.borrow_mut()).set_controls(root, ids, environment.registry);
+                }
+            }));
         self
     }
     /// Read after the name, as a hint (`aria-description`).
@@ -3885,7 +3932,7 @@ fn mount_ancestor_list(
     let size = crate::scene::Style {
         height: None,
         intrinsic_height: false,
-        ..scroll_default_size(false)
+        ..list_default_size()
     };
     let root = ui.container(parent, Layout::Overlay, size);
     ui.semantics
@@ -3893,12 +3940,14 @@ fn mount_ancestor_list(
         .set(root, SemanticNode::new(Role::ScrollView, ""));
     (root, region)
 }
-fn scroll_default_size(horizontal: bool) -> crate::scene::Style {
+/// A virtual list's size where nothing sizes it, 320 by 240: unlike a
+/// `scroll`, it is not as tall as what it holds, which would build every row.
+fn list_default_size() -> crate::scene::Style {
     crate::scene::Style {
         width: Some(320.),
-        height: (!horizontal).then_some(240.),
+        height: Some(240.),
         intrinsic_width: true,
-        intrinsic_height: !horizontal,
+        intrinsic_height: true,
         ..Default::default()
     }
 }
@@ -9201,9 +9250,11 @@ fn open_element(
             let mut defaults = Styles::new().overflow_hidden();
             defaults.merge(&view.styles);
             view.styles = defaults;
-            // 320 by 240 unless something sizes it: a parent stretching it
-            // across, `grow`, or its own `w`/`h` (which then hold).
-            let root = ui.container(parent, Layout::Overlay, scroll_default_size(horizontal));
+            // As large as what it holds unless something sizes it, as a CSS
+            // scroll container is: a parent stretching it across, its own
+            // `w`/`h`, or a line it shrinks in (it clips, so its automatic
+            // minimum is 0, and a growing scroll in a column fits).
+            let root = ui.container(parent, Layout::Overlay, Default::default());
             let mut semantics = SemanticNode::new(Role::ScrollView, "");
             semantics.scroll_axis = Some(if horizontal {
                 crate::semantics::ScrollAxis::Horizontal
@@ -9247,8 +9298,8 @@ fn open_element(
                 region = Some(built);
                 root
             } else {
-                // As a scroll view: 320 by 240 unless something sizes it (a
-                // parent stretching it across, `grow`, its own `w`/`h`).
+                // 320 by 240 unless something sizes it (a parent stretching
+                // it across, `grow`, its own `w`/`h`): `list_default_size`.
                 let mut defaults = Styles::new().overflow_hidden();
                 defaults.merge(&view.styles);
                 view.styles = defaults;
@@ -9262,7 +9313,7 @@ fn open_element(
                     rare.as_deref().is_some_and(|r| r.overscroll_contain),
                     rare.as_deref_mut().and_then(|r| r.edges.take()),
                 ));
-                let root = ui.container(parent, Layout::Overlay, scroll_default_size(false));
+                let root = ui.container(parent, Layout::Overlay, list_default_size());
                 ui.semantics
                     .borrow_mut()
                     .set(root, SemanticNode::new(Role::ScrollView, ""));
@@ -9622,6 +9673,7 @@ fn open_element(
             value,
             environment.typography.clone(),
             environment.services.get::<TaskRunner>(),
+            environment.services.get::<crate::frame::FrameClock>(),
         );
     }
     if let Some((value, range, step)) = slider_state {
@@ -9814,7 +9866,7 @@ fn open_element(
             },
             Default::default(),
         );
-        ui.scene.borrow_mut().set_scroll_copy(content, true);
+        ui.scene.borrow_mut().set_scroll_fits(root, content);
         scroll_layout_target.as_ref().unwrap().set(Some(content));
         (viewport, content)
     });
@@ -10772,18 +10824,17 @@ fn mount_scroll(
             true => scene.set_style(viewport, style),
             false => scene.set_style_within(viewport, style, root),
         }
+        // Across, what it holds fills the viewport; along the axis it
+        // scrolls, it is at least as long: the scene's, from the viewport's
+        // room (`scroll_content_style`), so an unsized scroll measures as
+        // large as what it holds, as a CSS scroll container does.
         let mut content_style = scene.style(content);
-        content_style.width = (!horizontal).then_some(width);
+        content_style.width = None;
         content_style.height = (horizontal && !fitted).then_some(height);
         content_style.height_percent = fitted.then_some(1.);
         content_style.flex_shrink = 0.;
-        // Along the axis it scrolls, what it holds is at least as long as
-        // the view, as a CSS scroll container lays its content out in all
-        // of its box: what grows, an auto margin or `justify` fills a view
-        // its content doesn't. (Its viewport's size is the view's, so this
-        // never sizes the view.)
-        content_style.min_width = horizontal.then_some(width);
-        content_style.min_height = (!horizontal).then_some(height);
+        content_style.min_width = None;
+        content_style.min_height = None;
         scene.set_style(content, content_style);
         let rtl = rtl_of(&scene);
         // Fitting (resized, or its content shrank), it can't scroll and
@@ -11092,15 +11143,19 @@ pub(crate) fn fitted_image_size(
 /// it covers.
 const SWEEP: std::time::Duration = std::time::Duration::from_millis(1400);
 const SWEEP_WIDTH: f32 = 0.3;
+/// The most frames a second it sweeps at: smooth across a bar, and half a
+/// fast display's.
+const SWEEP_RATE: f64 = 60.;
 /// A progress bar's fill: `value` of its width, or (NaN, "indeterminate")
 /// a stretch of it sweeping across while the work's size is unknown, as
-/// AppKit's and the web's do; still headless (no runner).
+/// AppKit's and the web's do (`sweep_progress`).
 fn mount_progress(
     ui: &mut Ui,
     root: NodeId,
     value: Signal<f32>,
     typography: Signal<Typography>,
     runner: Option<Rc<TaskRunner>>,
+    frames: Option<Rc<crate::frame::FrameClock>>,
 ) {
     use crate::scene::{Style, Transform};
     let size = ui.observe_content_size(root);
@@ -11120,9 +11175,9 @@ fn mount_progress(
     let theme = ui.theme_scope();
     let scene = ui.scene.clone();
     let semantics = ui.semantics.clone();
-    let sweeping: Rc<RefCell<Option<TaskToken>>> = Rc::default();
     // Where the sweep is, 0 to 1 across: a task moves it a frame at a time.
     let phase = ui.signal(0_f32);
+    sweep_progress(ui, root, value.clone(), phase.clone(), runner, frames);
     ui.bind(root, move || {
         let raw = value.get();
         let indeterminate = raw.is_nan();
@@ -11169,21 +11224,7 @@ fn mount_progress(
                     y: 0.,
                 },
             );
-            if sweeping.borrow().is_none()
-                && let Some(runner) = &runner
-            {
-                let (phase, start) = (phase.clone(), crate::clock::now());
-                *sweeping.borrow_mut() = Some(runner.spawn(Box::pin(async move {
-                    loop {
-                        crate::timer::sleep(std::time::Duration::from_millis(16)).await;
-                        let t = (crate::clock::since(start).as_secs_f32() / SWEEP.as_secs_f32())
-                            .fract();
-                        phase.set(t);
-                    }
-                })));
-            }
         } else {
-            sweeping.borrow_mut().take();
             scene.set_style(fill, geometry);
             // A translated full-size fill stays clipped to the content
             // viewport, so value-only updates change no layout. Right to
@@ -11200,6 +11241,53 @@ fn mount_progress(
         semantics.borrow_mut().update(root, |node| {
             node.numeric_value = (!indeterminate).then_some(normalized as f64)
         });
+    });
+}
+/// An indeterminate bar's sweep: `phase` stepped at the window's frames
+/// while the bar shows (on screen, its window presented), and otherwise no
+/// task and no frame asked for, so a window with one scrolled away, hidden
+/// or covered goes idle. Whether it shows is observed from its first
+/// indeterminate value: a bar that only ever knows its value observes
+/// nothing. Time runs from one start, so a bar shown again is where it
+/// would have been. Without a runner or a frame clock (headless) it stays
+/// where it starts.
+fn sweep_progress(
+    ui: &mut Ui,
+    root: NodeId,
+    value: Signal<f32>,
+    phase: Signal<f32>,
+    runner: Option<Rc<TaskRunner>>,
+    frames: Option<Rc<crate::frame::FrameClock>>,
+) {
+    let (Some(runner), Some(frames)) = (runner, frames) else {
+        return;
+    };
+    let weak = ui.downgrade();
+    let shows: RefCell<Option<(Signal<bool>, Signal<bool>)>> = RefCell::default();
+    let start = crate::clock::now();
+    let task: Rc<RefCell<Option<TaskToken>>> = Rc::default();
+    ui.retain(root, task.clone());
+    ui.bind(root, move || {
+        drop(task.borrow_mut().take());
+        if !value.get().is_nan() {
+            return;
+        }
+        let Some(ui) = weak.upgrade() else { return };
+        let (visible, presented) = shows
+            .borrow_mut()
+            .get_or_insert_with(|| (ui.observe_visibility(root), ui.observe_presentation()))
+            .clone();
+        if !(presented.get() && visible.get()) {
+            return;
+        }
+        let (phase, frames) = (phase.clone(), crate::frame::FrameClock::clone(&frames));
+        *task.borrow_mut() = Some(runner.spawn(Box::pin(async move {
+            loop {
+                frames.next().max_rate(SWEEP_RATE).await;
+                let t = crate::clock::since(start).as_secs_f32() / SWEEP.as_secs_f32();
+                phase.set(t.fract());
+            }
+        })));
     });
 }
 /// The value a slider's `event` moves it to from `now`, within `min` and
@@ -11524,6 +11612,10 @@ pub(crate) struct Accessibility {
     /// `View::adjustable`: what moves a custom slider (boxed: few views
     /// have one).
     adjust: Option<Box<Adjust>>,
+    /// `View::controls`'s ids, for the DOM's `aria-controls` (a native
+    /// mount sets them with the view's regions).
+    #[cfg(feature = "dom")]
+    pub(crate) controls: Option<Box<[String]>>,
 }
 impl Accessibility {
     /// `Rare::merge_into`'s part for assistive technology: what the outer
@@ -11580,6 +11672,10 @@ impl Accessibility {
         if outer.adjust.is_some() {
             inner.adjust = outer.adjust;
         }
+        #[cfg(feature = "dom")]
+        if outer.controls.is_some() {
+            inner.controls = outer.controls;
+        }
     }
 }
 /// What moves a custom slider or spin button (`View::adjustable`): its
@@ -11634,6 +11730,8 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
         label,
         label_optional,
         adjust,
+        #[cfg(feature = "dom")]
+            controls: _,
     } = accessibility;
     // Composite widgets keep one Tab stop, as a browser's do.
     let focus_group = focus_group.or(match role {
