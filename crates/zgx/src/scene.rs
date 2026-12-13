@@ -1252,11 +1252,17 @@ impl Effects {
     /// filters a group: applied to each primitive before they blend (as a
     /// filter keeping colours in range is, exactly), a translucent one over
     /// another would clamp apart from it and its overlap show.
-    /// The four compared at once on x86-64 (SSE2, its baseline): every
-    /// effects write asks (`Scene::filter_changing`), an animation's every
-    /// frame.
     #[inline]
     pub fn paints_layer(&self) -> bool {
+        self.layer_filters() != 0
+    }
+    /// The filters that paint it as a layer (`paints_layer`), a bit each:
+    /// content blur, brightness, contrast, saturation. A node keeps them
+    /// (`Node::FILTERS`), and an effects write compares them with its own
+    /// (`Scene::filter_changing`), an animation's every frame: on x86-64
+    /// (SSE2, its baseline) the four at once.
+    #[inline]
+    pub(crate) fn layer_filters(&self) -> u8 {
         #[cfg(target_arch = "x86_64")]
         {
             use core::arch::x86_64::*;
@@ -1268,15 +1274,15 @@ impl Effects {
                     self.contrast,
                     self.saturate,
                 );
-                _mm_movemask_ps(_mm_cmpgt_ps(filters, _mm_setr_ps(0., 1., 1., 1.))) != 0
+                _mm_movemask_ps(_mm_cmpgt_ps(filters, _mm_setr_ps(0., 1., 1., 1.))) as u8
             }
         }
         #[cfg(not(target_arch = "x86_64"))]
         {
-            self.filter_blur > 0.
-                || self.brightness > 1.
-                || self.contrast > 1.
-                || self.saturate > 1.
+            u8::from(self.filter_blur > 0.)
+                | u8::from(self.brightness > 1.) << 1
+                | u8::from(self.contrast > 1.) << 2
+                | u8::from(self.saturate > 1.) << 3
         }
     }
 }
@@ -2295,10 +2301,10 @@ struct Node {
     /// Its layer shader and clip of children at its corners (`PaintFlags`).
     paint_flags: PaintFlags,
     /// What makes it a layer, as bits: a mask, a layer shader or a blend
-    /// mode (`Node::LAYERED`, `relayer`), and its effects (`Node::FILTERED`,
-    /// `Effects::paints_layer`, kept as they are written: `filter_changing`).
-    /// `effect_layer` asks every node walked: one test, not four of its
-    /// effects and three of the rest.
+    /// mode (`Node::LAYERED`, `relayer`), and its effects' filters
+    /// (`Node::FILTERS`, `Effects::layer_filters`, kept as they are written:
+    /// `filter_changing`). `effect_layer` asks every node walked: one test,
+    /// not four of its effects and three of the rest.
     layers: u8,
     /// How it mixes with its backdrop (`Scene::set_blend`): a layer unless
     /// `Normal`.
@@ -2770,16 +2776,16 @@ impl Node {
     /// Whether it composites through a content blur or a colour filter
     /// (`Effects::paints_layer`).
     fn filtered(&self) -> bool {
-        self.layers & Self::FILTERED != 0
+        self.layers & Self::FILTERS != 0
     }
     /// Whether a mask, a layer shader or a blend mode (or a text gradient or
     /// drop shadow) makes it a layer (`relayer`).
     fn layered(&self) -> bool {
         self.layers & Self::LAYERED != 0
     }
-    /// `layers`' bits.
-    const LAYERED: u8 = 1;
-    const FILTERED: u8 = 2;
+    /// `layers`' bits: its filters (`Effects::layer_filters`), the low four.
+    const FILTERS: u8 = 0b1111;
+    const LAYERED: u8 = 0b1_0000;
     /// Whether it paints as a layer for an effect on its content: a content
     /// blur or colour filter, a mask, a layer shader or a blend mode.
     fn effect_layer(&self) -> bool {
@@ -2793,7 +2799,7 @@ impl Node {
             || self.layer_shaded()
             || self.blend != BlendMode::Normal
             || extra;
-        self.layers = (self.layers & !Self::LAYERED) | u8::from(layered);
+        self.layers = (self.layers & !Self::LAYERED) | u8::from(layered) << 4;
     }
     fn set_local(&mut self, transform: LocalTransform) {
         match &mut self.local {
@@ -12014,13 +12020,19 @@ impl Scene {
             self.blur_nodes.retain(|entry| *entry != id);
         }
     }
-    /// Bookkeeping between a node's old damage and its new effects.
+    /// Bookkeeping between a node's old damage and its new effects. The
+    /// filters kept and written compared whole (an xor): the same ones, as
+    /// nearly every write's are, take one test.
     #[inline(always)]
     fn filter_changing(&mut self, id: NodeId, effects: &Effects) {
-        let filter = effects.paints_layer();
-        let old_filter = self.node(id).filtered();
-        if old_filter != filter {
-            self.node_mut(id).layers ^= Node::FILTERED;
+        let filters = effects.layer_filters();
+        let layers = self.node(id).layers;
+        if (layers ^ filters) & Node::FILTERS != 0 {
+            self.node_mut(id).layers = (layers & !Node::FILTERS) | filters;
+            let old_filter = layers & Node::FILTERS != 0;
+            if old_filter == (filters != 0) {
+                return;
+            }
             if old_filter {
                 self.filtered.set(self.filtered.get() - 1);
             } else {
@@ -22050,6 +22062,9 @@ mod tests {
                         };
                         let rule = blur > 0. || b > 1. || c > 1. || s > 1.;
                         assert_eq!(effects.paints_layer(), rule, "{effects:?}");
+                        let bits = [blur > 0., b > 1., c > 1., s > 1.];
+                        let filters = (0..4).fold(0, |all, i| all | u8::from(bits[i]) << i);
+                        assert_eq!(effects.layer_filters(), filters, "{effects:?}");
                     }
                 }
             }
@@ -27924,6 +27939,52 @@ mod nonfinite_effect_tests {
             && p.effects.filter_blur.is_finite()));
         assert!(scene.blur_nodes.is_empty());
         assert_eq!(scene.filtered.get(), 0);
+    }
+    /// A node is counted filtered once, whichever of its filters paint it
+    /// as a layer and however they change between them.
+    #[test]
+    fn filters_changing_among_themselves_count_once() {
+        let mut scene = Scene::new(100., 100.);
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Rect(Color(255, 0, 0, 255)),
+            Style {
+                width: Some(50.),
+                height: Some(50.),
+                ..Default::default()
+            },
+        );
+        scene.flush();
+        let with = |filter_blur, brightness, saturate| Effects {
+            filter_blur,
+            brightness,
+            saturate,
+            ..Effects::default()
+        };
+        for (i, (effects, filtered)) in [
+            (with(2., 1., 1.), true),
+            (with(2., 1.5, 1.), true),
+            (with(0., 1.5, 1.), true),
+            (with(0., 1.5, 2.), true),
+            (with(0., 0.5, 2.), true),
+            (with(0., 0.5, 1.), false),
+            (with(0., 2., 1.), true),
+            (Effects::default(), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Both writers: effects alone, and moved and faded at once.
+            match i % 2 {
+                0 => scene.set_effects(node, effects),
+                _ => {
+                    scene.set_transform_and_effects(node, Transform { x: i as f32, y: 0. }, effects)
+                }
+            }
+            assert_eq!(scene.node(node).filtered(), filtered, "{effects:?}");
+            assert_eq!(scene.filtered.get(), usize::from(filtered), "{effects:?}");
+            scene.flush();
+        }
     }
     #[test]
     fn opacity_infinities_keep_clamped_endpoints_and_invalid_filters_remove_blur_tracking() {
