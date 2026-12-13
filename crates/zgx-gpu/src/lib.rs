@@ -3756,6 +3756,36 @@ struct SlotRecord {
     region: [f32; 4],
     owner: [u32; 4],
 }
+/// The window's last backdrop blur, left in the blur atlas by its passes
+/// (`GpuRenderer::blur_kept`): what it was worked out from, to tell a later
+/// frame whose would be the same.
+#[derive(Default)]
+struct KeptBlur {
+    /// The atlas's writes once its passes ran (`GpuRenderer::blur_writes`).
+    writes: u64,
+    /// How many quads lay beneath it, and the first, middle and last: a
+    /// glance, before `quads` are compared.
+    glance: Option<(usize, [Quad; 3])>,
+    /// Whether what follows is the frame's that wrote the atlas.
+    whole: bool,
+    /// The quads beneath it, and the draws they and the fade's bands made
+    /// (shading, source, clip, quads).
+    quads: Vec<Quad>,
+    draws: Vec<(Shading, TextureSource, [u32; 4], u32, u32)>,
+    /// The fade's bands' quads (bands.rs), drawn into their textures.
+    faded: Vec<Vec<Quad>>,
+    /// Its plan's records and slots, as the passes read them.
+    plan: Vec<u8>,
+}
+/// `plan`'s records and slots, and each slot's texels, as bytes.
+fn plan_bytes(plan: &BlurPlan) -> Vec<u8> {
+    let mut bytes = bytemuck::cast_slice::<BlurRecord, u8>(&plan.blurs).to_vec();
+    for (record, (w, h), blurred) in &plan.slots {
+        bytes.extend_from_slice(bytemuck::bytes_of(record));
+        bytes.extend_from_slice(&[*w, *h, u32::from(*blurred)].map(u32::to_le_bytes).concat());
+    }
+    bytes
+}
 /// A batch of backdrop filters planned for the atlas (`GpuRenderer::plan_blur`).
 struct BlurPlan {
     blurs: Vec<BlurRecord>,
@@ -6255,6 +6285,12 @@ pub struct GpuRenderer {
     blur_pipelines: Option<BlurPipelines>,
     /// Backdrop blur scratch, shared by the window and every isolated layer.
     blur_scratch: Option<BlurScratch>,
+    /// Writes to the blur atlas: each batch's passes, and each time it is
+    /// made anew. `kept_blur` holds only while none follows its own.
+    blur_writes: u64,
+    /// The window's last backdrop blur, left in the atlas, and what it was
+    /// worked out from (`blur_kept`).
+    kept_blur: Box<KeptBlur>,
     /// Twice the blur atlas's extent, where a batch has a factor-8 slot: its
     /// reduce's first half (`plan_halves`, `halves_pass`).
     blur_halves: Option<wgpu::Texture>,
@@ -7531,6 +7567,8 @@ impl GpuRenderer {
             // As if last recycled long ago: the first fill recycles.
             atlas_recycled_at: 0_u64.wrapping_sub(ATLAS_THRASH_FRAMES),
             blur_scratch: None,
+            blur_writes: 0,
+            kept_blur: Box::default(),
             blur_halves: None,
             effects: None,
             effect_pipelines: None,
@@ -13987,6 +14025,17 @@ impl GpuRenderer {
             .iter()
             .map(|(_, members)| self.plan_blur(&batch_filters(&draws, &regions, members)))
             .collect();
+        // Its blur as the last frame left it in the atlas: drawn back alone.
+        let kept_blur = batches.len() == 1
+            && self.blur_kept(
+                &quads,
+                &draws,
+                &bands,
+                &batches,
+                plans[0].as_ref(),
+                &stats,
+                catch_up.is_none() && effect_jobs.is_empty() && reads.is_empty(),
+            );
         let bytes: &[u8] = bytemuck::cast_slice(&quads);
         let align = self.storage_align;
         // Each part at an aligned offset in the buffer.
@@ -14320,7 +14369,8 @@ impl GpuRenderer {
                             .as_ref()
                             .zip(ranges[batch])
                             .and_then(|(plan, ranges)| {
-                                self.blur(&mut encoder, plan, &vertices, ranges, &mut stats)
+                                let kept = kept_blur;
+                                self.blur(&mut encoder, plan, &vertices, ranges, kept, &mut stats)
                             });
                 }
                 (at, None) => {
@@ -14431,6 +14481,18 @@ impl GpuRenderer {
                 Some((plan, slots, rects, halved))
             })
             .collect();
+        // Its blur as the last frame left it in the atlas: drawn back alone.
+        let kept_blur = batches.len() == 1
+            && self.blur_kept(
+                &quads,
+                &draws,
+                bands,
+                batches,
+                plans[0].as_ref().map(|plan| &plan.0),
+                &stats,
+                catch_up.is_none() && effect_jobs.is_empty(),
+            );
+        let mut blurs_written = 0;
         let committed = {
             let frame = self
                 .metal_frame
@@ -14604,25 +14666,28 @@ impl GpuRenderer {
                     blurs: bytemuck::cast_slice(&plan.blurs),
                     slots: bytemuck::cast_slice(slots),
                 };
-                let blur = blur_atlas.as_ref().expect("planned");
-                let halves = (blur_halves.as_ref())
-                    .filter(|_| halved.iter().any(Option::is_some))
-                    .map(|halves| (&**halves, &halved[..]));
-                pass.blur(
-                    frame,
-                    &target,
-                    [&blur[0], &blur[1]],
-                    halves,
-                    &records,
-                    rects,
-                );
-                pass.resume(&target);
-                pass.texture(&atlas);
-                sampled = TextureSource::Atlas;
-                stats.draw_calls += 3 * rects.iter().filter(|r| r.2 > 0 && r.3 > 0).count();
-                stats.render_passes += 4 + usize::from(halves.is_some());
-                stats.draw_calls += halved.iter().flatten().count();
-                stats.blur_passes += 3;
+                if !kept_blur {
+                    let blur = blur_atlas.as_ref().expect("planned");
+                    let halves = (blur_halves.as_ref())
+                        .filter(|_| halved.iter().any(Option::is_some))
+                        .map(|halves| (&**halves, &halved[..]));
+                    pass.blur(
+                        frame,
+                        &target,
+                        [&blur[0], &blur[1]],
+                        halves,
+                        &records,
+                        rects,
+                    );
+                    pass.resume(&target);
+                    pass.texture(&atlas);
+                    sampled = TextureSource::Atlas;
+                    stats.draw_calls += 3 * rects.iter().filter(|r| r.2 > 0 && r.3 > 0).count();
+                    stats.render_passes += 4 + usize::from(halves.is_some());
+                    stats.draw_calls += halved.iter().flatten().count();
+                    stats.blur_passes += 3;
+                    blurs_written += 1;
+                }
                 blurred = Some((plan, slots, rects, halved));
                 from = end;
             }
@@ -14664,6 +14729,7 @@ impl GpuRenderer {
             )
         };
         *self.metal_inflight.get_mut() = Some(committed);
+        self.blur_writes += blurs_written;
         self.metal_frames += 1;
         stats.render_passes += 1;
         self.fresh = false;
@@ -16403,6 +16469,106 @@ impl GpuRenderer {
         }
         true
     }
+    /// Whether this frame's one batch of backdrop filters (`batches`,
+    /// `plan`) would blur what the last frame's did into the atlas, still
+    /// there: the same plan over the same quads and draws beneath it (`fade`
+    /// the bands' too), with nothing they sample drawn anew this frame
+    /// (`quiet`, and `stats`' uploads, repaints and copies) and nothing
+    /// written to the atlas since. Then its passes can go: what it mixes
+    /// over the target is in the atlas. A window's frame only, glanced at
+    /// first (how many quads lie beneath, and three of them) so a frame
+    /// that scrolls what lies beneath pays next to nothing for asking.
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn blur_kept(
+        &mut self,
+        quads: &[Quad],
+        draws: &[Draw],
+        fade: &[bands::BandPhase<'_>],
+        batches: &[(usize, Vec<usize>)],
+        plan: Option<&BlurPlan>,
+        stats: &GpuStats,
+        quiet: bool,
+    ) -> bool {
+        let kept = &mut *self.kept_blur;
+        let (Some(plan), [(at, _)]) = (plan, batches) else {
+            kept.whole = false;
+            return false;
+        };
+        let end = draws
+            .get(*at)
+            .map_or(quads.len(), |draw| draw.start as usize);
+        let glance = (end > 0).then(|| (end, [quads[0], quads[end / 2], quads[end - 1]]));
+        let quiet = quiet
+            && !self.in_layer
+            && self.backdrop.is_none()
+            && stats.image_uploads == 0
+            && stats.native_surface_imports == 0
+            && stats.native_surface_conversions == 0
+            && stats.canvas_rasterizations == 0
+            && stats.svg_rasterizations == 0
+            && stats.layer_repaints == 0
+            && stats.layer_partial_repaints == 0
+            && stats.scroll_copies == 0
+            && stats.effect_passes == 0
+            && !self.views.as_deref().is_some_and(viewport::Views::drew);
+        let seen = |a: &Option<(usize, [Quad; 3])>, b: &Option<(usize, [Quad; 3])>| match (a, b) {
+            (Some((n, a)), Some((m, b))) => {
+                n == m && bytemuck::bytes_of(a) == bytemuck::bytes_of(b)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !quiet || !seen(&kept.glance, &glance) {
+            kept.glance = glance;
+            kept.whole = false;
+            return false;
+        }
+        let meta = |draw: &Draw| {
+            (
+                draw.shading,
+                draw.source,
+                [draw.clip.x, draw.clip.y, draw.clip.width, draw.clip.height].map(f32::to_bits),
+                draw.start,
+                draw.end,
+            )
+        };
+        let faded = fade.iter().flat_map(|band| &band.draws);
+        let same = kept.whole
+            && kept.writes == self.blur_writes
+            && bytemuck::cast_slice::<Quad, u8>(&kept.quads)
+                == bytemuck::cast_slice::<Quad, u8>(&quads[..end])
+            && kept
+                .draws
+                .iter()
+                .copied()
+                .eq(draws[..*at].iter().chain(faded.clone()).map(meta))
+            && kept.faded.len() == fade.iter().map(|band| band.draws.len()).sum::<usize>()
+            && kept.faded.iter().zip(faded.clone()).all(|(kept, draw)| {
+                bytemuck::cast_slice::<Quad, u8>(kept)
+                    == bytemuck::cast_slice::<Quad, u8>(
+                        &quads[draw.start as usize..draw.end as usize],
+                    )
+            })
+            && kept.plan[..] == plan_bytes(plan)[..];
+        if same {
+            return true;
+        }
+        // Noted as its passes are about to leave it in the atlas.
+        kept.quads.clear();
+        kept.quads.extend_from_slice(&quads[..end]);
+        kept.draws.clear();
+        kept.draws
+            .extend(draws[..*at].iter().chain(faded.clone()).map(meta));
+        kept.faded = faded
+            .map(|draw| quads[draw.start as usize..draw.end as usize].to_vec())
+            .collect();
+        kept.plan = plan_bytes(plan);
+        kept.writes = self.blur_writes + 1;
+        kept.whole = true;
+        false
+    }
     /// Plan a batch of backdrop filters (see blur.wgsl): each one's levels
     /// as slots of the atlas, packed, the atlas grown to hold them.
     fn plan_blur(&mut self, filters: &[Filter]) -> Option<BlurPlan> {
@@ -16595,7 +16761,10 @@ impl GpuRenderer {
         // Its views and groups kept while its atlas is.
         self.blur_scratch = Some(match kept {
             Some(kept) if kept.atlas == atlas => kept,
-            _ => BlurScratch::new(atlas),
+            _ => {
+                self.blur_writes += 1;
+                BlurScratch::new(atlas)
+            }
         });
         Some(BlurPlan {
             blurs,
@@ -16668,6 +16837,7 @@ impl GpuRenderer {
         plan: &BlurPlan,
         buffer: &wgpu::Buffer,
         ranges: [(u64, u64); 2],
+        kept: bool,
         stats: &mut GpuStats,
     ) -> Option<VerticalBlur> {
         let BlurPlan {
@@ -16701,7 +16871,12 @@ impl GpuRenderer {
                 "blur reduce",
                 &pipelines.reduce,
                 // After a factor-8 batch's halves pass, reading them.
-                halves_pass(encoder, pipelines, halves, slots, groups, &offsets, stats),
+                match kept {
+                    true => &groups.from_source,
+                    false => {
+                        halves_pass(encoder, pipelines, halves, slots, groups, &offsets, stats)
+                    }
+                },
                 &views[0],
                 backdrop.is_some(),
                 false,
@@ -16723,7 +16898,13 @@ impl GpuRenderer {
                 copies,
             ),
         ];
-        for (label, pipeline, group, target, blurred_only, keep) in &passes {
+        // Kept from the last frame (`blur_kept`): what they would draw is
+        // in the atlas.
+        let passes = match kept {
+            true => &passes[..0],
+            false => &passes[..],
+        };
+        for (label, pipeline, group, target, blurred_only, keep) in passes {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -16754,7 +16935,8 @@ impl GpuRenderer {
         }
         stats.render_passes += passes.len();
         stats.blur_passes += passes.len();
-        if backdrop.is_some() && copies {
+        self.blur_writes += u64::from(!kept);
+        if backdrop.is_some() && copies && !kept {
             let group = groups.from_frame.as_ref().expect("made with a backdrop");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("blur originals"),
