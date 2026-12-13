@@ -52,6 +52,9 @@ pub(crate) struct TextStore {
     /// The committed text a composition opened over (reconversion: the
     /// person selected it and pressed Convert, or Hanja), while it is open.
     reconverting: Option<String>,
+    /// The editor's selection (anchor, focus) before a composition opened
+    /// over committed text: one ending unchanged leaves it as it was.
+    selection_before: (usize, usize),
     /// The editor's `composition_cancel_revision` as the composition began:
     /// once it moves, the editor dropped it.
     cancels: u64,
@@ -65,6 +68,7 @@ impl TextStore {
             composition: None,
             composing: String::new(),
             reconverting: None,
+            selection_before: (0, 0),
             cancels: 0,
             seen: None,
         }
@@ -343,6 +347,7 @@ impl TextStore {
             let mut e = editor.editor.borrow_mut();
             (e.utf16_to_byte(range.start), e.utf16_to_byte(end))
         };
+        self.selection_before = editor.selection();
         editor.set_selection(from, to);
         let text = editor.editor.borrow().slice(from..to).into_owned();
         editor.set_composition(&text, Some((text.len(), text.len())), &[]);
@@ -416,8 +421,15 @@ impl TextStore {
             std::mem::take(&mut self.composing),
             self.reconverting.take(),
         ) {
-            // Reconverted to what it was: nothing to commit (no undo step).
-            (text, Some(original)) if text == original => editor.cancel_composition(),
+            // Reconverted to what it was: nothing to commit (no undo step),
+            // and the selection as it was before. (Microsoft Pinyin writes
+            // what it committed again, over it, a moment later: had it stayed
+            // selected, its next edit would take it.)
+            (text, Some(original)) if text == original => {
+                editor.cancel_composition();
+                let (anchor, focus) = self.selection_before;
+                editor.set_selection(anchor, focus);
+            }
             // Reconverted, even to nothing: in place of what it was.
             (text, Some(_)) => {
                 editor.commit_composition(&text);
@@ -818,10 +830,12 @@ mod tests {
         assert!(store.is_composing());
         assert_eq!(store.text(0, 99), utf16("a日本b"), "the document as it was");
         assert_eq!(store.len(), 4);
-        // Unchanged: nothing committed, no undo step.
+        // Unchanged: nothing committed, no undo step, and the selection as
+        // it was (the caret at the end).
         store.end_composition();
         assert_eq!(value.get(), "a日本b");
         assert_eq!(store.editor().unwrap().editor.borrow().revision(), revision);
+        assert_eq!(store.selection(), (4, 4, false));
         // Converted to another: in place of the text it opened over.
         store.start_composition(1..3);
         assert_eq!(store.replace(1, 3, &utf16("二本")), Some(1..3));

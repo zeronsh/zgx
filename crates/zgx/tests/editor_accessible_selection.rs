@@ -141,14 +141,28 @@ fn a_password_tells_assistive_technology_bullets_never_its_text() {
     );
 }
 
-/// While an input method composes, a macOS text field tells the composition
-/// in its text, and the input method's selection in it, as NSTextField's
-/// and NSTextView's value and selected range do (VoiceOver reads the marked
-/// text there); elsewhere the committed text alone, as a Win32 edit and a
-/// GtkEntry tell. A reader's selection in that text lands in the committed
-/// text, and the commit is told on every platform.
+/// While an input method composes, a text field tells the composition in
+/// its text, and the input method's selection in it, on macOS, as
+/// NSTextField's and NSTextView's value and selected range do (VoiceOver
+/// reads the marked text there), and on Windows through the Text Services
+/// Framework, as RichEdit's and WPF's TextBox's UI Automation value and
+/// selection do; through IMM32, and on Linux, the committed text alone, as a
+/// Win32 edit and a GtkEntry tell. A reader's selection in that text lands
+/// in the committed text, and the commit is told on every platform.
 #[test]
-fn a_composition_is_in_the_text_told_on_macos() {
+fn a_composition_is_in_the_text_told_on_macos_and_through_windows_text_services() {
+    if cfg!(windows) {
+        for framework in [true, false] {
+            zgx::widgets::tell_compositions(framework);
+            composition_told(framework);
+        }
+        zgx::widgets::tell_compositions(false);
+    } else {
+        composition_told(cfg!(target_os = "macos"));
+    }
+}
+
+fn composition_told(in_text: bool) {
     fn told(ui: &Ui, node: zgx::scene::NodeId) -> (String, (usize, usize)) {
         let semantics = ui.semantics.borrow();
         let node = semantics.get(node).unwrap();
@@ -168,7 +182,7 @@ fn a_composition_is_in_the_text_told_on_macos() {
         ui.prepare_frame();
     };
     compose(&mut ui);
-    if cfg!(target_os = "macos") {
+    if in_text {
         assert_eq!(told(&ui, editor.node), ("Hello 日本world".into(), (9, 9)));
     } else {
         assert_eq!(told(&ui, editor.node), ("Hello world".into(), (6, 6)));
@@ -180,7 +194,7 @@ fn a_composition_is_in_the_text_told_on_macos() {
     // A reader's caret after the composition: "Hello 日本日本w|orld" is
     // "Hello 日本w|orld" committed.
     compose(&mut ui);
-    let after = if cfg!(target_os = "macos") { 19 } else { 13 };
+    let after = if in_text { 19 } else { 13 };
     assert!(ui.set_accessible_text_selection(editor.node, after, after));
     ui.prepare_frame();
     assert!(editor.editor.borrow().preedit().is_none());
