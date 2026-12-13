@@ -538,12 +538,6 @@ call_payload_end :: proc "c" (data, _: rawptr, payload: u64, at: ^Raw_Drag) -> b
 	return true
 }
 @(private)
-call_payload_data :: proc "c" (data, user: rawptr, payload: u64, _: ^Raw_Drag) -> bool {
-	context = handler_context
-	(cast(proc(_: u64, _: rawptr))data)(payload, user)
-	return true
-}
-@(private)
 call_payload_bool_data :: proc "c" (data, user: rawptr, payload: u64, _: ^Raw_Drag) -> bool {
 	context = handler_context
 	return (cast(proc(_: u64, _: rawptr) -> bool)data)(payload, user)
@@ -552,16 +546,6 @@ call_payload_bool_data :: proc "c" (data, user: rawptr, payload: u64, _: ^Raw_Dr
 call_payload_end_data :: proc "c" (data, user: rawptr, payload: u64, at: ^Raw_Drag) -> bool {
 	context = handler_context
 	(cast(proc(_: u64, _: bool, _: rawptr))data)(payload, at.dropped, user)
-	return true
-}
-@(private)
-call_files_data :: proc "c" (data, user: rawptr, paths: Raw_Str_Array, count: uint, at: ^Raw_Drag) -> bool {
-	context = handler_context
-	picked := make([]string, count, context.temp_allocator)
-	for i in 0 ..< int(count) {
-		picked[i] = string(paths[i].at[:paths[i].len])
-	}
-	(cast(proc(_: []string, _: Drag, _: rawptr))data)(picked, at^, user)
 	return true
 }
 @(private)
@@ -689,11 +673,7 @@ on_drag_spring_data :: proc(f: proc(payload: u64, data: rawptr) -> bool, data: r
 	return drag_prop(in_events(EXTRA_ON_DRAG_SPRING), rawptr(call_payload_bool_data), rawptr(f), data)
 }
 // Files from another app dropped on it: their paths, lent for the call.
-on_file_drop :: proc {on_file_drop_plain, on_file_drop_data}
-on_file_drop_plain :: proc(f: proc(paths: []string, at: Drag)) -> Prop {return drag_prop(in_events(EXTRA_ON_FILE_DROP), rawptr(call_files), rawptr(f))}
-on_file_drop_data :: proc(f: proc(paths: []string, at: Drag, data: rawptr), data: rawptr) -> Prop {
-	return drag_prop(in_events(EXTRA_ON_FILE_DROP), rawptr(call_files_data), rawptr(f), data)
-}
+on_file_drop :: proc(f: proc(paths: []string, at: Drag)) -> Prop {return drag_prop(in_events(EXTRA_ON_FILE_DROP), rawptr(call_files), rawptr(f))}
 // Files from another app came over it (`.On` held) or left.
 on_file_hover :: proc {on_file_hover_plain, on_file_hover_data}
 on_file_hover_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(in_events(EXTRA_ON_FILE_HOVER), h)}
