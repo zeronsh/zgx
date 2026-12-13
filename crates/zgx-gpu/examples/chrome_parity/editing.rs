@@ -150,6 +150,16 @@ pub(super) fn scenes() -> Vec<Scene> {
             |ui, handle| focus_field(ui, handle, 6),
             "setTimeout(() => { const f = document.querySelector('input'); f.focus(); f.setSelectionRange(3, 3); }, 1900);",
         ),
+        // The same paragraph unselected: its line is CSS's line box, as
+        // tall as its 22 px word's half-leading box reaches above the 14 px
+        // text's (31 px of a 28 px line height at 1x).
+        scene(
+            "text_mixed_sizes",
+            "text",
+            (320., 72.),
+            PAPER,
+            vec![mixed_paragraph()],
+        ),
         // A selection over a paragraph of mixed text, all of it.
         scene(
             "selection_mixed",
