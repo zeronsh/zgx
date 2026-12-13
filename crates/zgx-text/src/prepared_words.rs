@@ -495,12 +495,6 @@ impl WordCache {
             kept.glyphs += shape.glyphs.len();
             kept.words.push((start, shape));
         }
-        // A word before a space, ending in a glyph its face kerns into one,
-        // is shaped with it, as cosmic-text's lines shape it (its `respace`):
-        // after the words, which shape as they did without it.
-        if fonts.space_kerning() {
-            self.respace(fonts, text, runs, &mut kept, taken, size);
-        }
         let align = crate::text::alignment(base);
         if let Some(stream) = &mut kept.stream {
             let same = resumed && kept.font_size == size;
@@ -531,6 +525,14 @@ impl WordCache {
         kept.font_size = size;
         kept.align = align;
         kept.laid = None;
+        // A word before a space, ending in a glyph its face kerns into one,
+        // is shaped with it, as cosmic-text's lines shape it (its `respace`):
+        // after the words, which shape as they did without it. Last, where
+        // little else is held: before the stream's measures, its check
+        // shifted how the loop over the words above was compiled.
+        if fonts.space_kerning() {
+            self.respace(fonts, text, runs, &mut kept, taken, size);
+        }
         Some((kept, taken))
     }
 }
