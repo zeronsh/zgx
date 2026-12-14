@@ -365,3 +365,28 @@ an_overlay_made_eager_builds_its_panel_as_it_mounts :: proc(t: ^testing.T) {
 	ui.wait(h, 0)
 	testing.expect_value(t, panel_builds, [2]int{1, 1})
 }
+
+// What a toast's action undoes: its `data`.
+Undoable :: struct {
+	name:   string,
+	undone: int,
+}
+undo_this :: proc() {(cast(^Undoable)context.user_ptr).undone += 1}
+
+// Two toasts sharing one action proc each undo their own edit.
+@(test)
+a_toasts_action_runs_with_its_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.text({"content"})}))
+	renamed, moved := Undoable{name = "renamed"}, Undoable{name = "moved"}
+	ui.toast({title = "Renamed", action_label = "Undo rename", action = undo_this, data = &renamed})
+	ui.toast({title = "Moved", action_label = "Undo move", action = undo_this, data = &moved})
+	ui.wait(h, 0)
+	testing.expect(t, ui.click(h, "Undo move"))
+	testing.expect_value(t, moved.undone, 1)
+	testing.expect_value(t, renamed.undone, 0)
+	testing.expect(t, ui.click(h, "Undo rename"))
+	testing.expect_value(t, renamed.undone, 1)
+	testing.expect_value(t, moved.undone, 1)
+}

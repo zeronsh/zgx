@@ -273,10 +273,12 @@ Toast :: struct {
 	// How long it stays, in milliseconds: 0, its kind's default (5 s, 7 for
 	// a warning, an error's until dismissed).
 	duration_ms:  f64,
-	// A button on it ("Undo", "Retry"): what it says and runs; the toast
-	// goes after.
+	// A button on it ("Undo", "Retry"): what it says and runs, with
+	// `context.user_ptr` set to `data` (what it undoes); the toast goes
+	// after.
 	action_label: string,
 	action:       proc(),
+	data:         rawptr,
 }
 @(private)
 Raw_Toast :: struct {
@@ -296,10 +298,17 @@ toast :: proc(t: Toast) -> u64 {
 		kind         = u32(t.kind),
 		duration_ms  = t.duration_ms if t.duration_ms > 0 else -1,
 		action_label = raw_str(t.action_label),
-		action       = call_plain if t.action != nil else nil,
+		action       = call_toast_action if t.action != nil else nil,
 		data         = rawptr(t.action),
+		user         = t.data,
 	}
 	return zgx_toast(current_runtime, &raw)
+}
+@(private)
+call_toast_action :: proc "c" (data, user: rawptr) {
+	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
+	(cast(proc())data)()
 }
 // Takes the toast `id` away, if it still shows.
 dismiss_toast :: proc(id: u64) {zgx_dismiss_toast(current_runtime, id)}
