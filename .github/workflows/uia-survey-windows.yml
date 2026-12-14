@@ -33,7 +33,7 @@ jobs:
       # The tests of what the survey found: the vendored adapter's (alone:
       # they move the foreground window) and winit's. CI's windows job runs
       # them too.
-      - run: cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --target-dir target --locked -- heading grid_selection password set_size
+      - run: cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --target-dir target --locked -- heading grid_selection password set_size text_units
       - run: cargo test -p winit --lib --locked -- a_wheel_and_a_press_are_read_from_their_messages
       # WinUI 3's text fields: an unpackaged app carrying the Windows App SDK.
       - name: Build the WinUI reference

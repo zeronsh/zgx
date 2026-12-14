@@ -1,4 +1,4 @@
-<!-- WinUI 3's text fields for scripts/windows_uia_survey.py (`--app winui`):
+<!-- WinUI 3's text fields for scripts/windows_uia_survey.py (its winui app):
      an unpackaged app carrying the Windows App SDK, built on CI's Windows
      runner (.github/workflows/uia-survey-windows.yml). -->
 <Project Sdk="Microsoft.NET.Sdk">
