@@ -8,8 +8,14 @@ don't change them. So `run.py` draws each page on macOS here, with the
 families desktop Chrome gives (`MAC_FAMILIES`), and its pictures and
 geometry are desktop Chrome's.
 
-Standard library only: one pipe each way (`--remote-debugging-pipe`), each
-message JSON ending in a NUL.
+Chrome itself (`run.py --chrome-itself`) is driven here on every platform:
+its window keeps the least size of a browser's (500 wide on macOS) and its
+frame, so a page's size and scale are set over the protocol
+(`Emulation.setDeviceMetricsOverride`), not by the window.
+
+Standard library only: one pipe each way (`--remote-debugging-pipe`, on
+Windows the handles `--remote-debugging-io-pipes` names), each message JSON
+ending in a NUL.
 """
 import base64
 import json
@@ -110,33 +116,51 @@ def mac_font_families():
 
 
 class Page:
-    """One headless shell showing one page, `width` by `height` at `scale`."""
+    """One headless Chrome showing one page, `width` by `height` at `scale`:
+    the shell's window, or with `viewport` the page itself (Chrome itself)."""
 
-    def __init__(self, chrome, flags, width, height, scale):
-        # Chrome reads commands on its fd 3 and writes on its fd 4.
+    def __init__(self, chrome, flags, width, height, scale, viewport=False):
+        # Chrome reads commands on its fd 3 and writes on its fd 4; on
+        # Windows, on the two handles --remote-debugging-io-pipes names.
         to_chrome_r, self.to_chrome = os.pipe()
         self.from_chrome, from_chrome_w = os.pipe()
+        command = [
+            chrome,
+            "--remote-debugging-pipe",
+            f"--window-size={int(float(width))},{int(float(height))}",
+            f"--force-device-scale-factor={scale}",
+            *flags,
+        ]
+        if os.name == "nt":
+            import msvcrt
 
-        def fds():
-            # Both copied first: either may be 3 or 4 already.
-            read, write = os.dup(to_chrome_r), os.dup(from_chrome_w)
-            os.dup2(read, 3)
-            os.dup2(write, 4)
+            handles = [msvcrt.get_osfhandle(to_chrome_r), msvcrt.get_osfhandle(from_chrome_w)]
+            for handle in handles:
+                os.set_handle_inheritable(handle, True)
+            info = subprocess.STARTUPINFO()
+            info.lpAttributeList = {"handle_list": handles}
+            self.process = subprocess.Popen(
+                [*command, f"--remote-debugging-io-pipes={handles[0]},{handles[1]}", "about:blank"],
+                startupinfo=info,
+                close_fds=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
 
-        self.process = subprocess.Popen(
-            [
-                chrome,
-                "--remote-debugging-pipe",
-                f"--window-size={int(float(width))},{int(float(height))}",
-                f"--force-device-scale-factor={scale}",
-                *flags,
-                "about:blank",
-            ],
-            preexec_fn=fds,
-            pass_fds=(3, 4),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+            def fds():
+                # Both copied first: either may be 3 or 4 already.
+                read, write = os.dup(to_chrome_r), os.dup(from_chrome_w)
+                os.dup2(read, 3)
+                os.dup2(write, 4)
+
+            self.process = subprocess.Popen(
+                [*command, "about:blank"],
+                preexec_fn=fds,
+                pass_fds=(3, 4),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         os.close(to_chrome_r)
         os.close(from_chrome_w)
         self.size = (float(width), float(height), float(scale))
@@ -149,6 +173,21 @@ class Page:
             "sessionId"
         ]
         self.call("Page.enable", session=True)
+        # A page attached to here isn't focused, as `--screenshot`'s is: a
+        # focused field drew no caret (`field_caret`).
+        self.call("Emulation.setFocusEmulationEnabled", session=True, enabled=True)
+        if viewport:
+            # Chrome itself keeps its window's least size (500 wide on
+            # macOS) and its frame: the page's own size and scale are set
+            # here instead, as the shell's window gives them.
+            self.call(
+                "Emulation.setDeviceMetricsOverride",
+                session=True,
+                width=int(float(width)),
+                height=int(float(height)),
+                deviceScaleFactor=float(scale),
+                mobile=False,
+            )
 
     def call(self, method, session=False, **params):
         self.next_id += 1
@@ -196,7 +235,12 @@ class Page:
             self.call("Page.setFontFamilies", session=True, **families)
         self.call("Page.navigate", session=True, url=url)
         self.wait_for("Page.loadEventFired")
-        started = self.evaluate("document.fonts.ready.then(() => performance.now())")
+        # A caret held lit: in real time it blinks, and was out when taken.
+        self.evaluate(
+            "document.head.append(Object.assign(document.createElement('style'),"
+            " {textContent: '* { caret-animation: manual }'}))"
+        )
+        started =self.evaluate("document.fonts.ready.then(() => performance.now())")
         self.call(
             "Emulation.setVirtualTimePolicy",
             session=True,
@@ -229,8 +273,24 @@ class Page:
             "height": math.floor(height * scale + 0.5) / scale,
             "scale": 1,
         }
-        shot = self.call("Page.captureScreenshot", session=True, format="png", clip=clip)
-        return base64.b64decode(shot["data"])
+        def capture():
+            shot = self.call("Page.captureScreenshot", session=True, format="png", clip=clip)
+            return base64.b64decode(shot["data"])
+
+        shot = capture()
+        # An image decoded ahead at the size it's drawn (Chrome's
+        # SpeculativeImageDecodes) can land after virtual time ends, and the
+        # page then shows its first frame's filtering: a page with images is
+        # taken until two shots a quarter of a second apart agree, as it
+        # stays (images_smoothing at 2x, one run in four on macOS).
+        if self.evaluate("document.images.length"):
+            for _ in range(8):
+                time.sleep(0.25)
+                again = capture()
+                if again == shot:
+                    break
+                shot = again
+        return shot
 
     def close(self):
         try:

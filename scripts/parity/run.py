@@ -26,6 +26,11 @@ them in the same Chrome, and prints two more tables per scale: zgx-dom
 against Chrome's own HTML, and zgx-dom against zgx's GPU drawing. An app
 is to look the same on the web as natively.
 
+`--chrome-itself` takes Chrome itself (Chrome for Testing's `chrome`, run
+headless) for the shell: it has the browser's settings the shell lacks (on
+Windows, its fonts for each script), and is three to four times slower. The
+Windows workflow's reference is Chrome itself.
+
 Compare each OS's zgx with Chrome on the same OS. On Linux, Chrome hints
 fonts as fontconfig says (`fc-match -v sans-serif`), as a desktop Chrome
 does: the headless shell's own default, full hinting, puts every glyph on a
@@ -116,13 +121,38 @@ FAR = 0.5
 # `Page.setFontFamilies`' parameters on macOS (`cdp.mac_font_families`),
 # found once a run; elsewhere none, and Chrome is driven by its command line.
 FAMILIES = None
+# Chrome itself rather than its headless shell (`--chrome-itself`): every
+# page over the DevTools protocol, its size and scale set there.
+ITSELF = False
+# What Chrome itself runs with besides the shell's flags: headless, and no
+# first-run dialogs.
+ITSELF_FLAGS = ["--headless=new", "--no-first-run", "--no-default-browser-check"]
+# The features Chrome for Testing turns on that change what the shell draws
+# here. Chrome itself runs with Chromium's field trial testing config
+# (chrome://version: "Variations Source field-trial-config"), the shell
+# without it. With these, the shell's pictures are Chrome itself's byte for
+# byte in every scene: Graphite drawing small paths from its atlas and
+# larger ones (from 32 device pixels) with MSAA (SVG edges), and images
+# decoded ahead at the size they're drawn (a downscaled image's filtering).
+# A feature's parameter goes inline: the shell ignores
+# --force-fieldtrial-params.
+# ZGX_PARITY_SHELL_FEATURES, comma separated, replaces this platform's list
+# (empty: none), to find them again for a new Chrome.
+SHELL_FEATURES = {
+    "Darwin": [
+        "SkiaGraphiteDrawListLayer",
+        "SkiaGraphiteSmallPathAtlas:min_path_size_for_msaa/32",
+        "SpeculativeImageDecodes",
+    ],
+    "Linux": ["SpeculativeImageDecodes"],
+}
 
 
 def screenshot(chrome, flags, page, shot, width, height, scale, profile):
-    if FAMILIES:
+    if FAMILIES or ITSELF:
         shown = cdp.Page(
             chrome, [f"--user-data-dir={profile}", *COMMON_FLAGS.get(platform.system(), []), *flags],
-            width, height, scale,
+            width, height, scale, viewport=ITSELF,
         )
         try:
             shown.show(pathlib.Path(page).as_uri(), FAMILIES)
@@ -169,8 +199,8 @@ def check_gpu_raster(chrome, out, profile):
 
 def chrome_geometry(chrome, flags, page, width, height, scale):
     """Where Chrome lays out the page's elements with ids (see GEOMETRY in the example)."""
-    if FAMILIES:
-        shown = cdp.Page(chrome, flags, width, height, scale)
+    if FAMILIES or ITSELF:
+        shown = cdp.Page(chrome, flags, width, height, scale, viewport=ITSELF)
         try:
             shown.show(pathlib.Path(page).as_uri() + "#geometry", FAMILIES)
             # Read once the budget is spent, as --dump-dom reads it.
@@ -272,7 +302,12 @@ def pixel_json(table):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--chrome", required=True, help="chrome-headless-shell")
+    parser.add_argument("--chrome", required=True, help="chrome-headless-shell, or Chrome itself with --chrome-itself")
+    parser.add_argument(
+        "--chrome-itself",
+        action="store_true",
+        help="--chrome is Chrome itself (headless), with the browser's font settings the shell lacks",
+    )
     parser.add_argument(
         "--bin",
         default=os.path.join(
@@ -302,9 +337,20 @@ def main():
         help="no software raster pass (the noise floor): guard.py's check, whose baseline has it",
     )
     args = parser.parse_args()
-    global FAMILIES
-    if platform.system() == "Darwin":
-        FAMILIES = cdp.mac_font_families()
+    global FAMILIES, ITSELF
+    ITSELF = args.chrome_itself
+    if ITSELF:
+        if args.dom:
+            raise SystemExit("--dom takes the headless shell")
+        COMMON_FLAGS.setdefault(platform.system(), []).extend(ITSELF_FLAGS)
+    else:
+        features = os.environ.get("ZGX_PARITY_SHELL_FEATURES")
+        features = features.split(",") if features is not None else SHELL_FEATURES.get(platform.system(), [])
+        if features := [f for f in features if f]:
+            COMMON_FLAGS.setdefault(platform.system(), []).append(f"--enable-features={','.join(features)}")
+        if platform.system() == "Darwin":
+            # Chrome itself has them already.
+            FAMILIES = cdp.mac_font_families()
     out = os.path.abspath(args.out or tempfile.mkdtemp(prefix="chrome-parity-"))
     gpu = GPU_FLAGS.get(platform.system(), []) if args.raster == "gpu" else SOFTWARE_FLAGS
     profile = tempfile.mkdtemp(prefix="chrome-parity-profile-")
