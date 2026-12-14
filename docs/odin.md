@@ -171,6 +171,16 @@ What's the same:
   it reads change and gone with its element (a row's with the row), as
   Luau's `function() return … end` and Rust's `text_signal(move || …)`
   are.
+- **Records.** A list of the app's own structs, as a Luau state holding a
+  list of tables: `mails := ui.records(Mail)`, `ui.add_record(mails, m)`,
+  `ui.remove_record`, `ui.move_record`. A row reads its record with
+  `ui.read_record(ui.record(mails, row.key))` in what follows it, and
+  `m := ui.edit_record(rec); m.unread = false` (Luau's `set_key` and
+  `patch`) updates only what read that record, as the scope ends. Rows by
+  record: `ui.each({items = mails.ids, …})`, or a virtual list's
+  `{count = mails.count, key = ui.record_key, data = mails}`.
+  `ui.sorted_records` keeps them in order (Luau's `ui.sorted`), and
+  `ui.record_list` follows every record (a count of the unread).
 - **What a build owns.** `ui.use_state`, `ui.use_effect`, `ui.use_computed`
   and `ui.use_new(T)` (a `T` on the heap) made in a component's build, a
   row's, or what `show`, `switch_view` and `tabs` build, are that
@@ -218,9 +228,9 @@ the job itself; each line in `parity/` says which and why:
   `ui.override`, `ui.highlighter`): an Odin app is the host, holding its
   states and procs itself, and calls native code directly.
 - **What Lua tables need** (`ui.json`, `ui.null`, `ui.object`,
-  `JsonData`, `State.patch`, `ui.component`): Odin has
-  `core:encoding/json` and its own types; an Odin state holds one value,
-  and a proc returning a `Node` already is a component.
+  `JsonData`, `ui.component`): Odin has `core:encoding/json` and its own
+  types (a list of them is `ui.records`), and a proc returning a `Node`
+  already is a component.
 - **Script conveniences Rust has no API for either** (`ui.zip`,
   `ui.sleep`, `ui.try`): Odin writes its files (`core:os`), waits with
   `after`, and returns failures as values. (`ui.persist`, `ui.sorted` and
