@@ -80,6 +80,9 @@ pub(super) struct Words {
     /// Whether its runs differ in size or line height, so each line is
     /// CSS's line box (`css_line_box`): `crate::text::mixes_inline_boxes`.
     css: bool,
+    /// Whether its `lines` hold CSS's line boxes, laid out when `css` was:
+    /// taken off again, apart from the loop placing glyphs, once it isn't.
+    css_laid: bool,
     /// Its words' glyphs, all told (`bytes`).
     glyphs: usize,
     /// Laid out at this wrap width (`lay_out`), into `lines`.
@@ -363,6 +366,7 @@ impl WordCache {
                     font_size: size,
                     align: None,
                     css: false,
+                    css_laid: false,
                     glyphs: 0,
                     laid: None,
                     lines: Vec::new(),
@@ -940,13 +944,17 @@ impl Words {
         if lines.capacity() < wanted {
             lines.reserve_exact(wanted - lines.len());
         }
-        // Where its lines start and end, kept for a long paragraph only.
-        let mut bounds = (self.words.len() >= STREAM_WORDS).then(|| {
-            let stream = self.stream.get_or_insert_with(Default::default);
-            let mut bounds = std::mem::take(&mut stream.bounds);
-            bounds.truncate(kept);
-            bounds
-        });
+        // Where its lines start and end, kept for a long paragraph only
+        // (and taken for CSS's line boxes, `css_line_boxes`).
+        let long = self.words.len() >= STREAM_WORDS;
+        let mut bounds = long
+            .then(|| {
+                let stream = self.stream.get_or_insert_with(Default::default);
+                let mut bounds = std::mem::take(&mut stream.bounds);
+                bounds.truncate(kept);
+                bounds
+            })
+            .or_else(|| self.css.then(Vec::new));
         let mut made = kept;
         for (start, end, w) in visual {
             if let Some(bounds) = &mut bounds {
@@ -1017,10 +1025,9 @@ impl Words {
             line.w = w;
             line.max_ascent = max_ascent;
             line.max_descent = max_descent;
-            line.css = cosmic_text::CssStrut::NONE;
-            if self.css {
-                css_line_box(&self.words, start, end, font_size, line);
-            }
+        }
+        if self.css || self.css_laid {
+            self.css_line_boxes(&mut lines[..made], bounds.as_deref(), kept);
         }
         if made == 0 {
             // No visual line: one empty, as `layout_to_buffer` gives.
@@ -1043,6 +1050,7 @@ impl Words {
                 line.max_descent,
                 line.line_height_opt,
             ) = (0., 0., 0., None);
+            line.css = cosmic_text::CssStrut::NONE;
             made = 1;
             if let Some(bounds) = &mut bounds {
                 bounds.clear();
@@ -1052,7 +1060,34 @@ impl Words {
         lines.truncate(made);
         self.lines = lines;
         if let Some(stream) = &mut self.stream {
-            stream.bounds = bounds.unwrap_or_default();
+            stream.bounds = bounds.filter(|_| long).unwrap_or_default();
+        }
+    }
+    /// `lines`, laid out from `bounds` (each one's first and last words and
+    /// glyphs), as CSS's line boxes where its runs differ in size or line
+    /// height (`css`): each from `kept` on, those before kept as they were.
+    /// Where they don't, lines that were taken back to their glyphs' own
+    /// heights. Apart from `lay_out`'s loop: few texts mix sizes.
+    #[cold]
+    #[inline(never)]
+    fn css_line_boxes(
+        &mut self,
+        lines: &mut [LayoutLine],
+        bounds: Option<&[(At, At)]>,
+        kept: usize,
+    ) {
+        self.css_laid = self.css;
+        match bounds.filter(|_| self.css) {
+            Some(bounds) => {
+                for (line, &(start, end)) in lines.iter_mut().zip(bounds).skip(kept) {
+                    css_line_box(&self.words, start, end, self.font_size, line);
+                }
+            }
+            None => {
+                for line in lines {
+                    line.css = cosmic_text::CssStrut::NONE;
+                }
+            }
         }
     }
     /// Keep its lists for another text (`WordCache::words`): its words let
