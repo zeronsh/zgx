@@ -246,3 +246,11 @@ swaps a row's seven words, not four. `term::tests` repaints hyperlinks and
 marks in place 10,000 times with each table bounded, writes a run with the
 pen as one slot, saves the pen with the cursor and reflows extras narrower
 and wider and back.
+
+## A picture placed damages no line
+
+`Term::place` and `Term::retain_placements` marked the whole screen damaged,
+so a terminal showing an animated picture rebuilt every row of its text each
+frame. The embedder draws pictures apart from the lines' text, from
+`placements`, and sees them change there, so neither damages a line now.
+Version 0.26.9.
