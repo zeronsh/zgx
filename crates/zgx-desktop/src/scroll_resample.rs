@@ -96,6 +96,10 @@ pub(crate) struct ScrollResampler {
     /// Wheel notches move whole on the next refresh, not eased over several:
     /// an `NSScrollView`'s do (`set_wheel_eases`).
     whole_notches: bool,
+    /// Notches ease out over this long (`set_wheel_ease_out`), and the ease
+    /// under way: when it began, and how far it goes.
+    ease_out: Option<Duration>,
+    wheel_ease: Option<(Instant, (f32, f32))>,
     /// The latest input was a whole notch the host applied as it came
     /// (`notch_applied`): kept where notches move whole (macOS).
     #[cfg(target_os = "macos")]
@@ -114,6 +118,14 @@ impl ScrollResampler {
     /// the refresh after it, and notches within one refresh together.
     pub fn set_wheel_eases(&mut self, eases: bool) {
         self.whole_notches = !eases;
+    }
+    /// Each notch eases in over `duration` as WinUI's ScrollViewer moves one:
+    /// a quadratic ease-out, 1 - (1 - t)^2, of all that's left, begun again
+    /// at each notch (measured: 250 ms, its reported offset following that
+    /// curve to the pixel at any step). `None`: the exponential ease, as
+    /// Chromium's (`WHEEL_RATE`).
+    pub fn set_wheel_ease_out(&mut self, duration: Option<Duration>) {
+        self.ease_out = duration.filter(|duration| !duration.is_zero());
     }
     /// Whether a wheel's notches move whole (`set_wheel_eases` off): the
     /// host applies each as it comes (`notch_applied`), not on a refresh.
@@ -246,6 +258,11 @@ impl ScrollResampler {
         }
         self.wheel.0 += delta.0;
         self.wheel.1 += delta.1;
+        if self.ease_out.is_some() {
+            // All that's left eases out from here, as WinUI's notch retargets.
+            self.wheel_ease = Some((now, self.wheel));
+            return;
+        }
         let gap = self
             .wheel_notch
             .replace(now)
@@ -284,6 +301,7 @@ impl ScrollResampler {
         self.points.clear();
         self.wheel = (0., 0.);
         self.wheel_at = None;
+        self.wheel_ease = None;
         self.wheel_held = (0., 0.);
         self.wheel_rate = (0., 0.);
         self.wheel_notch = None;
@@ -395,9 +413,33 @@ impl ScrollResampler {
             delta.0 += std::mem::take(&mut self.wheel.0);
             delta.1 += std::mem::take(&mut self.wheel.1);
             self.wheel_at = None;
+            self.wheel_ease = None;
             self.wheel_held = (0., 0.);
         }
-        if let Some(at) = self.wheel_at.replace(sample_clock) {
+        if let (Some(duration), Some((at, total))) = (self.ease_out, self.wheel_ease) {
+            self.wheel_at = None;
+            let t =
+                sample_clock.saturating_duration_since(at).as_secs_f32() / duration.as_secs_f32();
+            // What is still to come of the ease at `t`.
+            let left = if t >= 1. { 0. } else { (1. - t) * (1. - t) };
+            for (remaining, total, out) in [
+                (&mut self.wheel.0, total.0, &mut delta.0),
+                (&mut self.wheel.1, total.1, &mut delta.1),
+            ] {
+                // Whole device pixels, as the exponential ease's.
+                let step = if left == 0. || remaining.abs() <= step_unit {
+                    *remaining
+                } else {
+                    let due = *remaining - total * left;
+                    ((due / step_unit).round() * step_unit).clamp(-remaining.abs(), remaining.abs())
+                };
+                *remaining -= step;
+                *out += step;
+            }
+            if self.wheel == (0., 0.) {
+                self.wheel_ease = None;
+            }
+        } else if let Some(at) = self.wheel_at.replace(sample_clock) {
             let elapsed = sample_clock.saturating_duration_since(at).as_secs_f32();
             let share = 1. - (-WHEEL_RATE * elapsed).exp();
             for (remaining, held, rate, out) in [
@@ -929,6 +971,59 @@ mod tests {
         }
         assert_eq!(offset, 79_952. + 280.);
         assert!(!resampler.pending());
+    }
+
+    /// Eased out as WinUI's ScrollViewer eases a notch: 1 - (1 - t)^2 of it
+    /// over 250 ms, in whole pixels, and another notch on the way eases all
+    /// that's left out from there.
+    #[test]
+    fn a_notch_eases_out_as_winuis_does() {
+        let start = Instant::now();
+        let mut resampler = ScrollResampler::default();
+        resampler.set_wheel_ease_out(Some(Duration::from_millis(250)));
+        resampler.push_wheel(start, (0., 69.));
+        let mut shown = 0.;
+        let mut at = |ms: u64, resampler: &mut ScrollResampler| {
+            if let Some((_, dy)) = resampler.sample(
+                start + Duration::from_millis(ms),
+                Duration::from_micros(16_667),
+            ) {
+                assert_eq!(dy.fract(), 0., "whole pixels");
+                shown += dy;
+            }
+            shown
+        };
+        // 69 · (1 - 0.8²) = 24.8, 69 · 0.75 = 51.75, 69 · 0.96 = 66.2.
+        assert_eq!(at(50, &mut resampler), 25.);
+        assert_eq!(at(125, &mut resampler), 52.);
+        assert_eq!(at(200, &mut resampler), 66.);
+        assert_eq!(at(250, &mut resampler), 69.);
+        assert!(!resampler.pending());
+
+        // A second notch 40 ms into the first: the 69 left of the two, and
+        // what the first had yet to show, ease out from it over 250 ms.
+        let mut resampler = ScrollResampler::default();
+        resampler.set_wheel_ease_out(Some(Duration::from_millis(250)));
+        resampler.push_wheel(start, (0., 69.));
+        let first = resampler
+            .sample(
+                start + Duration::from_millis(40),
+                Duration::from_micros(16_667),
+            )
+            .unwrap()
+            .1;
+        resampler.push_wheel(start + Duration::from_millis(40), (0., 69.));
+        let mut total = first;
+        for ms in [100, 165, 220, 290] {
+            if let Some((_, dy)) = resampler.sample(
+                start + Duration::from_millis(ms),
+                Duration::from_micros(16_667),
+            ) {
+                total += dy;
+            }
+        }
+        assert_eq!(total, 138., "both notches, whole");
+        assert!(!resampler.pending(), "done 250 ms after the second");
     }
 
     #[test]

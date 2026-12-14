@@ -76,9 +76,11 @@ fn read_wheel() {
 /// How far a wheel's step scrolls one way, in logical pixels, given the
 /// view's `page` that way: a line, an `NSScrollView`'s on macOS, elsewhere a
 /// browser's, 40 (Chromium's and WebKit's line step). Windows reports notches, not
-/// lines: a notch is the user's lines (3 by default) at a third of 100 each,
-/// as Chromium scrolls, and "one screen at a time" a page less an eighth,
-/// as Chromium pages.
+/// lines: a notch is the user's lines (3 by default) at a twentieth of the
+/// view's page each, as WinUI's ScrollViewer scrolls (measured: 69 a notch
+/// in a 461-pixel view, 112 in a 749-pixel one, 23 and 37 at a line a
+/// notch, 138 and 225 at six), and "one screen at a time" a page less an
+/// eighth, as Chromium pages.
 fn step(lines: Option<u32>, page: f32) -> f32 {
     match lines {
         // A line of an `NSScrollView` (its `verticalLineScroll`, 10 unless a
@@ -87,7 +89,7 @@ fn step(lines: Option<u32>, page: f32) -> f32 {
         None if cfg!(target_os = "macos") => 10.,
         None => 40.,
         Some(u32::MAX) => page * 0.875,
-        Some(lines) => lines as f32 * 100. / 3.,
+        Some(lines) => lines as f32 * page / 20.,
     }
 }
 
@@ -134,6 +136,22 @@ pub(crate) fn gtk_step(page: f32) -> f32 {
     } else {
         0.
     }
+}
+
+/// A precision touchpad's step on Windows, which reports its motion as
+/// fractions of a notch (`continuous_lines`): the user's lines at a third of
+/// 100 each, as Chromium scrolls it. WinUI's page share is a notch's; WinUI
+/// takes a touchpad's motion through DirectManipulation instead.
+#[cfg(windows)]
+pub(crate) fn touchpad_step() -> (f32, f32) {
+    let line = |lines: &AtomicU32| lines.load(Ordering::Relaxed) as f32 * 100. / 3.;
+    (line(&WHEEL_CHARS), line(&WHEEL_LINES))
+}
+
+/// How long a notch eases out (`ScrollResampler::set_wheel_ease_out`): on
+/// Windows WinUI's 250 ms; elsewhere the exponential ease's.
+pub(crate) fn wheel_ease_out() -> Option<std::time::Duration> {
+    cfg!(windows).then_some(std::time::Duration::from_millis(250))
 }
 
 /// Whether a wheel's notches ease (`ScrollResampler::set_wheel_eases`): not
@@ -266,9 +284,11 @@ mod tests {
         // macOS: an `NSScrollView`'s line; elsewhere a browser's.
         let line = if cfg!(target_os = "macos") { 10. } else { 40. };
         assert_eq!(step(None, 600.), line);
-        // Windows: three lines a notch, the default, scroll 100.
-        assert_eq!(step(Some(3), 600.), 100.);
-        assert_eq!(step(Some(6), 600.), 200.);
+        // Windows: three lines a notch, the default, scroll 15% of the page,
+        // as WinUI's ScrollViewer does.
+        assert_eq!(step(Some(3), 600.), 90.);
+        assert_eq!(step(Some(6), 600.), 180.);
+        assert_eq!(step(Some(1), 460.), 23.);
         assert_eq!(step(Some(0), 600.), 0.);
         // "One screen at a time" (WHEEL_PAGESCROLL).
         assert_eq!(step(Some(u32::MAX), 600.), 525.);

@@ -2899,6 +2899,7 @@ impl Host {
             scroll: {
                 let mut scroll = crate::scroll_resample::ScrollResampler::default();
                 scroll.set_wheel_eases(crate::scrollers::wheel_eases());
+                scroll.set_wheel_ease_out(crate::scrollers::wheel_ease_out());
                 scroll
             },
             touch: Default::default(),
@@ -7016,6 +7017,32 @@ impl Host {
     fn wheel_step_for(&self, delta: MouseScrollDelta) -> (f32, f32) {
         let viewport = self.context.viewport.with_untracked(|viewport| *viewport);
         let step = crate::scrollers::wheel_step(viewport);
+        // On Windows a notch is a share of the page of the view under the
+        // pointer, as WinUI's ScrollViewer's, in whole device pixels.
+        #[cfg(windows)]
+        let step = match delta {
+            MouseScrollDelta::LineDelta(x, y) if continuous_lines(x, y) => {
+                crate::scrollers::touchpad_step()
+            }
+            MouseScrollDelta::LineDelta(..) => {
+                let page = self
+                    .context
+                    .ui
+                    .wheel_page_at(self.cursor.0, self.cursor.1)
+                    .unwrap_or(viewport);
+                let (across, down) = crate::scrollers::wheel_step(page);
+                let unit = self.device_pixel();
+                let whole = |step: f32| {
+                    if unit > 0. {
+                        (step / unit).round() * unit
+                    } else {
+                        step
+                    }
+                };
+                (whole(across), whole(down))
+            }
+            _ => step,
+        };
         // On a GTK desktop a notch steps by the page of the view under
         // the pointer (`scrollers::gtk_step`), as GTK 4's does: 62 in
         // a 488-pixel view, where a browser's line moved 40.
@@ -7050,8 +7077,6 @@ impl Host {
             Some(line) if matches!(delta, MouseScrollDelta::LineDelta(..)) => (step.0, line),
             _ => step,
         };
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let _ = delta;
         step
     }
     fn device_pixel(&self) -> f32 {

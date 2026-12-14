@@ -134,6 +134,18 @@ Heard, through a loopback capture of the default output (WASAPI, shared mode) wh
 cargo run --release -p zgx-audio --features device --example device_probe -- after 10 close
 ```
 
+## A mouse wheel on Windows, against WinUI
+
+`scripts/windows_scroll_feel.py` turns the wheel by SendInput (120 a notch) over zgx's `scroll_feel` list, WinUI 3's ScrollViewer over the same rows (`scripts/scroll_probe/winui_ref`, Windows App SDK 1.6) and a Win32 ListBox, five notches 600 ms apart and then ten 40 ms apart, and reads where each list is every frame it moves. On GitHub's `windows-latest` runner (`--sweep`: windows 500 and 800 tall, 1, 3 and 6 lines a notch by SPI_SETWHEELSCROLLLINES), WinUI's notch scrolls 5% of its view a line, rounded to a whole pixel (23, 69 and 138 px in a 461-pixel view; 37, 112 and 225 in a 749-pixel one), eased out as 1 - (1 - t)² over about 250 ms, and ten fast notches move ten steps exactly: no acceleration. The ListBox jumps 3 rows (120 px) at once.
+
+zgx's notch on Windows now does WinUI's: the lines a notch (SPI_GETWHEELSCROLLLINES) times a twentieth of the height of the scroll view under the pointer, in whole device pixels, eased out quadratically over 250 ms, a notch that comes during the ease starting it again over everything left (`a_notch_eases_out_as_winuis_does`). A precision touchpad's fractions of a line keep Chromium's 100/3 px a line. Medians of 3 rounds on the runner at 3 lines (step, ten notches, settled, frames a notch): zgx 75 px (5% × 3 of its 500-pixel view), 750, 242 ms, 11; WinUI 69 (of its 461), 691, 232 ms, 10. Before, zgx stepped 100 px a notch, eased exponentially, settled in about 180 ms. `--check` runs zgx alone and fails unless a notch steps 75 ± 1 px, ten 750 ± 2, each settles in 200–300 ms over 8 frames or more and never steps back.
+
+```powershell
+cargo build --release -p zgx-desktop --example scroll_feel
+msbuild scripts\scroll_probe\winui_ref\WinUIRef.csproj -restore -p:Configuration=Release -p:Platform=x64
+python scripts/windows_scroll_feel.py --zgx target/release/examples/scroll_feel.exe --winui <WinUIRef.exe>
+```
+
 ## Linux native checks
 
 Native examples run under Xvfb with Openbox, using llvmpipe Vulkan:
