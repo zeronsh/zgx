@@ -297,6 +297,15 @@ pub(super) fn initialize_grid_tracks(
     // Mark first and last grid lines as collapsed
     tracks.first_mut().unwrap().collapse();
     tracks.last_mut().unwrap().collapse();
+
+    // zgx: the gutters on either side of a collapsed track collapse into one,
+    // and past the last track there is none: the gutter before collapsed
+    // tracks that end the grid collapses too (CSS Grid 7.2.3.2).
+    let mut track = tracks.len().saturating_sub(2);
+    while track >= 2 && tracks[track].is_collapsed {
+        tracks[track - 1].collapse();
+        track -= 2;
+    }
 }
 
 /// Utility function for repeating logic of creating implicit tracks
