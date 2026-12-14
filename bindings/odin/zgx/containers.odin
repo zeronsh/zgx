@@ -339,10 +339,37 @@ min_rest :: proc(points: f32) -> Prop {return area_num(in_containers(EXTRA_SPLIT
 
 // `then`'s elements while `cond` is true, else `otherwise`'s (or nothing),
 // each made as it shows: a branch never shown is never made. Each builds
-// with `context.user_ptr` set to `data`, if given.
-show :: proc(cond: Bool, then: proc() -> Node, otherwise: proc() -> Node = nil, data: rawptr = nil) -> Node {
+// with `context.user_ptr` set to `data`, if given. `cond` is a state, or a
+// proc read as Luau's `ui.show(function() … end, …)` is (again as what it
+// reads changes): a row's own test, with no state made for it.
+//
+//	ui.show(proc(p: ^Paper) -> bool {return ui.get(renaming) == p.id}, title_input, title_text, p)
+show :: proc {
+	show_state,
+	show_proc,
+	show_proc_with,
+}
+show_state :: proc(cond: Bool, then: proc() -> Node, otherwise: proc() -> Node = nil, data: rawptr = nil) -> Node {
+	return show_node({prop = in_containers(EXTRA_SHOW_WHEN), tag = TAG_STATE_BOOL, a = u64(uintptr(cond))}, then, otherwise, data)
+}
+show_proc :: proc(cond: proc() -> bool, then: proc() -> Node, otherwise: proc() -> Node = nil, data: rawptr = nil) -> Node {
+	when_ := Raw_Prop{prop = in_containers(EXTRA_SHOW_WHEN), tag = TAG_FN, a = u64(uintptr(rawptr(call_show_when))), b = u64(uintptr(rawptr(cond))), c = u64(uintptr(data))}
+	return show_node(when_, then, otherwise, data)
+}
+show_proc_with :: proc(cond: proc(data: ^$T) -> bool, then: proc() -> Node, otherwise: proc() -> Node = nil, data: ^T) -> Node {
+	when_ := Raw_Prop{prop = in_containers(EXTRA_SHOW_WHEN), tag = TAG_FN, a = u64(uintptr(rawptr(call_compute_bool_with))), b = u64(uintptr(rawptr(cond))), c = u64(uintptr(data))}
+	return show_node(when_, then, otherwise, data)
+}
+@(private)
+call_show_when :: proc "c" (data, user: rawptr) -> bool {
+	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
+	return (cast(proc() -> bool)data)()
+}
+@(private)
+show_node :: proc(when_: Raw_Prop, then: proc() -> Node, otherwise: proc() -> Node, data: rawptr) -> Node {
 	own: [3]Raw_Prop
-	own[0] = {prop = in_containers(EXTRA_SHOW_WHEN), tag = TAG_STATE_BOOL, a = u64(uintptr(cond))}
+	own[0] = when_
 	own[1] = {prop = in_containers(EXTRA_SHOW_THEN), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(then))), c = u64(uintptr(data))}
 	n := 2
 	if otherwise != nil {
