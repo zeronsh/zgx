@@ -67,7 +67,7 @@ SUITE_JOBS = {
     "linux": [("linux-lint", "linux"), ("linux-test", "linux"), ("linux-wasm", "linux"),
               ("linux-gpu", "linux"), ("linux-probes", "linux"), ("linux-odin", "linux")],
     "perf": [("perf-main", "linux"), ("perf-rest", "linux"), ("perf-xeon", "xeon"), ("perf", "linux")],
-    "macos": [("macos", "macos"), ("macos-metal", "macos")],
+    "macos": [("macos", "macos"), ("macos-metal", "macos"), ("macos-package", "macos")],
     "windows": [("windows", "windows"), ("windows-d3d11", "windows")],
 }
 # Job -> the runner it takes.
@@ -75,7 +75,7 @@ JOBS = {job: runner for jobs in SUITE_JOBS.values() for job, runner in jobs}
 # A planned job run as steps of another of ci.yml's jobs, on its runner: the
 # plan selects each as before, and the job runs the steps of those selected.
 # macOS's runners are few and zeron's too: one a run, not two.
-FOLDED = {"macos-metal": "macos"}
+FOLDED = {"macos-metal": "macos", "macos-package": "macos"}
 
 # perf's builds count their scenes side by side, and `perf` merges their
 # tables into one verdict: the planner selects `perf`, and its parts follow.
@@ -183,7 +183,7 @@ PART_JOBS = {
 CRATE_JOBS = {
     "comparisons/demo": WORKSPACE,
     "comparisons/workload": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
-    "crates/zgx": ALL,
+    "crates/zgx": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-3d": WORKSPACE + ("linux-gpu", "linux-probes", "perf"),
     "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-probes", "linux-odin", "perf"),
     "crates/zgx-c": WORKSPACE + ("linux-odin", "perf"),
@@ -192,7 +192,7 @@ CRATE_JOBS = {
     "crates/zgx-dom": WORKSPACE + ("linux-wasm",),
     "crates/zgx-fx": WORKSPACE + ("linux-gpu", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-ghostty-sys": WORKSPACE,
-    "crates/zgx-gpu": ALL,
+    "crates/zgx-gpu": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-ladybird-sys": WORKSPACE,
     "crates/zgx-module": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-module/fixture": WORKSPACE + ("perf",),
@@ -201,7 +201,7 @@ CRATE_JOBS = {
     "crates/zgx-run": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
     "crates/zgx-script": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-terminal": WORKSPACE + ("linux-probes", "linux-odin", "perf"),
-    "crates/zgx-text": ALL,
+    "crates/zgx-text": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-video": WORKSPACE + ("linux-gpu", "perf"),
     "scripts/perf/fingerprint": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
 }
@@ -262,10 +262,17 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # The Linux desktop's code: every Linux job building zgx-desktop.
     (("linux-lint", "linux-test", "linux-gpu", "linux-probes", "linux-odin"), LINUX_ONLY),
     # The Linux jobs' packages and Vulkan loader; perf installs with apt-install.sh too.
-    (LINUX, [".github/linux-packages.txt", "scripts/build_vulkan_loader.sh", "scripts/fetch_release.sh"]),
+    (LINUX, [".github/linux-packages.txt", "scripts/build_vulkan_loader.sh"]),
+    # Fetched by the Linux jobs, and by odin_tools.sh on macOS.
+    (LINUX + ("macos-package",), ["scripts/fetch_release.sh"]),
     (LINUX + ("perf",), [".github/apt-install.sh"]),
     # Luau formatting.
     (("linux-lint",), ["stylua.toml", ".styluaignore"]),
+    # The Odin package as opm installs it (its sources, the archive build.sh
+    # makes, the example it builds): also checked on macOS (macos-package),
+    # whose runners are few, only when one of them changes.
+    (("linux-odin", "macos-package"), ["bindings/odin/zgx/**", "bindings/odin/build.sh",
+                                       "bindings/odin/examples/counter/**"]),
     # The Odin bindings: tested in linux-odin.
     (("linux-odin",), ["bindings/**"]),
 ]
@@ -298,8 +305,9 @@ SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # The native probes: Linux's (linux-lint tests their list's core counts).
     (("linux-lint", "linux-probes"), ["scripts/linux_smokes.py", "scripts/platform_smoke.py"]),
     (("linux-probes",), ["scripts/*_smoke.py"]),
-    # The Odin package's install check and its tools: linux-odin runs them.
-    (("linux-odin",), ["scripts/odin_*.sh"]),
+    # The Odin package's install check and its tools: linux-odin and
+    # macos-package run them.
+    (("linux-odin", "macos-package"), ["scripts/odin_*.sh"]),
     # Any other script the Linux jobs may run.
     (LINUX, ["scripts/**"]),
     # Markdown nothing compiles (Markdown inside a crate's sources or
