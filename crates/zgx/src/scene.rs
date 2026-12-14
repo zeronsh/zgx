@@ -2294,7 +2294,8 @@ struct Node {
     /// box's own drawing (an icon's artwork, `Scene::set_drawing`): absolute
     /// and unsized, it fills its box. One byte: a node is no larger than a
     /// bool made it.
-    /// `OFF_GRID`: its `bounds` lie off the device pixel grid.
+    /// `OFF_GRID`: its `bounds` lie off the device pixel grid, or its
+    /// translation places it (`Scene::set_placed_by_translation`).
     boxed: u8,
     /// Its lines run right to left (`Scene::set_direction`, its own or its
     /// parent's): `style` is then laid out mirrored (`laid_out_style`).
@@ -2396,6 +2397,11 @@ struct ColdMaps {
     /// at the next frame (`snap_once`: a finished animation's box). A node
     /// gone is let go of as the pass runs: its id can't come back.
     snapping: rustc_hash::FxHashMap<NodeId, bool>,
+    /// Nodes whose translation places them (`set_placed_by_translation`),
+    /// each counted `OFF_GRID` while there is a pixel scale. Empty in most
+    /// scenes, where that costs a length check. Nodes gone are let go as it
+    /// doubles, and never name another node (`NodeId` is generational).
+    placed: rustc_hash::FxHashSet<NodeId>,
     /// Scroll views whose answers took what they hold as their size along
     /// an axis nothing else sized (`scroll_natural`): the question asked
     /// of the content, its answer, and the axes taken (1 width, 2 height).
@@ -2457,8 +2463,8 @@ struct ColdMaps {
     languages: NodeMap<Arc<str>>,
     /// Counts changes to `languages` (`language_revision`).
     language_revision: u64,
-    /// Drop shadows (`set_drop_shadow`).
-    drop_shadows: NodeMap<DropShadow>,
+    /// Drop shadows (`set_drop_shadow`), each as drawn and as given.
+    drop_shadows: NodeMap<select::CastShadow>,
     /// Nodes whose layer shaders read what's behind them: as a backdrop
     /// blur, what they show depends on that. (Here, cold: few scenes have
     /// any, and the scene's own layout is what every frame's walk reads.)
@@ -5229,6 +5235,27 @@ impl Scene {
     /// `layout_bounds`, read by the frame's own work: noted by no mount.
     pub(crate) fn layout_box(&self, id: NodeId) -> Rect {
         self.node(id).bounds
+    }
+    /// The translation that puts `id`, translated by `t`, on whole device
+    /// pixels where it then lies (`device_pixel`), as Blink snaps a caret's
+    /// rect: paint snaps its layout box (`snapped_bounds`) and adds its own
+    /// and its ancestors' translations after, so `t` makes up the rest. From
+    /// the layout as it stands; `t` itself without a pixel scale.
+    pub(crate) fn translation_on_pixels(&self, id: NodeId, t: Transform) -> Transform {
+        let scale = self.pixel_scale;
+        if scale <= 0. {
+            return t;
+        }
+        let node = self.node(id);
+        let (laid, own) = (node.bounds, node.transform);
+        let painted = snap_box(laid, scale);
+        // Its ancestors' translations.
+        let shown = self.world_bounds(id);
+        let (ax, ay) = (shown.x - laid.x - own.x, shown.y - laid.y - own.y);
+        Transform {
+            x: device_pixel(laid.x + ax + t.x, scale) - painted.x - ax,
+            y: device_pixel(laid.y + ay + t.y, scale) - painted.y - ay,
+        }
     }
     /// A read of `id`'s geometry by the observer a mount runs now, if one
     /// is (`geometry_reader`).
@@ -18521,6 +18548,61 @@ impl Scene {
             cold.snapping.remove(&id);
         }
     }
+    /// Whether `id`'s translation places it, as its layout would, rather
+    /// than moving it: with a pixel scale, each edge of its box as
+    /// translated is painted on its nearest device pixel, as Blink snaps a
+    /// box laid out between pixels. Unmarked, the walk snaps its layout box
+    /// and adds its translation after, so a box in motion glides between
+    /// pixels; one placed that way (a slider's thumb at 30%, a
+    /// translation of 38.625 pixels from a box at 22.5) landed a pixel
+    /// from Chrome's and a pixel narrower. For parts a control places
+    /// itself each time its value changes, without laying out again.
+    /// Plumbing for zgx's controls, not a stable API.
+    #[doc(hidden)]
+    pub fn set_placed_by_translation(&mut self, id: NodeId, places: bool) {
+        if self.placed_by_translation(id) == places {
+            return;
+        }
+        if places {
+            // Those gone let go of as it doubles.
+            let held = self.cold.as_ref().map_or(0, |cold| cold.placed.len());
+            if held >= 16 && held.is_power_of_two() {
+                let gone: Vec<NodeId> = self.cold.as_ref().map_or(Vec::new(), |cold| {
+                    cold.placed
+                        .iter()
+                        .copied()
+                        .filter(|id| !self.contains(*id))
+                        .collect()
+                });
+                for gone in gone {
+                    self.cold.get_or_insert_default().placed.remove(&gone);
+                }
+            }
+            self.cold.get_or_insert_default().placed.insert(id);
+        } else if let Some(cold) = &mut self.cold {
+            cold.placed.remove(&id);
+        }
+        let scale = self.pixel_scale;
+        let node = self.node_mut(id);
+        let off = scale > 0. && (snap_box(node.bounds, scale) != node.bounds || places);
+        let was = node.boxed & OFF_GRID != 0;
+        node.boxed = node.boxed & !OFF_GRID | if off { OFF_GRID } else { 0 };
+        if off != was {
+            match off {
+                true => self.off_grid_count += 1,
+                false => self.off_grid_count -= 1,
+            }
+        }
+        self.invalidate(id, PAINT);
+    }
+    /// Whether `id`'s translation places it (`set_placed_by_translation`):
+    /// a length check where no node's does.
+    #[inline]
+    fn placed_by_translation(&self, id: NodeId) -> bool {
+        self.cold
+            .as_ref()
+            .is_some_and(|cold| !cold.placed.is_empty() && cold.placed.contains(&id))
+    }
     /// Whether `id`'s translation stays on whole device pixels
     /// (`set_pixel_snap`).
     pub(crate) fn snaps_to_pixels(&self, id: NodeId) -> bool {
@@ -18645,12 +18727,23 @@ impl Scene {
         self.pixel_scale = scale;
         self.adjusts_fonts = self.languages || rounds_lines(scale);
         self.watch_kinds();
+        if self.has_drop_shadows() {
+            self.place_drop_shadows();
+        }
         // Which boxes lie off the new grid (`off_grid`), each node's.
         self.off_grid_count = 0;
         for node in self.slots.iter_mut().filter_map(|slot| slot.node.as_mut()) {
             let off_grid = scale > 0. && snap_box(node.bounds, scale) != node.bounds;
             node.boxed = node.boxed & !OFF_GRID | if off_grid { OFF_GRID } else { 0 };
             self.off_grid_count += usize::from(off_grid);
+        }
+        // Those their translations place, on or off it.
+        if self
+            .cold
+            .as_ref()
+            .is_some_and(|cold| !cold.placed.is_empty())
+        {
+            self.count_placed_off_grid();
         }
         // What scrolled before is put on the new grid, and borders on it
         // (`round_border`), from the widths they were given.
@@ -20111,6 +20204,37 @@ impl Scene {
                 }
             }
         }
+        if self
+            .cold
+            .as_ref()
+            .is_some_and(|cold| !cold.placed.is_empty())
+        {
+            self.count_placed_off_grid();
+        }
+    }
+    /// Each node its translation places (`set_placed_by_translation`)
+    /// counted `OFF_GRID`, wherever layout put its box, so a snapping walk
+    /// reaches it (`snapped_bounds`). Only scenes holding one get here.
+    #[cold]
+    #[inline(never)]
+    fn count_placed_off_grid(&mut self) {
+        if self.pixel_scale <= 0. {
+            return;
+        }
+        let Some(cold) = &self.cold else {
+            return;
+        };
+        let ids: Vec<NodeId> = cold.placed.iter().copied().collect();
+        for id in ids {
+            if !self.contains(id) {
+                continue;
+            }
+            let node = self.tree_node_mut(id);
+            if node.boxed & OFF_GRID == 0 {
+                node.boxed |= OFF_GRID;
+                self.off_grid_count += 1;
+            }
+        }
     }
     /// Whether a paint walk from `root` puts its boxes' edges on whole
     /// device pixels (`snapped_bounds`): with a pixel scale, from the window or
@@ -20161,8 +20285,23 @@ impl Scene {
         }
         // Items share their clips, most in runs: the last one's, snapped.
         let mut last = SnappedClip::NONE;
-        for item in items {
-            self.snap_item(item.id, &mut item.bounds, &mut item.clip, &mut last);
+        // Most scenes place no box by its translation
+        // (`set_placed_by_translation`): their items aren't asked.
+        match self
+            .cold
+            .as_ref()
+            .is_some_and(|cold| !cold.placed.is_empty())
+        {
+            false => {
+                for item in items {
+                    self.snap_item::<false>(item.id, &mut item.bounds, &mut item.clip, &mut last);
+                }
+            }
+            true => {
+                for item in items {
+                    self.snap_item::<true>(item.id, &mut item.bounds, &mut item.clip, &mut last);
+                }
+            }
         }
     }
     /// An item's box (`snapped_bounds`) and its clip on whole device
@@ -20174,9 +20313,10 @@ impl Scene {
     /// the box's own pixel each way, or the part of a pixel its edge
     /// covers past the clip's. A walk leaves out such an item only where
     /// its ink misses its clip, so the walks that leave it out and those
-    /// that keep it paint alike.
+    /// that keep it paint alike. `PLACED`: some node's translation may
+    /// place it (`set_placed_by_translation`).
     #[inline]
-    fn snap_item(
+    fn snap_item<const PLACED: bool>(
         &self,
         id: NodeId,
         bounds: &mut Rect,
@@ -20200,7 +20340,7 @@ impl Scene {
         #[cfg(debug_assertions)]
         assert_eq!(
             node.boxed & OFF_GRID != 0,
-            self.off_grid(node.bounds),
+            self.off_grid(node.bounds) || self.pixel_scale > 0. && self.placed_by_translation(id),
             "off_grid stale for {:?} at {}",
             node.bounds,
             self.pixel_scale
@@ -20224,7 +20364,13 @@ impl Scene {
             *clip = Some(last.snapped);
         }
         if moves {
-            *bounds = self.snapped_bounds(node, *bounds);
+            // (One call of `snapped_bounds`, inlined here as it always was:
+            // a placed box's own snap is out of line.)
+            *bounds = match PLACED && self.placed_by_translation(id) {
+                true => self.placed_bounds(node, *bounds),
+                false => None,
+            }
+            .unwrap_or_else(|| self.snapped_bounds(node, *bounds));
         }
     }
     /// Whether a kept frame's item (`item_in`, `box_in`) is snapped: as
@@ -20232,6 +20378,20 @@ impl Scene {
     /// the walk's root's.
     fn kept_snaps(&self, id: NodeId) -> bool {
         self.snap_needed() && self.walk_snaps(Some(id))
+    }
+    /// `snapped_bounds` for a box its translation places
+    /// (`set_placed_by_translation`): each edge of its box as translated on
+    /// its nearest device pixel, as Blink snaps a box laid out there. None
+    /// for a transformed node, or one that isn't a box: `snapped_bounds`
+    /// has it.
+    #[cold]
+    #[inline(never)]
+    fn placed_bounds(&self, node: &Node, shown: Rect) -> Option<Rect> {
+        let boxed = matches!(
+            node.kind,
+            NodeKind::Rect(_) | NodeKind::Quad(_) | NodeKind::Panel { .. }
+        );
+        (boxed && !node.transformed()).then(|| snap_box(shown, self.pixel_scale))
     }
     /// `node`'s box `shown` (its layout box moved by its translations),
     /// off the grid or perhaps off it, as a walk that snaps paints it: its
@@ -20558,7 +20718,7 @@ extern "C" fn snap_kept_entry(
     clip: &mut Option<Rect>,
 ) {
     if scene.kept_snaps(id) {
-        scene.snap_item(id, bounds, clip, &mut SnappedClip::fresh());
+        scene.snap_item::<true>(id, bounds, clip, &mut SnappedClip::fresh());
     }
 }
 /// `snap_kept_entry`, unwinding, in a debug build.
@@ -20566,7 +20726,7 @@ extern "C" fn snap_kept_entry(
 #[inline(never)]
 fn snap_kept_entry(scene: &Scene, id: NodeId, bounds: &mut Rect, clip: &mut Option<Rect>) {
     if scene.kept_snaps(id) {
-        scene.snap_item(id, bounds, clip, &mut SnappedClip::fresh());
+        scene.snap_item::<true>(id, bounds, clip, &mut SnappedClip::fresh());
     }
 }
 /// The last clip a snapping pass met (`Scene::snap_item`), by its bits,
@@ -29245,6 +29405,8 @@ mod nonfinite_transform_tests {
 mod advanced_layout;
 #[path = "scene_select.rs"]
 mod select;
+#[doc(hidden)]
+pub use select::device_pixel;
 pub use select::{DropShadow, HighlightPiece, TextHighlight, TextLeaf, TextMark, TextShadow};
 #[path = "scene_view.rs"]
 mod view;

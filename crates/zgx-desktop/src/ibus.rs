@@ -22,7 +22,11 @@ use std::{
     collections::VecDeque,
     ops::Range,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -195,6 +199,9 @@ pub(crate) enum Signal {
         cursor: usize,
         attributes: Vec<Attribute>,
         visible: bool,
+        /// Shown in IBus's commit mode (`IBUS_ENGINE_PREEDIT_COMMIT`): the
+        /// field losing focus takes it (`Context::commits_preedit`).
+        commit_mode: bool,
     },
     ShowPreedit,
     HidePreedit,
@@ -263,6 +270,7 @@ pub(crate) struct Context {
     stop: Arc<crate::linux_dbus::Stop>,
     next_key: u64,
     gone: bool,
+    commits_preedit: Arc<AtomicBool>,
 }
 
 impl Context {
@@ -274,6 +282,8 @@ impl Context {
         let wake = Arc::new(Wake::new()?);
         let stop = Arc::new(crate::linux_dbus::Stop::new()?);
         let (woken, stopped) = (wake.clone(), stop.clone());
+        let commits_preedit = Arc::new(AtomicBool::new(false));
+        let commits = commits_preedit.clone();
         thread::Builder::new()
             .name("zgx-ibus".into())
             .spawn(move || {
@@ -282,7 +292,8 @@ impl Context {
                     notify();
                 };
                 match connect(&address) {
-                    Some((channel, path)) => {
+                    Some((channel, path, client_commits)) => {
+                        commits.store(client_commits, Ordering::Relaxed);
                         serve(&channel, &path, &asked, &woken, &stopped, &said, &notify)
                     }
                     None => tell(Signal::Gone),
@@ -296,7 +307,16 @@ impl Context {
             stop,
             next_key: 0,
             gone: false,
+            commits_preedit,
         })
+    }
+
+    /// Whether the app commits a composition shown in commit mode itself
+    /// as its field loses focus, IBus no longer committing it as the context
+    /// resets or loses focus (`ClientCommitPreedit`, IBus 1.5.27 on, as
+    /// GTK's IBus module sets it).
+    pub(crate) fn commits_preedit(&self) -> bool {
+        self.commits_preedit.load(Ordering::Relaxed)
     }
 
     fn ask(&self, request: Request) {
@@ -371,8 +391,9 @@ impl Drop for Context {
     }
 }
 
-/// A connection to IBus's bus and a new input context's path on it.
-fn connect(address: &str) -> Option<(Channel, String)> {
+/// A connection to IBus's bus, a new input context's path on it, and
+/// whether the app commits its compositions (`Context::commits_preedit`).
+fn connect(address: &str) -> Option<(Channel, String, bool)> {
     let mut channel = Channel::open_private(address).ok()?;
     channel.register().ok()?;
     channel.set_watch_enabled(true);
@@ -388,6 +409,22 @@ fn connect(address: &str) -> Option<(Channel, String)> {
         .ok()?;
     let path: dbus::Path = reply.read1().ok()?;
     let path = path.to_string();
+    // A composition shown in commit mode is the app's to commit, into the
+    // field losing focus, as GTK's IBus module does
+    // (`ibus_input_context_set_client_commit_preedit`): IBus commits it as
+    // the context resets, by then for the field focus went to. An IBus
+    // older than 1.5.27 refuses the property and commits as before.
+    let client_commits = Message::new_method_call(
+        SERVICE,
+        path.as_str(),
+        "org.freedesktop.DBus.Properties",
+        "Set",
+    )
+    .ok()?
+    .append3(CONTEXT, "ClientCommitPreedit", Variant((true,)));
+    let client_commits = channel
+        .send_with_reply_and_block(client_commits, Duration::from_secs(5))
+        .is_ok();
     // Its signals come to this connection alone; the rule says so to a
     // daemon that asks.
     let rule = format!("type='signal',interface='{CONTEXT}',path='{path}'");
@@ -404,7 +441,7 @@ fn connect(address: &str) -> Option<(Channel, String)> {
         .append1(CAP_PREEDIT_TEXT | CAP_FOCUS | CAP_SURROUNDING_TEXT);
     channel.send(capabilities).ok()?;
     channel.flush();
-    Some((channel, path))
+    Some((channel, path, client_commits))
 }
 
 fn method(path: &str, name: &str) -> Option<Message> {
@@ -559,12 +596,15 @@ fn signal(message: &Message) -> Option<Signal> {
             let text: Variant<Box<dyn RefArg>> = args.read().ok()?;
             let cursor: u32 = args.read().ok()?;
             let visible: bool = args.read().ok()?;
+            // `UpdatePreeditTextWithMode`'s: 1 commit, 0 clear.
+            let mode: u32 = args.read().unwrap_or(0);
             let (text, attributes) = text_of(&*text.0)?;
             Signal::Preedit {
                 text,
                 cursor: cursor as usize,
                 attributes,
                 visible,
+                commit_mode: mode == 1,
             }
         }
         "ShowPreeditText" => Signal::ShowPreedit,
@@ -905,7 +945,23 @@ mod tests {
                 cursor: 2,
                 attributes: attributes.to_vec(),
                 visible: true,
+                commit_mode: false,
             })
+        );
+        let with_mode = Message::new_signal("/p", CONTEXT, "UpdatePreeditTextWithMode")
+            .unwrap()
+            .append3(ibus_text("ka", &[]), 2u32, true)
+            .append1(1u32);
+        assert_eq!(
+            signal(&with_mode),
+            Some(Signal::Preedit {
+                text: "ka".into(),
+                cursor: 2,
+                attributes: Vec::new(),
+                visible: true,
+                commit_mode: true,
+            }),
+            "IBus's commit mode"
         );
         let commit = Message::new_signal("/p", CONTEXT, "CommitText")
             .unwrap()
