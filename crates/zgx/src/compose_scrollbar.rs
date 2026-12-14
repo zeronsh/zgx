@@ -848,10 +848,27 @@ fn fluent_colors(dark: bool) -> [Color; 3] {
 /// others, a pixel more where that centres it in whole pixels, its corner
 /// floored), moved toward its end, as tall as half the square and a pixel;
 /// drawn as the whole pixels whose centres it holds, a rectangle a row (a
-/// column across).
+/// column across): shapes a renderer draws as quads, with no raster made.
 #[cold]
 #[inline(never)]
 fn fluent_triangle(color: Color, (w, h): (f32, f32), toward: u8, scale: f32) -> NodeKind {
+    let mut canvas = crate::canvas::Canvas::new();
+    let scale = if scale > 0. { scale } else { 1. };
+    for (line, start, end) in fluent_triangle_rows((w, h), toward) {
+        let (x, y, width, height) = match toward {
+            0 | 2 => (start, line, end - start, 1.),
+            _ => (line, start, 1., end - start),
+        };
+        let rect = crate::scene::Rect::new(x / scale, y / scale, width / scale, height / scale);
+        canvas.fill(crate::canvas::Path::rectangle(rect), color);
+    }
+    NodeKind::Canvas(std::sync::Arc::new(canvas))
+}
+
+/// `fluent_triangle`'s pixels in a button `w` by `h` device pixels pointing
+/// `toward`: each row's (a column's, across) line, and its first and end
+/// pixel across.
+fn fluent_triangle_rows((w, h): (f32, f32), toward: u8) -> Vec<(f32, f32, f32)> {
     let factor = w.max(h) / 18.;
     let side = (9. * factor).ceil();
     let side = side + (w.min(h) - side).rem_euclid(2.);
@@ -882,27 +899,22 @@ fn fluent_triangle(color: Color, (w, h): (f32, f32), toward: u8, scale: f32) -> 
         3 => (2. * x + side - base, 2. * x + side - tip),
         _ => (base, tip),
     };
-    let mut canvas = crate::canvas::Canvas::new();
     // Each edge from its nearest pixel boundary, as Skia's scan converter
     // rounds it.
     let edge = |at: f32| (at + 0.5).floor();
     let (from, to) = (base.min(tip), base.max(tip));
+    let mut rows = Vec::new();
     let mut line = edge(from);
     while line < edge(to) {
         // Half its width at this row's centre.
         let half = side / 2. * (line + 0.5 - tip).abs() / tall;
         let (start, end) = (edge(middle - half), edge(middle + half));
         if end > start {
-            let (rx, ry, rw, rh) = match toward {
-                0 | 2 => (start, line, end - start, 1.),
-                _ => (line, start, 1., end - start),
-            };
-            let rect = crate::scene::Rect::new(rx / scale, ry / scale, rw / scale, rh / scale);
-            canvas.fill(crate::canvas::Path::rectangle(rect), color);
+            rows.push((line, start, end));
         }
         line += 1.;
     }
-    NodeKind::Canvas(std::sync::Arc::new(canvas))
+    rows
 }
 
 /// Chrome's classic macOS thumb (`Look::mac`) at device scale `scale`, in
@@ -1464,6 +1476,16 @@ pub(crate) fn mount(
     type CaretKey = (Color, (f32, f32), u8, f32);
     type TrackKey = ([Color; 3], (f32, f32), bool, bool, f32);
     let drawn_carets: [Cell<Option<CaretKey>>; 2] = Default::default();
+    // Each arrow button as last placed: its wash's and caret's colours,
+    // size, place, direction, cell and scale.
+    type ButtonKey = (Color, Color, (f32, f32), (f32, f32), u8, f32, f32);
+    let placed_buttons: [Cell<Option<ButtonKey>>; 2] = Default::default();
+    // Chrome's palette and borders for the look, and whether the theme
+    // leaves the track's and thumb's colours to the platform, by the look
+    // and the theme's revision they were found at.
+    type Chromes = (Option<[Color; 3]>, Option<[Color; 2]>, bool, bool);
+    type Found = ((bool, bool, u64), Chromes);
+    let chromes: Cell<Option<Found>> = Cell::new(None);
     let drawn_track: Cell<Option<TrackKey>> = Cell::new(None);
     ui.bind(overlay, move || {
         let Some(mut ui) = weak.upgrade() else {
@@ -1629,22 +1651,38 @@ pub(crate) fn mount(
             theme.color(tok::SCROLLBAR_TRACK),
             theme.color(tok::SCROLLBAR_THUMB),
         );
-        let dark = theme.theme_kind().is_dark();
-        // macOS's, its track's borders after.
-        let (palette, borders) = match (look.fluent, look.mac) {
-            (true, true) => {
-                let [rest, on, track, inner, outer] = mac_colors(dark);
-                (Some([rest, on, track]), Some([inner, outer]))
+        // macOS's, its track's borders after (the theme asked only for
+        // these looks).
+        // Kept while the theme's tokens and the look are as they were: a
+        // scroll asks the theme nothing new.
+        let chrome = (look.fluent, look.mac, theme.revision());
+        let (palette, borders, platform_track, platform_thumb) = match chromes.get() {
+            Some((at, found)) if at == chrome => found,
+            _ => {
+                let dark = || theme.theme_kind().is_dark();
+                let (palette, borders) = match (look.fluent, look.mac) {
+                    (true, true) => {
+                        let [rest, on, track, inner, outer] = mac_colors(dark());
+                        (Some([rest, on, track]), Some([inner, outer]))
+                    }
+                    (true, false) => (Some(fluent_colors(dark())), None),
+                    _ => (None, None),
+                };
+                let found = (
+                    palette,
+                    borders,
+                    palette.is_some() && theme.is_platform(tok::SCROLLBAR_TRACK),
+                    palette.is_some() && theme.is_platform(tok::SCROLLBAR_THUMB),
+                );
+                chromes.set(Some((chrome, found)));
+                found
             }
-            (true, false) => (Some(fluent_colors(dark)), None),
-            _ => (None, None),
         };
-        let platform_track = theme.is_platform(tok::SCROLLBAR_TRACK);
         let track_color = match palette {
             Some([_, _, track]) if platform_track => track,
             _ => track_color,
         };
-        let palette = palette.filter(|_| theme.is_platform(tok::SCROLLBAR_THUMB));
+        let palette = palette.filter(|_| platform_thumb);
         match borders {
             // An app's track colour borders it too, as Chrome's does.
             Some([inner, outer]) if platform_track && track_alpha > 0. => {
@@ -1747,21 +1785,36 @@ pub(crate) fn mount(
                     ),
                     (false, _) => (Color(0, 0, 0, 0), shown),
                 };
-                let place = if horizontal {
-                    Transform { x: at, y: across }
-                } else {
-                    Transform { x: across, y: at }
+                let place = match horizontal {
+                    true => (at, across),
+                    false => (across, at),
                 };
-                scene.set_style(wash, fixed(size.0, size.1));
+                // Unset: whole points, as `fluent_parts` takes it.
+                let scale = scene.pixel_scale();
+                let scale = if scale > 0. { scale } else { 1. };
+                // As it was: a scroll moves the thumb alone.
+                let button = (wash_color, caret_color, size, place, toward, cell, scale);
+                let placed = &placed_buttons[usize::from(which == 2)];
+                if placed.get() == Some(button) {
+                    continue;
+                }
+                placed.set(Some(button));
+                let place = Transform {
+                    x: place.0,
+                    y: place.1,
+                };
+                // A wash with no colour takes no room in the frame's walks.
+                let washed = match wash_color.3 > 0 {
+                    true => size,
+                    false => (0., 0.),
+                };
+                scene.set_style(wash, fixed(washed.0, washed.1));
                 scene.set_kind(wash, wash_kind(wash_color, look.radius));
                 scene.set_transform(wash, place);
                 scene.set_style(node, fixed(size.0, size.1));
                 let drawn = &drawn_carets[usize::from(which == 2)];
                 match fluent {
                     Some(_) => {
-                        // Unset: whole points, as `fluent_parts` takes it.
-                        let scale = scene.pixel_scale();
-                        let scale = if scale > 0. { scale } else { 1. };
                         let device = ((size.0 * scale).round(), (size.1 * scale).round());
                         let key = (caret_color, device, toward, scale);
                         if drawn.get() != Some(key) {
@@ -1829,7 +1882,9 @@ pub(crate) fn mount(
 
 #[cfg(test)]
 mod tests {
-    use super::{FLUENT, MAC_CLASSIC, fluent_parts, fluent_triangle, mac_thumb};
+    use super::{
+        FLUENT, MAC_CLASSIC, fluent_parts, fluent_triangle, fluent_triangle_rows, mac_thumb,
+    };
     use crate::scene::{Color, NodeKind};
 
     /// The rows (a column's, across) a triangle fills: each its first pixel
@@ -1839,21 +1894,29 @@ mod tests {
         else {
             panic!("a canvas");
         };
-        let mut rows = Vec::new();
-        for draw in canvas.commands() {
+        let rows = fluent_triangle_rows(button, toward);
+        // A rectangle a row, placed in points.
+        assert_eq!(canvas.commands().len(), rows.len());
+        for (draw, &(line, start, end)) in canvas.commands().iter().zip(&rows) {
             let crate::canvas::Draw::Fill { path, .. } = draw else {
-                continue;
+                panic!("fills");
             };
             let Some(crate::canvas::Shape::Rect { rect, .. }) = path.shape() else {
                 panic!("rectangles");
             };
-            let r = |v: f32| (v * scale).round();
-            rows.push(match toward {
-                0 | 2 => (r(rect.y), r(rect.x), r(rect.width)),
-                _ => (r(rect.x), r(rect.y), r(rect.height)),
-            });
+            let (along, across) = match toward {
+                0 | 2 => (rect.y, rect.x),
+                _ => (rect.x, rect.y),
+            };
+            assert_eq!(
+                ((along * scale).round(), (across * scale).round()),
+                (line, start)
+            );
+            let _ = end;
         }
-        rows
+        rows.into_iter()
+            .map(|(line, start, end)| (line, start, end - start))
+            .collect()
     }
 
     /// Chrome's Fluent arrows where its icon font is missing, as its Linux
