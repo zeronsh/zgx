@@ -191,6 +191,67 @@ pub unsafe fn spec(raw: &RawAnim) -> Result<*const Spec, String> {
     Ok(at)
 }
 
+/// A number state following the state `state` (of tag `tag`) along
+/// `spec`'s curve, eased in Rust a frame at a time as a bound style is: the
+/// caller's handle (a counted `Signal<f64>`, `zgx_state_num_release`d),
+/// easing while anything holds it. For what follows a number with no view
+/// to bind it (a sound's gain, pan or pitch). `spec`'s `from` and `to`, if
+/// given, are numbers its value goes between.
+///
+/// # Safety
+/// `state` is a live state of the type `tag` says; `spec` came from
+/// [`spec`].
+#[doc(hidden)]
+pub unsafe fn eased_raw(
+    tag: u8,
+    state: u64,
+    spec: *const Spec,
+) -> Result<*const std::ffi::c_void, String> {
+    // SAFETY: the caller's: kept for the thread.
+    let spec = unsafe { &*spec };
+    if matches!(spec.curve, Curve::Loop { .. }) {
+        return Err("a number eases by a tween or a spring, not a loop".into());
+    }
+    let map: Box<dyn Fn(f32) -> f64> = match (&spec.from, &spec.to) {
+        (Some(Lit::Num(a)), Some(Lit::Num(b))) => {
+            let (a, b) = (f64::from(*a), f64::from(*b));
+            Box::new(move |t| a + (b - a) * f64::from(t))
+        }
+        (None, None) => Box::new(f64::from),
+        _ => return Err("a number eases between numbers".into()),
+    };
+    // SAFETY (each): the caller's.
+    let source: Box<dyn Fn() -> f32> = match tag {
+        tag::STATE_INT => {
+            let s = unsafe { held::<i64>(state) };
+            Box::new(move || s.get() as f32)
+        }
+        tag::STATE_NUM => {
+            let s = unsafe { held::<f64>(state) };
+            Box::new(move || s.get() as f32)
+        }
+        tag::STATE_BOOL => {
+            let s = unsafe { held::<bool>(state) };
+            Box::new(move || f32::from(u8::from(s.get())))
+        }
+        tag::STATE_F32 => {
+            let s = unsafe { held::<f32>(state) };
+            Box::new(move || s.get())
+        }
+        _ => return Err("a number eases following a state".into()),
+    };
+    let shown = super::reactive::shown().ok_or("no interface shows yet")?;
+    let out = crate::anim::eased(
+        &shown.runtime,
+        shown.frames,
+        spec.curve.clone(),
+        source,
+        map,
+        super::reactive::spawn,
+    );
+    Ok(out.into_raw().cast())
+}
+
 /// The view of a node of one of this area's kinds: none yet.
 ///
 /// # Safety
