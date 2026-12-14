@@ -1,6 +1,7 @@
 // The overlays area: modal, popover, menu, menu items, layer, tooltip.
 package zgx_test
 
+import "core:fmt"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -364,4 +365,35 @@ an_overlay_made_eager_builds_its_panel_as_it_mounts :: proc(t: ^testing.T) {
 	ui.set(lazy_open, true)
 	ui.wait(h, 0)
 	testing.expect_value(t, panel_builds, [2]int{1, 1})
+}
+
+// The record a modal edits: its `data`.
+Edited :: struct {
+	title: string,
+}
+@(private = "file")
+edit_form :: proc(opened: int) -> ui.Node {
+	return ui.text({fmt.tprintf("Editing %s", (cast(^Edited)context.user_ptr).title)})
+}
+
+// Modals sharing one build proc each make their content from their own
+// record.
+@(test)
+a_modals_content_is_made_with_its_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	first_open, second_open := ui.state(false), ui.state(false)
+	first, second := Edited{"Groceries"}, Edited{"Taxes"}
+	ui.mount(h, ui.column({
+		ui.modal(first_open, {ui.label("First"), ui.build(edit_form, &first)}),
+		ui.modal(second_open, {ui.label("Second"), ui.build(edit_form, &second)}),
+	}))
+	ui.set(second_open, true)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Editing Taxes"))
+	testing.expect(t, !ui.has_text(h, "Editing Groceries"))
+	ui.set(second_open, false)
+	ui.set(first_open, true)
+	ui.wait(h, 1000)
+	testing.expect(t, ui.has_text(h, "Editing Groceries"))
 }

@@ -156,9 +156,10 @@ call_span_menu :: proc "c" (data, _: rawptr, at: ^[4]f32, span: i64, href: [^]u8
 
 // A modal's or popover's content, made each time it opens (a form starting
 // from what it edits, its state new) and kept while it closes: `content`
-// is given how many times it has opened.
-build :: proc(content: proc(opened: int) -> Node) -> Prop {
-	return {prop = in_overlays(EXTRA_BUILD), tag = TAG_FN, a = u64(uintptr(rawptr(call_case))), b = u64(uintptr(rawptr(content)))}
+// is given how many times it has opened, and runs with `context.user_ptr`
+// set to `data` if given (the record it edits).
+build :: proc(content: proc(opened: int) -> Node, data: rawptr = nil) -> Prop {
+	return {prop = in_overlays(EXTRA_BUILD), tag = TAG_FN, a = u64(uintptr(rawptr(call_case))), b = u64(uintptr(rawptr(content))), c = u64(uintptr(data))}
 }
 // A submenu's trigger's id: what `open_over` and selectors find it by.
 trigger_id :: proc(id: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_TRIGGER_ID), id))}
