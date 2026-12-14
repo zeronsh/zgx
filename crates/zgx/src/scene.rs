@@ -10498,7 +10498,10 @@ impl Scene {
     }
     /// How far node `id`'s box as laid out lies from where the walk draws
     /// it on whole device pixels (`snapped_bounds`), in points: none where
-    /// it isn't snapped.
+    /// it isn't snapped. Out of line: only clip paths' masks ask, as they
+    /// are made.
+    #[cold]
+    #[inline(never)]
     fn snap_shift(&self, id: NodeId) -> (f32, f32) {
         if !self.kept_snaps(id) {
             return (0., 0.);
@@ -19323,7 +19326,10 @@ impl Scene {
     /// pixel snapping), its translations added after, so a box moving
     /// between pixels (an animation in flight) moves smoothly. Text keeps
     /// its box (it lays its lines out to its width, and lands on pixels
-    /// itself), as do canvases, surfaces and transformed nodes.
+    /// itself), as do canvases, surfaces and transformed nodes. Inlined:
+    /// `snap_item`, every snapped item's, keeps it in its body, whatever
+    /// else calls it (`snap_shift`).
+    #[inline(always)]
     fn snapped_bounds(&self, node: &Node, shown: Rect) -> Rect {
         if node.transformed()
             || !matches!(
