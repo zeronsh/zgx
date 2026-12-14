@@ -19,6 +19,9 @@ pub(crate) struct MenuContext {
     trigger: Option<NodeId>,
     submenu: bool,
     children: RefCell<Vec<Weak<MenuContext>>>,
+    /// What the pointer resting on an item will do (`hover_item`): dropped
+    /// as it moves off the item, which cancels it.
+    hover: RefCell<Option<crate::compose::TaskToken>>,
 }
 impl MenuContext {
     pub(crate) fn new(
@@ -35,6 +38,7 @@ impl MenuContext {
             trigger,
             submenu,
             children: RefCell::new(Vec::new()),
+            hover: RefCell::new(None),
         });
         if let Some(parent) = &context.parent {
             let mut children = parent.children.borrow_mut();
@@ -59,6 +63,58 @@ impl MenuContext {
             }
         }
     }
+    /// The pointer moved onto an item of this menu (`trigger`: the submenu
+    /// it opens, if it does): its other submenus close and its own opens,
+    /// at once or once the pointer has rested there as long as the
+    /// platform's menus wait (`hover_delay`). Moving off it first cancels
+    /// it (`leave_item`); with no task runner it is done at once.
+    pub(crate) fn hover_item(
+        self: &Rc<Self>,
+        runner: Option<&crate::compose::TaskRunner>,
+        trigger: Option<&Signal<bool>>,
+    ) {
+        let pending = self.hover.borrow_mut().take();
+        drop(pending);
+        let others_open = self
+            .children
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|child| {
+                trigger.is_none_or(|trigger| !trigger.same(&child.open))
+                    && child.open.with_untracked(|o| *o)
+            });
+        let opens = trigger.is_some_and(|trigger| !trigger.with_untracked(|o| *o));
+        if !others_open && !opens {
+            return;
+        }
+        let menu = Rc::downgrade(self);
+        let trigger = trigger.cloned();
+        let act = move || {
+            if let Some(menu) = menu.upgrade() {
+                menu.close_children(trigger.as_ref());
+            }
+            if let Some(open) = &trigger {
+                open.set(true);
+            }
+        };
+        let delay = hover_delay(others_open);
+        match runner {
+            Some(runner) if !delay.is_zero() => {
+                let task = runner.spawn(Box::pin(async move {
+                    crate::timer::sleep(delay).await;
+                    act();
+                }));
+                *self.hover.borrow_mut() = Some(task);
+            }
+            _ => act(),
+        }
+    }
+    /// The pointer moved off an item: what resting on it would do is not.
+    pub(crate) fn leave_item(&self) {
+        let pending = self.hover.borrow_mut().take();
+        drop(pending);
+    }
     /// Focus the first enabled item of this menu's open submenu `open`.
     pub(crate) fn focus_submenu(&self, ui: &Ui, open: &Signal<bool>) {
         let panel = self
@@ -77,6 +133,23 @@ impl MenuContext {
         if let Some(parent) = &self.parent {
             parent.close_chain();
         }
+    }
+}
+/// How long the pointer rests on a menu's item before its submenu opens
+/// or another of the menu's closes (`others_open`: one is open). Windows'
+/// menus wait the system's menu show delay, 400 ms unless changed
+/// (`SPI_GETMENUSHOWDELAY`; WPF's `MenuItem` waits `MenuShowDelay` to open
+/// a submenu and to close a sibling's). GTK's open a submenu at once but
+/// wait 80 ms while another is open (`gtkmodelbutton.c`, `OPEN_TIMEOUT`),
+/// so a pointer crossing an item on its way into the open one keeps it.
+/// AppKit's are not measured yet: at once, as before.
+fn hover_delay(others_open: bool) -> Duration {
+    if cfg!(windows) {
+        Duration::from_millis(400)
+    } else if cfg!(all(unix, not(target_os = "macos"))) && others_open {
+        Duration::from_millis(80)
+    } else {
+        Duration::ZERO
     }
 }
 /// A menu panel's enabled items, in order.
@@ -227,6 +300,28 @@ pub(crate) fn mount(
         let Some(ui) = weak.upgrade() else {
             return;
         };
+        // Escape in a submenu: on Linux every menu of the chain closes, as
+        // GTK's popover menus cascade (`gtk_popover_set_cascade_popdown`,
+        // focus back where the first opened from): the submenus here, then
+        // the first as its own Escape does. Elsewhere the submenu alone, as
+        // Win32's and WPF's (the overlay's own Escape).
+        if *key == Key::Escape && menu.submenu && cfg!(all(unix, not(target_os = "macos"))) {
+            let mut closing = Some(menu.clone());
+            while let Some(current) = closing {
+                if current.parent.is_none() {
+                    break;
+                }
+                current.open.set(false);
+                if let Some(overlay) = current.overlay.get() {
+                    crate::compose_modal::deactivate(&ui, overlay);
+                }
+                closing = current.parent.clone();
+            }
+            cx.prevent_default();
+            cx.stop_propagation();
+            ui.input.dispatch(&ui.scene, cx.event.clone());
+            return;
+        }
         if cx.target != panel
             && cx.target != overlay
             && !ui

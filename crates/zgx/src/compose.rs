@@ -9499,16 +9499,22 @@ fn open_element(
                     && weak_ui
                         .upgrade()
                         .is_some_and(|ui| ui.input.hover_by_layout());
-                if !rested {
+                // A press closes the others at once and opens its own on
+                // activation, as a click always has; the pointer moving on
+                // to it, as the platform's menus time it.
+                if matches!(cx.event, InputEvent::PointerDown { .. }) {
+                    menu.leave_item();
                     menu.close_children(menu_trigger.as_ref());
+                } else if !rested {
+                    menu.hover_item(runner.as_deref(), menu_trigger.as_ref());
                 }
-                // (A press opens it on activation, as a click always has.)
-                if let Some(open) = &menu_trigger
-                    && matches!(cx.event, InputEvent::PointerEnter)
-                    && !rested
-                {
-                    open.set(true);
-                }
+            }
+            if cx.phase != EventPhase::Capture
+                && matches!(cx.event, InputEvent::PointerLeave)
+                && cx.target == root
+                && let Some(menu) = &item_menu
+            {
+                menu.leave_item();
             }
             if cx.phase != EventPhase::Capture
                 && matches!(cx.event, InputEvent::Activate)
