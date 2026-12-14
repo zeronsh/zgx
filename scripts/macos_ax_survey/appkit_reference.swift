@@ -15,9 +15,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 720),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 840),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "AppKit text survey"
+        // The key view loop as AppKit works it out from the views' places,
+        // as a window from a nib has it: Tab goes on past each control.
+        window.autorecalculatesKeyViewLoop = true
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -82,6 +85,18 @@ final class Delegate: NSObject, NSApplicationDelegate {
         radios.setAccessibilityLabel("Survey choice")
         stack.addArrangedSubview(radios)
 
+        let tabs = NSTabView()
+        for title in ["Tab one", "Tab two"] {
+            let item = NSTabViewItem(identifier: title)
+            item.label = title
+            item.view = NSTextField(labelWithString: title + " page")
+            tabs.addTabViewItem(item)
+        }
+        tabs.setAccessibilityLabel("Survey tabs")
+        tabs.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        tabs.heightAnchor.constraint(equalToConstant: 80).isActive = true
+        stack.addArrangedSubview(tabs)
+
         let drop = NSPopUpButton(frame: .zero, pullsDown: false)
         drop.addItems(withTitles: ["Apple", "Pear"])
         drop.setAccessibilityLabel("Survey drop down")
@@ -116,6 +131,23 @@ final class Delegate: NSObject, NSApplicationDelegate {
 let seconds = CommandLine.arguments.count > 1 ? Double(CommandLine.arguments[1])! : 60
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
+// An Edit menu, as every app has: Command+A, C, V and X are its key
+// equivalents, so without it they do nothing in a field.
+let menu = NSMenu()
+let appItem = NSMenuItem()
+appItem.submenu = NSMenu()
+appItem.submenu!.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+menu.addItem(appItem)
+let editItem = NSMenuItem()
+let edit = NSMenu(title: "Edit")
+for (title, action, key) in [("Undo", Selector(("undo:")), "z"), ("Cut", #selector(NSText.cut(_:)), "x"),
+                             ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"),
+                             ("Select All", #selector(NSText.selectAll(_:)), "a")] {
+    edit.addItem(withTitle: title, action: action, keyEquivalent: key)
+}
+editItem.submenu = edit
+menu.addItem(editItem)
+app.mainMenu = menu
 let delegate = Delegate()
 app.delegate = delegate
 DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { NSApp.terminate(nil) }

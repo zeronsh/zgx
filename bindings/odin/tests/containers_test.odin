@@ -500,3 +500,56 @@ an_unsized_scroll_is_as_large_as_what_it_holds :: proc(t: ^testing.T) {
 	r, _ = ui.bounds(page)
 	testing.expectf(t, r[2] == 220 && r[3] == 100, "page %v", r)
 }
+
+// A form's error box: how many times its content was made.
+Error_Box :: struct {
+	made: int,
+}
+@(private = "file")
+error_of :: proc(message: string) -> ui.Node {
+	(cast(^Error_Box)context.user_ptr).made += 1
+	return ui.text({message})
+}
+
+// A text's presence shows nothing for "" (Luau's nil), enters and leaves
+// as the text changes, makes its content with its data, and its arguments
+// size its box.
+@(test)
+presence_follows_a_text_showing_nothing_for_empty :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	problem := ui.state("")
+	box: Error_Box
+	ui.mount(h, ui.column({
+		ui.presence({
+				value = problem,
+				text_content = error_of,
+				exit = {{"opacity", ui.Tween{from = 1, to = 0}}},
+				opts = {duration = 100, ease = "linear"},
+				data = &box,
+			}, {ui.w(200), ui.h(30)}),
+		ui.text({"form"}),
+	}))
+	// Its box is as tall as its arguments say, showing nothing or not.
+	below, ok := ui.headless_bounds(h, "form")
+	testing.expect(t, ok)
+	testing.expect_value(t, below[1], 30)
+	testing.expect_value(t, box.made, 0)
+	ui.set(problem, "Required")
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Required"))
+	testing.expect(t, box.made > 0)
+	ui.set(problem, "Too short")
+	ui.wait(h, 30)
+	testing.expect(t, ui.has_text(h, "Required"))
+	testing.expect(t, ui.has_text(h, "Too short"))
+	ui.wait(h, 300)
+	testing.expect(t, !ui.has_text(h, "Required"))
+	testing.expect(t, ui.has_text(h, "Too short"))
+	// Cleared: what showed leaves, and nothing enters.
+	ui.set(problem, "")
+	ui.wait(h, 300)
+	testing.expect(t, !ui.has_text(h, "Too short"))
+	below, _ = ui.headless_bounds(h, "form")
+	testing.expect_value(t, below[1], 30)
+}

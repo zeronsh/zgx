@@ -332,6 +332,47 @@ password sends both. zgx-desktop sets it for an editor's `spellcheck` or
 `autocorrect`; `scripts/wayland_ime_smoke.py --content-hints` reads the
 hints sent.
 
+## macOS: an input method reads the field's text
+
+The view answers an input method from the focused field's text as
+NSTextView does, through `SelectionServices` (each defaulting to none,
+winit's answers then), in UTF-16 units of the committed text with any
+composition in place of the selection:
+
+- `selectedRange` the selection, the caret in the composition while there
+  is one (`input_ranges`; winit answered `{NSNotFound, 0}`), and
+  `markedRange` where the composition is in the text (winit: from 0);
+- `attributedSubstringForProposedRange:actualRange:` the text of the range,
+  cut to the text (`input_text`; winit: nil);
+- `firstRectForCharacterRange:actualRange:` where the range shows
+  (`input_area`), the range as the actual one; with no answer the IME
+  cursor area, as before. Kotoeri asks for the clause it converts, which
+  stays put as more is typed: answered with the IME area, which follows the
+  caret, its predictions moved a character a key;
+- `insertText:replacementRange:` with nothing composed and a replacement
+  range puts the text there (`replace_input_range`, Pinyin's "." after a
+  digit turned to "。"), a commit: the key types nothing of its own;
+- `setMarkedText:selectedRange:replacementRange:` with nothing composed and
+  a replacement range selects it first (`select_input_range`), the
+  composition then in its place (reconversion).
+
+Answered nothing (`{NSNotFound, 0}`, nil), Pinyin asked where its
+characters were at a composition's first key only, and its candidates
+stayed there (`view.rs`, `platform/macos.rs`).
+
+## macOS: where an input method asks, logged
+
+With `ZGX_PRESENT_LOG` set, `firstRectForCharacterRange:actualRange:`
+writes the range asked and the rect it answers (Cocoa's screen points) to
+stderr, a line each, as the IME survey's AppKit reference writes
+NSTextView's (`scripts/macos_ime_survey.py`): which places Japanese and
+Pinyin ask for, and zgx's answer beside AppKit's (`view.rs`).
+`setMarkedText:`, `unmarkText` and `insertText:` write what the input
+method sent (`IMECALL` lines), and whether a commit had marked text to
+replace; the client's answers (`selectedRange`, `markedRange`,
+`attributedSubstringForProposedRange:`, `characterIndexForPoint:`,
+`validAttributesForMarkedText`) write `CLIENT` lines.
+
 ## macOS: a trackpad's swipe between pages
 
 Safari, Finder and Xcode go back and forward on a trackpad's swipe between
@@ -444,8 +485,24 @@ the window under the pointer) Shift with the wheel read as no Shift, and zgx
 scrolled down where browsers scroll across. Moves, buttons and both wheels now
 take Shift and Control from `wParam` (`update_mouse_modifiers` in
 `platform_impl/windows/event_loop.rs`; Alt and the Windows key are not in it,
-and are read as before). `a_wheel_with_shift_down_has_shift_without_focus`
+and are read as before). `a_wheel_and_a_press_are_read_from_their_messages`
 posts a wheel with `MK_SHIFT` to a hidden window.
+
+## Windows: a press is where its message says
+
+A button message carries its own position (`lParam`), but winit sent
+`MouseInput` alone, so an app pressed where the last `WM_MOUSEMOVE` had put
+the pointer. Windows makes `WM_MOUSEMOVE` lazily, when the queue is read, so
+a press queued after the cursor moved (`SetCursorPos` and synthesized input,
+as assistive tools and test drivers click, or a posted message) can come
+before any move: the UI Automation survey's click on zgx's password field
+focused the text view clicked before it, two runs in five. A button message
+whose position isn't the last one told now sends a `CursorMoved` there
+first (`send_button_position` in `platform_impl/windows/event_loop.rs`), as
+Win32's controls take a press's position from the message.
+`a_wheel_and_a_press_are_read_from_their_messages` then posts a press and release to the
+same hidden window with no move before them (one test: winit allows one
+event loop a process).
 
 
 ## X11: a pointer event's unchanged modifiers aren't worked out again
