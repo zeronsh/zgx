@@ -8,6 +8,8 @@ use std::os::raw::*;
 mod client_msg;
 pub mod cookie;
 mod cursor;
+// zgx patch
+mod desktop_scale;
 mod geometry;
 mod hint;
 mod icon;
@@ -21,6 +23,7 @@ mod wm;
 mod xmodmap;
 
 pub use self::cursor::*;
+pub use self::desktop_scale::desktop_scale;
 pub use self::geometry::*;
 pub use self::hint::*;
 pub use self::input::*;

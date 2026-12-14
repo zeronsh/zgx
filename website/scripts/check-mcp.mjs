@@ -43,6 +43,8 @@ try {
     const read = await client.callTool({ name: 'get_page', arguments: { url: page } });
     check(!read.isError && text(read).startsWith('# '), `get_page ${page}`);
   }
+  const changelog = text(await client.callTool({ name: 'get_page', arguments: { url: '/rust/changelog' } }));
+  check(changelog.match(/^## \d/gm)?.length === 1 && changelog.includes('Earlier releases: '), 'get_page /rust/changelog: its latest release');
   const missing = await client.callTool({ name: 'get_page', arguments: { url: '/nothing' } });
   check(missing.isError === true, 'get_page says when there is no page');
   await client.close();

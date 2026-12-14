@@ -1,4 +1,4 @@
-//! On macOS and Linux a text's glyphs keep its place within the pixel, by
+//! On macOS, Linux and Windows a text's glyphs keep its place within the pixel, by
 //! quarters, as Chrome's there do (Skia's subpixel glyphs): a label a quarter pixel
 //! along (a flex item after others of fractional widths) is drawn a
 //! quarter pixel along, not rounded to the nearest whole pixel with every
