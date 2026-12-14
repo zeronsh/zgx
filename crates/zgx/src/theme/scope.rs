@@ -605,6 +605,23 @@ impl ThemeScope {
                 .any(|entry| entry.id == id && Arc::ptr_eq(&entry.expr, expr))
         })
     }
+    /// Whether `token` here is a built-in theme's or the system's
+    /// (`Themes::set_system_tokens`): no app theme or override sets it.
+    pub(crate) fn is_platform(&self, token: impl Into<TokenId>) -> bool {
+        let id = token.into();
+        if self.is_built_in(id) {
+            return true;
+        }
+        let exprs = self.exprs.borrow();
+        let Some(Some(expr)) = exprs.get(id.index()) else {
+            return false;
+        };
+        let state = self.shared.state.borrow();
+        state
+            .system
+            .iter()
+            .any(|(system, own)| *system == id && Arc::ptr_eq(own, expr))
+    }
     /// Whether a theme or a declaration defines the token here.
     pub fn is_defined(&self, token: impl Into<TokenId>) -> bool {
         self.exprs
