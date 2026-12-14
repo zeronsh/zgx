@@ -309,10 +309,21 @@ fn masks_hide_by_alpha_and_slide_without_repainting() {
         let (stats, p) = render(&mut gpu, &mut scene);
         assert_eq!(stats.layer_repaints, 1, "direct={direct}");
         assert_eq!(stats.effect_passes, 1);
-        assert_eq!(pixel(&p, 81, 100), [255, 0, 0, 255]);
-        let half = pixel(&p, 83, 100);
-        assert!(half[3].abs_diff(128) <= 1 && half[0] == half[3], "{half:?}");
-        // Nearest: no ramp between texels; past the image, nothing.
+        // Filtered as Chrome draws a mask stretched: each texel 2.5 px,
+        // the first whole to its centre, ramping to the next's from there.
+        assert_eq!(pixel(&p, 80, 100), [255, 0, 0, 255]);
+        let near = |x: u32, alpha: f32| {
+            let got = pixel(&p, x, 100);
+            assert!(
+                f32::from(got[3]) - alpha <= 1.5 && alpha - f32::from(got[3]) <= 1.5,
+                "x {x}: {got:?} for {alpha} (direct={direct})"
+            );
+            assert_eq!(got[0], got[3], "x {x}: {got:?}");
+        };
+        // Texel coordinates 0.6 and 1.4: a tenth of the way, and nine.
+        near(81, 255. * 0.9 + 128. * 0.1);
+        near(83, 255. * 0.1 + 128. * 0.9);
+        // Between the clear texels, and past the image: nothing.
         assert_eq!(pixel(&p, 86, 100), [0; 4]);
         assert_eq!(pixel(&p, 100, 100), [0; 4]);
         // Sliding the band composites again from the same layer.
@@ -321,7 +332,7 @@ fn masks_hide_by_alpha_and_slide_without_repainting() {
         assert_eq!((stats.layer_repaints, stats.layer_cache_hits), (0, 1));
         assert_eq!(stats.effect_passes, 1);
         assert_eq!(pixel(&p, 81, 100), [0; 4]);
-        assert_eq!(pixel(&p, 101, 100), [255, 0, 0, 255]);
+        assert_eq!(pixel(&p, 100, 100), [255, 0, 0, 255]);
         // Blurred first, then masked, then faded.
         scene.set_effects(
             label,
