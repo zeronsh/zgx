@@ -196,6 +196,9 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
         // SAFETY: the caller's.
         .map(|&kid| unsafe { crate::native::made::<COMPOSED>(tree, kid as usize) })
         .collect();
+    // In a kept tree: what it builds, recorded, so the tree built again in
+    // its place makes it from that, keeping what its build made.
+    let recorded = tree.keeping.as_ref().map(|keeping| keeping.slot(at));
     let view = component(move |cx| {
         if let Some(freed) = freed {
             cx.retain(freed);
@@ -208,14 +211,23 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
             }
         }
         let _leave = Leave;
-        given_in(cx, || {
-            let mut out = crate::native::RawTree::EMPTY;
-            // SAFETY: the caller's: a whole tree written, or none.
-            unsafe {
-                f(data, user, 0, &mut out);
-                crate::native::build_row(&out)
-            }
-        })
+        let Some(recorded) = recorded else {
+            return given_in(cx, || {
+                let mut out = crate::native::RawTree::EMPTY;
+                // SAFETY: the caller's: a whole tree written, or none.
+                unsafe {
+                    f(data, user, 0, &mut out);
+                    crate::native::build_row(&out)
+                }
+            });
+        };
+        let view = given_in(cx, || {
+            // SAFETY: the caller's: a whole tree written, or none; the
+            // record's texts live as long as the instance (retained).
+            unsafe { crate::native::recorded(&recorded, |out| f(data, user, 0, out)) }
+        });
+        cx.retain(recorded);
+        view
     });
     // Its own children go where its tree shows them.
     Some(Made {
@@ -993,6 +1005,7 @@ mod tests {
     thread_local! {
         static BUILT: Cell<u32> = const { Cell::new(0) };
         static FREED: Cell<u32> = const { Cell::new(0) };
+        static CLEANED: Cell<u32> = const { Cell::new(0) };
     }
     fn node(kind: u16, flags: u16, props: (u32, u32), kids: (u32, u32)) -> RawNode {
         RawNode {
@@ -1024,7 +1037,8 @@ mod tests {
             0,
         )
     }
-    /// A component's build: "Inside", then its children, in a column.
+    /// A component's build: "Inside", then its children, in a column, which
+    /// lets go of what the build made as it goes (`cleaned`).
     unsafe extern "C" fn build(_: *mut c_void, _: *mut c_void, _: u64, out: *mut RawTree) {
         BUILT.set(BUILT.get() + 1);
         thread_local! {
@@ -1032,9 +1046,12 @@ mod tests {
                 vec![
                     node(crate::native::kind::TEXT, 0, (0, 1), (0, 0)),
                     node(kind::CHILDREN, flag::AREA, (0, 0), (0, 0)),
-                    node(crate::native::kind::COLUMN, 0, (0, 0), (0, 2)),
+                    node(crate::native::kind::COLUMN, flag::AREA, (1, 1), (0, 2)),
                 ],
-                vec![text("Inside")],
+                vec![
+                    text("Inside"),
+                    prop(extra::ON_CLEANUP, tag::FN, cleaned as *const () as u64, 0, 0),
+                ],
                 vec![0, 1],
             );
         }
@@ -1054,6 +1071,9 @@ mod tests {
     }
     unsafe extern "C" fn free(_: *mut c_void, _: *mut c_void) {
         FREED.set(FREED.get() + 1);
+    }
+    unsafe extern "C" fn cleaned(_: *mut c_void, _: *mut c_void) {
+        CLEANED.set(CLEANED.get() + 1);
     }
     /// A component given a child ("Given") and what frees its data; named
     /// `#card` if `named`.
@@ -1116,24 +1136,26 @@ mod tests {
         // Freed as the instance goes, once.
         drop(handle);
         drop(ui);
-        assert_eq!((BUILT.get(), FREED.get()), (1, 2));
+        assert_eq!((BUILT.get(), FREED.get(), CLEANED.get()), (1, 2, 1));
     }
 
     #[test]
-    fn a_named_component_built_again_as_an_owner_comes_frees_once() {
+    fn a_named_component_keeps_what_its_build_made_as_an_owner_comes() {
         let mut ui = zgx::widgets::Ui::new(200., 200.);
         let handle = ui.mount(component(true));
         ui.prepare_frame();
-        assert_eq!((BUILT.get(), FREED.get()), (1, 0));
-        // Its tree is built again in its place, a mount point at `#card`:
-        // what the first build frees is the second's now.
+        assert_eq!((BUILT.get(), FREED.get(), CLEANED.get()), (1, 0, 0));
+        // Its tree is built again in its place, a mount point at `#card`,
+        // the component made from what its build wrote, not built again:
+        // what the build made (its state) is the same, and what the first
+        // instance lets go of is the second's now.
         let registry = crate::registry::Registry::of(&ui.runtime);
         ui.prepare_frame();
         assert_eq!(texts(&ui), ["Inside", "Given"]);
-        assert_eq!((BUILT.get(), FREED.get()), (2, 0));
+        assert_eq!((BUILT.get(), FREED.get(), CLEANED.get()), (1, 0, 0));
         drop(handle);
         drop(ui);
         drop(registry);
-        assert_eq!((BUILT.get(), FREED.get()), (2, 1));
+        assert_eq!((BUILT.get(), FREED.get(), CLEANED.get()), (1, 1, 1));
     }
 }
