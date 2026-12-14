@@ -951,6 +951,10 @@ jobs:
           "$dir/odin" build bindings/odin/examples/counter $collections -define:ZGX_SHARED=true -out:target/counter-shared
           "$dir/odin" build bindings/odin/examples/messages $collections -out:target/messages
           "$dir/odin" build bindings/odin/examples/tasks $collections -out:target/tasks
+          "$dir/odin" build bindings/odin/examples/library $collections -out:target/library
+          ZGX_OFFSCREEN=1 STEPS=3 target/library
+          "$dir/odin" build bindings/odin/examples/mail $collections -out:target/mail
+          for bench in open search read scroll; do ZGX_OFFSCREEN=1 BENCH=$bench REPS=2 target/mail; done
       # zgx's Odin package as an app gets it: opm installs it by version, in
       # a project outside this checkout, with the archive above as its
       # release's (a stand-in for GitHub serves both), and counter is built

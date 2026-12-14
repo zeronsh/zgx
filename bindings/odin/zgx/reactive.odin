@@ -405,6 +405,17 @@ ref_bounds :: proc(r: Ref) -> (rect: [4]f32, ok: bool) {
 	ok = zgx_ref_bounds(rawptr(r), &rect)
 	return
 }
+// Its first element's laid-out width and height, followed (Luau's
+// `ref.width` and `ref.height`, a container query): a computed or an effect
+// reading it runs again as layout resizes the element, before the frame
+// shows. Not ok while none is mounted.
+//
+//	layout := ui.computed(proc() -> int {w, _, _ := ui.ref_size(root); return 1 if w >= 1000 else 0})
+ref_size :: proc(r: Ref) -> (width, height: f32, ok: bool) {
+	size: [2]f32
+	ok = zgx_ref_size(rawptr(r), &size)
+	return size[0], size[1], ok
+}
 bounds :: proc {
 	headless_bounds,
 	ref_bounds,
@@ -748,17 +759,20 @@ flush_sync :: proc() {zgx_settle(current_runtime)}
 peek_int :: proc(s: Int) -> int {return int(zgx_state_int_peek(rawptr(s)))}
 peek_num :: proc(s: Num) -> f64 {return zgx_state_num_peek(rawptr(s))}
 peek_bool :: proc(s: Bool) -> bool {return zgx_state_bool_peek(rawptr(s))}
+peek_scroll :: proc(s: Scroll) -> f32 {return zgx_state_f32_peek(rawptr(s))}
 // Copied into the temporary allocator unless given one.
 peek_str :: proc(s: Str, allocator := context.temp_allocator) -> string {
-	n := zgx_state_str_peek(rawptr(s), nil, 0)
-	out := make([]u8, n, allocator)
-	zgx_state_str_peek(rawptr(s), raw_data(out), n)
+	room: Text_Room = ---
+	n := int(zgx_state_str_peek(rawptr(s), &room[0], len(room)))
+	out, whole := text_out(&room, n, allocator)
+	if !whole {zgx_state_str_peek(rawptr(s), raw_data(out), uint(n))}
 	return string(out)
 }
 peek :: proc {
 	peek_int,
 	peek_num,
 	peek_bool,
+	peek_scroll,
 	peek_str,
 }
 
@@ -779,14 +793,10 @@ update :: proc {
 // whole draft. Followed as `get` is; made with `allocator`.
 sub :: proc(s: Str, from, to: int, allocator := context.temp_allocator) -> string {
 	from, to := uint(max(from, 0)), uint(max(to, 0))
-	room: [256]u8
-	n := zgx_state_str_sub(rawptr(s), from, to, &room[0], len(room))
-	out := make([]u8, n, allocator)
-	if n <= len(room) {
-		copy(out, room[:n])
-	} else {
-		zgx_state_str_sub(rawptr(s), from, to, raw_data(out), n)
-	}
+	room: Text_Room = ---
+	n := int(zgx_state_str_sub(rawptr(s), from, to, &room[0], len(room)))
+	out, whole := text_out(&room, n, allocator)
+	if !whole {zgx_state_str_sub(rawptr(s), from, to, raw_data(out), uint(n))}
 	return string(out)
 }
 

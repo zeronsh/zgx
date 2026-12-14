@@ -88,6 +88,15 @@ return function(): Node
 						"Flag it to find it again",
 						on_open(actions.toggle_star)
 					),
+					-- Read or unread, as Mail's toolbar marks it.
+					ui.button {
+						id = "read",
+						tooltip = "Mark it read or unread",
+						on_click = on_open(actions.toggle_read),
+						field(function(m)
+							return if state.is_unread(m) then "Mark as Read" else "Mark as Unread"
+						end),
+					},
 					action(
 						"Archive",
 						"Move it out of the inbox",

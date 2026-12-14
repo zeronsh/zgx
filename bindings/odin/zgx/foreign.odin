@@ -214,6 +214,7 @@ foreign lib {
 	zgx_computed_int_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> i64, data, user: rawptr) -> rawptr ---
 	zgx_computed_num_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> f64, data, user: rawptr) -> rawptr ---
 	zgx_computed_bool_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> bool, data, user: rawptr) -> rawptr ---
+	zgx_computed_str_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr, out: ^Raw_Prop), data, user: rawptr) -> rawptr ---
 	zgx_computed_release :: proc(state: rawptr) ---
 	zgx_debounced_int :: proc(runtime: Raw_Runtime, source: rawptr, ms: f64, every: bool) -> rawptr ---
 	zgx_debounced_num :: proc(runtime: Raw_Runtime, source: rawptr, ms: f64, every: bool) -> rawptr ---
@@ -260,6 +261,8 @@ foreign lib {
 	zgx_headless_has_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_click_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_click_button :: proc(headless: Raw_Headless, text: [^]u8, len: uint, button: u32) -> bool ---
+	zgx_headless_click_target :: proc(headless: Raw_Headless, target: [^]u8, len: uint) -> bool ---
+	zgx_headless_click_row :: proc(headless: Raw_Headless, list: [^]u8, len: uint, n: u32) -> bool ---
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_wheel_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, dx, dy: f32) -> bool ---
 	zgx_headless_drag_text :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, to: [^]u8, to_len: uint) -> bool ---
@@ -313,6 +316,7 @@ foreign lib {
 	zgx_ref_release :: proc(ref: rawptr) ---
 	zgx_ref_count :: proc(ref: rawptr) -> u32 ---
 	zgx_ref_bounds :: proc(ref: rawptr, out: ^[4]f32) -> bool ---
+	zgx_ref_size :: proc(ref: rawptr, out: ^[2]f32) -> bool ---
 	zgx_ref_hold_out :: proc(ref: rawptr) -> bool ---
 	zgx_ref_focus :: proc(ref: rawptr) -> bool ---
 	zgx_ref_blur :: proc(ref: rawptr) ---
@@ -341,6 +345,7 @@ foreign lib {
 	zgx_state_int_peek :: proc(state: rawptr) -> i64 ---
 	zgx_state_num_peek :: proc(state: rawptr) -> f64 ---
 	zgx_state_bool_peek :: proc(state: rawptr) -> bool ---
+	zgx_state_f32_peek :: proc(state: rawptr) -> f32 ---
 	zgx_state_str_peek :: proc(state: rawptr, out: [^]u8, cap: uint) -> uint ---
 	zgx_state_str_sub :: proc(state: rawptr, from, to: uint, out: [^]u8, cap: uint) -> uint ---
 	zgx_state_str_find :: proc(state: rawptr, query: [^]u8, len: uint, match_case: bool, limit: uint, out: [^]u64, cap: uint, more: ^bool) -> uint ---

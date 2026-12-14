@@ -326,6 +326,34 @@ fn reading_a_message_costs_what_changed() {
 }
 
 #[test]
+fn the_toolbar_marks_the_open_message_read_or_unread() {
+    // Opened, it is read; the toolbar marks it unread, and read again, its
+    // mailbox's count with it, as Mail's does.
+    let mut h = mail(1180.);
+    let inbox = |h: &mut Harness| {
+        h.texts()
+            .iter()
+            .skip_while(|t| t.as_str() != "Inbox")
+            .nth(1)
+            .and_then(|n| n.parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    h.click_row("messages", 1);
+    h.frames(1);
+    let read = inbox(&mut h);
+    assert_eq!(h.text("read"), "Mark as Unread");
+    h.click("read");
+    h.frames(1);
+    assert_eq!(h.text("read"), "Mark as Read");
+    assert_eq!(inbox(&mut h), read + 1);
+    h.click("read");
+    h.frames(1);
+    assert_eq!(h.text("read"), "Mark as Unread");
+    assert_eq!(inbox(&mut h), read);
+    assert_eq!(h.error(), None);
+}
+
+#[test]
 fn what_an_action_did_is_said_in_a_live_status() {
     let mut h = mail(1180.);
     let status = h.find("status").expect("the status line");

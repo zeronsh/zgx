@@ -66,6 +66,15 @@ function M.toggle_star(id: number)
 	end
 end
 
+-- Read if it is unread, else unread.
+function M.toggle_read(id: number)
+	local i = index_of(id)
+	if i then
+		local m = state.messages:at(i) :: state.Message
+		set_read(m, state.is_unread(m))
+	end
+end
+
 function M.mark_unread(id: number)
 	local i = index_of(id)
 	if i then

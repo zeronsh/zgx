@@ -161,10 +161,30 @@ What's the same:
 - **States.** `ui.state(0)` (an `Int`), `ui.state(1.5)` (`Num`),
   `ui.state(true)` (`Bool`), `ui.state("")` (`Str`), `ui.items_of(...)`
   (`Items`, a list of words); `ui.get`, `ui.set`, `ui.add`, `ui.toggle`,
-  `ui.peek` (read without tracking); `ui.computed(proc() -> int {...})`,
-  `ui.effect`, `ui.batch`, `ui.after`, `ui.every`. A state given to an
-  element *is* its binding: `ui.text({"Clicked ", count, " times"})`
-  updates as `count` changes, with no proc run, as a Luau template does.
+  `ui.peek` (read without tracking); `ui.computed(proc() -> int {...})`
+  (an `Int`, `Num`, `Bool` or, returning a string, `Str`), `ui.effect`,
+  `ui.batch`, `ui.after`, `ui.every`. A state given to an element *is* its
+  binding: `ui.text({"Clicked ", count, " times"})` updates as `count`
+  changes, with no proc run, as a Luau template does. What one state can't
+  carry, a proc works out: `ui.reactive_text(subject_of, mail)` is a text's
+  part and `ui.reactive_style(f)` a style, each asked again as the states
+  it reads change and gone with its element (a row's with the row), as
+  Luau's `function() return … end` and Rust's `text_signal(move || …)`
+  are.
+- **Records.** A list of the app's own structs, as a Luau state holding a
+  list of tables: `mails := ui.records(Mail)`, `ui.add_record(mails, m)`,
+  `ui.remove_record`, `ui.move_record`. A row reads its record with
+  `ui.read_record(ui.record(mails, row.key))` in what follows it, and
+  `m := ui.edit_record(rec); m.unread = false` (Luau's `set_key` and
+  `patch`) updates only what read that record, as the scope ends. Rows by
+  record: `ui.each({items = mails.ids, …})`, or a virtual list's
+  `{count = mails.count, key = ui.record_key, data = mails}`.
+  `ui.sorted_records` keeps them in order (Luau's `ui.sorted`: a record
+  written is re-placed alone, by a binary search), or filtered alone in
+  the list's order with no `less` (a mailbox's mails, a search's); its
+  `before` proc reads the states `keep` compares with once a pass, as a
+  closure would capture them, rather than once a record. And
+  `ui.record_list` follows every record (a count of the unread).
 - **What a build owns.** `ui.use_state`, `ui.use_effect`, `ui.use_computed`
   and `ui.use_new(T)` (a `T` on the heap) made in a component's build, a
   row's, or what `show`, `switch_view` and `tabs` build, are that
@@ -177,6 +197,12 @@ What's the same:
   Luau's virtual list: rows are made as they come into view, keyed rows
   keep their elements as their items move. `ui.each` builds every row, for
   short lists.
+- **Choices.** `ui.show(cond, then, otherwise, data)` takes a `Bool`
+  state, or a proc read as Luau's `ui.show(function() … end, …)` is (made
+  again as what it reads changes, and only a turned result builds the
+  other branch): `ui.show(proc(p: ^Paper) -> bool {return ui.get(renaming)
+  == p.id}, title_input, title_text, p)` is a row's own test with no state
+  made for it, as cheap as Rust's `switch_or_none`.
 - **Handlers** are Odin procs, with a value or a pointer to pass them
   (`ui.on_click(add_one, count)`, `ui.on_click(open, &item)`). A
   component's procs (a tree's, a data grid's, a calendar's, a time field's
@@ -212,14 +238,14 @@ the job itself; each line in `parity/` says which and why:
   `ui.override`, `ui.highlighter`): an Odin app is the host, holding its
   states and procs itself, and calls native code directly.
 - **What Lua tables need** (`ui.json`, `ui.null`, `ui.object`,
-  `JsonData`, `State.patch`, `ui.component`): Odin has
-  `core:encoding/json` and its own types; an Odin state holds one value,
-  and a proc returning a `Node` already is a component.
-- **Script conveniences Rust has no API for either** (`ui.persist`,
-  `ui.sorted`, `ui.debounced`, `ui.zip`, `ui.sleep`, `ui.try`): they keep a
-  script's work out of the VM; Odin writes its files (`core:os`), sorts
-  (`core:slice`), restarts an `after`, waits with `after`, and returns
-  failures as values.
+  `JsonData`, `ui.component`): Odin has `core:encoding/json` and its own
+  types (a list of them is `ui.records`), and a proc returning a `Node`
+  already is a component.
+- **Script conveniences Rust has no API for either** (`ui.zip`,
+  `ui.sleep`, `ui.try`): Odin writes its files (`core:os`), waits with
+  `after`, and returns failures as values. (`ui.persist`, `ui.sorted` and
+  `ui.debounced` are Odin's too: `ui.persist`, `ui.sorted_items`,
+  `ui.debounced`.)
 - **Error values** (`UiError` and its string methods): Odin's failures are
   strings and enums beside what failed.
 - **Element handles** (`Element.id`, `Element.tag`, `Element.has_class`,

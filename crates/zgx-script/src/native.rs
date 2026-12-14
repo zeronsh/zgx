@@ -735,7 +735,12 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
             let again = keep(again, copy, (now.0 || built.0, now.1 || built.1));
             let runtime = ui.runtime.clone();
             runtime.untracked(|| {
-                let mounted = ui.mount(again).node();
+                let handle = ui.mount(again);
+                let mounted = handle.node();
+                KEPT_MOUNTS.with_borrow_mut(|kept| {
+                    kept.retain(zgx::compose::ViewHandle::is_mounted);
+                    kept.push(handle);
+                });
                 // In the old tree's place among the document's.
                 let mut scene = ui.scene.borrow_mut();
                 if let Some(parent) = scene.parent(node) {
@@ -757,10 +762,25 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
 }
 
 thread_local! {
+    /// What took kept trees' places, mounted apart: where their named
+    /// elements are found (`kept_mounts`).
+    static KEPT_MOUNTS: std::cell::RefCell<Vec<zgx::compose::ViewHandle>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     /// While a kept tree's first build goes for the one in its place: the
     /// tree's own `on_cleanup` calls, which that build makes again and calls
     /// as it goes (`carried`).
     static CARRIED: std::cell::Cell<Vec<(u64, u64, u64)>> = const { std::cell::Cell::new(Vec::new()) };
+}
+/// The trees mounted on this thread in kept trees' places (a first
+/// animation built them again), still mounted: their elements' ids are
+/// found through these, not the handle that mounted the first build (a
+/// headless test's `click_target`).
+#[doc(hidden)]
+pub fn kept_mounts() -> Vec<zgx::compose::ViewHandle> {
+    KEPT_MOUNTS.with_borrow_mut(|kept| {
+        kept.retain(zgx::compose::ViewHandle::is_mounted);
+        kept.clone()
+    })
 }
 /// Whether cleanup `call` (function, data, user) goes with a kept tree's
 /// build that another took the place of: the data it lets go of is that
@@ -1179,15 +1199,16 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
             }
         }
     }
+    // What `View::id` finds (a menu's `open_over` item, a test's target),
+    // as a script's `id`: the element's own, inside what wraps it.
+    if COMPOSED && raw.flags & flag::NAMED != 0 && tree.ids {
+        // SAFETY: the caller's.
+        view = unsafe { with_id(view, own) };
+    }
     // After its children: what wraps it (a tooltip) wraps it whole.
     if raw.flags & flag::AREA != 0 {
         // SAFETY: the caller's.
         view = unsafe { areas::apply(view, own, raw.kind) };
-    }
-    // What `View::id` finds (a menu's `open_over` item), as a script's `id`.
-    if COMPOSED && raw.flags & flag::NAMED != 0 && tree.ids {
-        // SAFETY: the caller's.
-        view = unsafe { with_id(view, own) };
     }
     // What animations find by its ID and classes.
     if COMPOSED
@@ -1889,6 +1910,7 @@ unsafe fn text_of(own: &[RawProp]) -> View {
         Int(Signal<i64>),
         Num(Signal<f64>),
         Text(Signal<String>),
+        Given(Called<StyleFn>),
     }
     let mut texts = own.iter().filter(|p| p.prop == extra::TEXT);
     // Most texts are one literal: copied once, as a Rust app's `text` is.
@@ -1909,11 +1931,18 @@ unsafe fn text_of(own: &[RawProp]) -> View {
             tag::STATE_NUM => Part::Num(unsafe { held(p.a) }),
             // SAFETY: the caller's.
             tag::STATE_STR => Part::Text(unsafe { held(p.a) }),
+            // SAFETY: a function of this type, the caller's.
+            tag::FN if p.a != 0 => Part::Given(called(
+                unsafe { std::mem::transmute::<usize, StyleFn>(p.a as usize) },
+                p,
+            )),
             _ => continue,
         });
     }
     match parts.as_slice() {
         [] => text(String::new()),
+        // A proc's text alone: copied as it is, one allocation an update.
+        &[Part::Given(f)] => given_alone(f),
         _ => {
             // Room for the literals and a number or two: one allocation an
             // update, as `format!` makes.
@@ -1921,6 +1950,7 @@ unsafe fn text_of(own: &[RawProp]) -> View {
                 .iter()
                 .map(|p| match p {
                     Part::Str(s) => s.len(),
+                    Part::Given(_) => 32,
                     _ => 20,
                 })
                 .sum();
@@ -1938,6 +1968,7 @@ unsafe fn text_of(own: &[RawProp]) -> View {
                             let _ = write!(out, "{}", crate::Value::Num(n.get()));
                         }
                         Part::Text(t) => pushed(&mut out, t),
+                        Part::Given(f) => given_text(&mut out, f),
                     }
                 }
                 out
@@ -1951,6 +1982,40 @@ unsafe fn text_of(own: &[RawProp]) -> View {
 #[inline(never)]
 fn pushed(out: &mut String, t: &Signal<String>) {
     t.with(|t| out.push_str(t));
+}
+
+/// A text of one function's part: what it writes, copied at its length.
+#[inline(never)]
+fn given_alone(f: Called<StyleFn>) -> View {
+    text_signal(move || {
+        let mut out = String::new();
+        given_text(&mut out, &f);
+        out
+    })
+}
+
+/// What a text part's function ([`tag::FN`] on [`extra::TEXT`]) writes
+/// now, pushed onto `out`: a [`StyleFn`] writing a literal text to its
+/// `out` (lent until it is asked again), as a Rust app's `text(move || …)`
+/// reads its states. Nothing for anything else it writes.
+#[inline(never)]
+pub(crate) fn given_text(out: &mut String, &(f, data, user): &Called<StyleFn>) {
+    let mut raw = RawProp {
+        prop: extra::TEXT,
+        tag: 0,
+        slot: 0,
+        word: 0,
+        a: 0,
+        b: 0,
+        c: 0,
+    };
+    // SAFETY: the caller's: live as long as the view.
+    unsafe { f(data, user, &mut raw) };
+    if raw.tag == tag::STR {
+        // SAFETY: the function's: UTF-8 at `a`, `b` long, lent until it is
+        // asked again.
+        out.push_str(unsafe { str_of(&raw) });
+    }
 }
 
 unsafe fn str_of<'a>(p: &RawProp) -> &'a str {

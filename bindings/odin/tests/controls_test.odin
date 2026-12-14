@@ -3,6 +3,7 @@
 package zgx_test
 
 import "base:runtime"
+import "core:fmt"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -392,4 +393,43 @@ a_tab_released_outside_the_window_is_torn_off :: proc(t: ^testing.T) {
 	testing.expect_value(t, torn.words[1], 3)
 	testing.expect_value(t, ui.count_items(files), 2)
 	testing.expect(t, ui.has_text(h, "Three"))
+}
+
+// The test below's: the option chosen, and the option it describes.
+@(private = "file")
+chosen_option: ui.Int
+@(private = "file")
+option_ref: ui.Ref
+@(private = "file")
+option_number := 2
+
+@(test)
+a_proc_names_an_element_and_says_whether_it_is_selected_as_state_changes :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	chosen_option = ui.state(1)
+	option_ref = ui.ref()
+	defer ui.release_ref(option_ref)
+	ui.mount(h, ui.column({
+		ui.aria_role("listbox"),
+		ui.row({
+			ui.ref(option_ref), ui.aria_role("option"),
+			// Luau's `label = function() … end` and `selected = function() … end`.
+			ui.label(proc(n: ^int) -> string {
+				return fmt.tprintf("Option %d%s", n^, ", chosen" if ui.get(chosen_option) == n^ else "")
+			}, &option_number),
+			ui.selected(proc(n: ^int) -> bool {return ui.get(chosen_option) == n^}, &option_number),
+			ui.text({"Two"}),
+		}),
+	}))
+	ui.wait(h, 16)
+	s, ok := ui.describe(h, option_ref)
+	testing.expect(t, ok)
+	testing.expect_value(t, s.name, "Option 2")
+	testing.expect_value(t, s.selected, false)
+	ui.set(chosen_option, 2)
+	ui.wait(h, 16)
+	s, _ = ui.describe(h, option_ref)
+	testing.expect_value(t, s.name, "Option 2, chosen")
+	testing.expect_value(t, s.selected, true)
 }

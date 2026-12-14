@@ -410,12 +410,25 @@ a11y_flag :: proc(prop: u16, on: bool) -> Prop {return {prop = prop, tag = TAG_B
 @(private)
 a11y_state :: proc(prop: u16, s: Bool) -> Prop {return {prop = prop, tag = TAG_STATE_BOOL, a = u64(uintptr(s))}}
 // Whether an option, tab or item is the chosen one.
+// A proc is asked again as what it reads changes, as Luau's `selected =
+// function() … end`: a row's own test, with no state made for it.
+//
+//	ui.selected(proc(m: ^Mail) -> bool {return ui.get(open) == m.id}, m)
 selected :: proc {
 	selected_bool,
 	selected_state,
+	selected_proc,
+	selected_proc_with,
 }
 selected_bool :: proc(on: bool) -> Prop {return a11y_flag(in_controls(EXTRA_SELECTED), on)}
 selected_state :: proc(s: Bool) -> Prop {return a11y_state(in_controls(EXTRA_SELECTED), s)}
+selected_proc :: proc(f: proc() -> bool) -> Prop {
+	return {prop = in_controls(EXTRA_SELECTED), tag = TAG_FN, a = u64(uintptr(rawptr(call_compute_bool))), b = u64(uintptr(rawptr(f)))}
+}
+// `data` lives as long as the element: in a row, what the row's item keeps.
+selected_proc_with :: proc(f: proc(data: ^$T) -> bool, data: ^T) -> Prop {
+	return {prop = in_controls(EXTRA_SELECTED), tag = TAG_FN, a = u64(uintptr(rawptr(call_compute_bool_with))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
+}
 // Whether what it opens shows.
 expanded :: proc {
 	expanded_bool,

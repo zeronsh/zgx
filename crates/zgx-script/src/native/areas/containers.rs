@@ -638,15 +638,30 @@ unsafe fn split_of<const COMPOSED: bool>(
     split(size, options, first, second)
 }
 
+/// Whether a `show` shows `then` (its data and its user's word).
+pub(super) type WhenFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void) -> bool;
+
 /// # Safety
 /// As [`crate::native::build`]'s.
 unsafe fn show_of(own: &[RawProp]) -> View {
+    /// What decides, as it reads: a state, or a function (Luau's
+    /// `ui.show(function() … end, …)`) read as Rust's closure is, with no
+    /// state of its own made for it.
+    enum When {
+        State(Signal<bool>),
+        Fn(Called<WhenFn>),
+    }
     let (mut when, mut then, mut otherwise) = (None, None, None);
     for p in own {
         match p.prop {
             // SAFETY: the caller's.
             extra::SHOW_WHEN if p.tag == tag::STATE_BOOL => {
-                when = Some(unsafe { held::<bool>(p.a) })
+                when = Some(When::State(unsafe { held::<bool>(p.a) }))
+            }
+            extra::SHOW_WHEN if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f = unsafe { std::mem::transmute::<usize, WhenFn>(p.a as usize) };
+                when = Some(When::Fn(called(f, p)));
             }
             extra::SHOW_THEN => then = row_fn(p),
             extra::SHOW_OTHERWISE => otherwise = row_fn(p),
@@ -657,7 +672,11 @@ unsafe fn show_of(own: &[RawProp]) -> View {
         return div().hidden();
     };
     switch_or_none(
-        move || when.get(),
+        move || match &when {
+            When::State(when) => when.get(),
+            // SAFETY: the caller's: it lives as long as the view.
+            When::Fn((f, data, user)) => unsafe { f(*data, *user) },
+        },
         // SAFETY: the caller's: the functions live as long as the view.
         move |shown, cx| match (shown, then, otherwise) {
             (true, Some(f), _) => Some(unsafe { row_view(cx, f, 1) }),

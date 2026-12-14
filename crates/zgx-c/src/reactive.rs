@@ -175,6 +175,28 @@ pub unsafe extern "C" fn zgx_ref_bounds(r: *const c_void, out: *mut f32) -> bool
     true
 }
 
+/// Its first node's laid-out width and height into `out`, followed (Luau's
+/// `ref.width` and `ref.height`, a container query): read in an effect or
+/// a computed, it runs again as layout resizes the node, before the frame
+/// shows, and as nodes mount and go. False while none is mounted.
+///
+/// # Safety
+/// `r` is a live ref; `out` holds two `f32`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_size(r: *const c_void, out: *mut f32) -> bool {
+    // SAFETY: the caller's.
+    let Some((w, h)) = unsafe { node_ref(r) }
+        .first()
+        .and_then(|n| n.observe_size())
+        .map(|size| size.get())
+    else {
+        return false;
+    };
+    // SAFETY: the caller's: two floats.
+    unsafe { std::ptr::copy_nonoverlapping([w, h].as_ptr(), out, 2) };
+    true
+}
+
 /// Its first mounted node, untracked: what an action acts on.
 ///
 /// # Safety
@@ -558,6 +580,7 @@ peeks! {
     i64: zgx_state_int_peek;
     f64: zgx_state_num_peek;
     bool: zgx_state_bool_peek;
+    f32: zgx_state_f32_peek;
 }
 
 /// Copies as much of `bytes` as fits into `out` (`cap` bytes); its length.

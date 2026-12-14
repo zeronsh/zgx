@@ -91,6 +91,8 @@ release_builder :: proc() {
 	delete(building.kids)
 	delete(building.staged)
 	building = {}
+	delete(text_lent)
+	text_lent = nil
 }
 
 // The context handlers run in: the one the app or the headless interface
@@ -236,6 +238,55 @@ reactive_style :: proc(f: Style_Fn, data: rawptr = nil) -> Group {
 	return {start, 1}
 }
 
+// A text's part worked out by a proc, asked again as the states it reads
+// change, as Luau's `ui.text { function() return … end }` and Rust's
+// `text(move || …)` are: what one state can't carry (a record's field, a
+// number written as the app writes it, several states joined). It lives
+// with its text: a row's goes as the row does, nothing to release.
+//
+//	ui.text({ui.reactive_text(proc() -> string {return fmt.tprintf("%d left", ui.get(left))})})
+//	ui.text({ui.reactive_text(subject_of, mail)}) // subject_of :: proc(m: ^Mail) -> string
+//
+// What it returns is copied as it returns: a string in
+// `context.temp_allocator` is let go then, with all else the proc put
+// there, or one it keeps itself.
+reactive_text :: proc {
+	reactive_text_plain,
+	reactive_text_data,
+}
+reactive_text_plain :: proc(f: proc() -> string) -> Prop {
+	return {prop = EXTRA_TEXT, tag = TAG_FN, a = u64(uintptr(rawptr(call_text_plain))), b = u64(uintptr(rawptr(f)))}
+}
+// `data` lives as long as the text: in a row, what the row's item keeps.
+reactive_text_data :: proc(f: proc(data: ^$T) -> string, data: ^T) -> Prop {
+	return {prop = EXTRA_TEXT, tag = TAG_FN, a = u64(uintptr(rawptr(call_text_with))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
+}
+
+// The text a text proc returned last, lent to zgx until one is asked again:
+// its own, so what the proc put in the temporary allocator goes at once.
+@(private, thread_local)
+text_lent: [dynamic]u8
+@(private)
+lend_text :: proc(s: string, temp: runtime.Arena_Temp, out: ^Raw_Prop) {
+	if text_lent.allocator.procedure == nil {text_lent = make([dynamic]u8, runtime.heap_allocator())}
+	clear(&text_lent)
+	append(&text_lent, s)
+	runtime.default_temp_allocator_temp_end(temp)
+	out^ = string_prop(EXTRA_TEXT, string(text_lent[:]))
+}
+@(private)
+call_text_plain :: proc "c" (data, _: rawptr, out: ^Raw_Prop) {
+	context = handler_context
+	temp := runtime.default_temp_allocator_temp_begin()
+	lend_text((cast(proc() -> string)data)(), temp, out)
+}
+@(private)
+call_text_with :: proc "c" (data, user: rawptr, out: ^Raw_Prop) {
+	context = handler_context
+	temp := runtime.default_temp_allocator_temp_begin()
+	lend_text((cast(proc(_: rawptr) -> string)data)(user), temp, out)
+}
+
 num :: #force_inline proc(s: Style, v: f32) -> Prop {
 	return {prop = u16(s), tag = TAG_NUM, a = transmute(u64)f64(v)}
 }
@@ -367,10 +418,22 @@ role :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ROLE, name))}
 label :: proc {
 	label_text,
 	label_state,
+	label_proc,
+	label_proc_with,
 }
 label_text :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_LABEL, name))}
 // Followed: what assistive technology names it changes with the state.
 label_state :: proc(name: Str) -> Prop {return {prop = EXTRA_LABEL_FOLLOWED, tag = TAG_STATE_STR, a = u64(uintptr(name))}}
+// Worked out by a proc, asked again as the states it reads change (Luau's
+// `label = function() … end`): a row read as one name ("Unread, Ada,
+// Lunch on Thursday?"). What it returns is copied, as `reactive_text`'s is.
+label_proc :: proc(f: proc() -> string) -> Prop {
+	return {prop = EXTRA_LABEL_FOLLOWED, tag = TAG_FN, a = u64(uintptr(rawptr(call_text_plain))), b = u64(uintptr(rawptr(f)))}
+}
+// `data` lives as long as the element: in a row, what the row's item keeps.
+label_proc_with :: proc(f: proc(data: ^$T) -> string, data: ^T) -> Prop {
+	return {prop = EXTRA_LABEL_FOLLOWED, tag = TAG_FN, a = u64(uintptr(rawptr(call_text_with))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
+}
 
 // Interaction styles: what an element's styles become while the pointer
 // is over it, while it is pressed, focused or disabled.
@@ -926,6 +989,13 @@ computed_bool :: proc(f: proc() -> bool) -> Bool {
 computed_bool_with :: proc(f: proc(data: ^$T) -> bool, data: ^T) -> Bool {
 	return Bool(zgx_computed_bool_new(current_runtime, call_compute_bool_with, rawptr(f), data))
 }
+// A text: what `f` returns, copied as it returns (see `reactive_text`).
+computed_str :: proc(f: proc() -> string) -> Str {
+	return Str(zgx_computed_str_new(current_runtime, call_text_plain, rawptr(f), nil))
+}
+computed_str_with :: proc(f: proc(data: ^$T) -> string, data: ^T) -> Str {
+	return Str(zgx_computed_str_new(current_runtime, call_text_with, rawptr(f), data))
+}
 computed :: proc {
 	computed_int,
 	computed_int_with,
@@ -933,6 +1003,8 @@ computed :: proc {
 	computed_num_with,
 	computed_bool,
 	computed_bool_with,
+	computed_str,
+	computed_str_with,
 }
 // Stops a computed value: what shows it keeps its last value.
 release_computed :: proc(s: $S) where S == Int || S == Num || S == Bool || S == Str {zgx_computed_release(rawptr(s))}
@@ -987,15 +1059,26 @@ get_bool :: #force_inline proc(s: Bool) -> bool {return zgx_state_bool_get(rawpt
 get_scroll :: #force_inline proc(s: Scroll) -> f32 {return zgx_state_f32_get(rawptr(s))}
 // A text state's text, copied (into the temporary allocator unless given one).
 get_str :: proc(s: Str, allocator := context.temp_allocator) -> string {
-	room: [256]u8
+	room: Text_Room = ---
 	n := int(zgx_state_str_get(rawptr(s), &room[0], len(room)))
-	out := make([]u8, n, allocator)
-	if n <= len(room) {
-		copy(out, room[:n])
-	} else {
-		zgx_state_str_get(rawptr(s), raw_data(out), uint(n))
-	}
+	out, whole := text_out(&room, n, allocator)
+	if !whole {zgx_state_str_get(rawptr(s), raw_data(out), uint(n))}
 	return string(out)
+}
+// Where a text read copies first: most texts fit, read in one call. Not
+// zeroed: only what a read writes is read.
+@(private)
+Text_Room :: [256]u8
+// A text of `n` bytes read into `room`, made with `allocator`: no
+// allocation for none, and whether it was all there (else the caller reads
+// it again into what this made).
+@(private)
+text_out :: #force_inline proc(room: ^Text_Room, n: int, allocator: runtime.Allocator) -> (out: []u8, whole: bool) {
+	if n == 0 {return nil, true}
+	out, _ = runtime.mem_alloc_non_zeroed(n, 1, allocator)
+	if n > len(room) {return out, false}
+	copy(out, room[:n])
+	return out, true
 }
 get :: proc {
 	get_int,
@@ -1442,8 +1525,12 @@ run :: proc(window: Window, build: proc() -> Node, app: App_Options = {}) -> int
 
 Headless :: distinct Raw_Headless
 
-headless :: proc(width: f32 = 800, height: f32 = 600) -> Headless {
+// With `ids`, elements are found by their `id` from now on (`click_target`,
+// as a Luau test's): each named element built after is registered, as a
+// script's and a Rust view's are.
+headless :: proc(width: f32 = 800, height: f32 = 600, ids := false) -> Headless {
 	assert(zgx_abi() == ABI, "zgx: the library and these bindings are of different versions")
+	if ids {zgx_ids_on()}
 	handler_context = context
 	h := zgx_headless_new(width, height)
 	current_runtime = zgx_headless_runtime(h)
@@ -1458,6 +1545,18 @@ has_text :: proc(h: Headless, s: string) -> bool {
 // Clicks the text showing exactly `s` (a button's label clicks its button).
 click :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_click_text(Raw_Headless(h), raw_data(s), uint(len(s)))
+}
+// Clicks what `target` names (Luau's test `click`): an element's `id`
+// (found with `headless(ids = true)`), or a target as a Luau test's
+// (`role=button "Archive"`, `text=Ada`). False if it names nothing
+// mounted, or several.
+click_target :: proc(h: Headless, target: string) -> bool {
+	return zgx_headless_click_target(Raw_Headless(h), raw_data(target), uint(len(target)))
+}
+// Clicks row `n` (from 1, top to bottom) of those the list `list` (a
+// target) has mounted, whatever it holds (Luau's test `click_row`).
+click_row :: proc(h: Headless, list: string, n: int) -> bool {
+	return zgx_headless_click_row(Raw_Headless(h), raw_data(list), uint(len(list)), u32(max(n, 0)))
 }
 // Clicks it with mouse button `button`, numbered as `Event.button` (4 back,
 // 5 forward).
