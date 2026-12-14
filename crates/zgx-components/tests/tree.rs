@@ -92,7 +92,7 @@ fn with_role(ui: &Ui, role: Role) -> Vec<NodeId> {
 fn labels(ui: &Ui) -> Vec<String> {
     with_role(ui, Role::TreeItem)
         .iter()
-        .map(|n| ui.semantics.borrow().get(*n).unwrap().label.clone())
+        .map(|n| ui.semantics.borrow().get(*n).unwrap().label.to_string())
         .collect()
 }
 fn focus_tree(f: &mut Fixture) -> NodeId {
