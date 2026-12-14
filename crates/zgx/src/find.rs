@@ -675,7 +675,7 @@ impl Ui {
         scene: &crate::scene::Scene,
         list: NodeId,
         row: usize,
-    ) -> Vec<(NodeId, std::sync::Arc<str>)> {
+    ) -> Vec<(NodeId, crate::TextStr)> {
         let Some(index) = self.storage.list_rows.borrow().get(&list).cloned() else {
             return Vec::new();
         };
