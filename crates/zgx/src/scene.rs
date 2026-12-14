@@ -3237,6 +3237,20 @@ fn truncates(node: &Node) -> bool {
         _ => false,
     }
 }
+impl Scene {
+    /// Whether `id` is text that ends in an ellipsis, or the paragraph
+    /// holding it (`rich_text().truncate()`: an overlay over its rich text
+    /// alone): CSS's `text-overflow: ellipsis`, which clips (`overflow:
+    /// hidden`), so its automatic minimum is 0.
+    pub(crate) fn cuts_text(&self, id: NodeId) -> bool {
+        let node = self.node(id);
+        truncates(node)
+            || matches!(node.kind, NodeKind::Container(Layout::Overlay))
+                && matches!(self.children_raw(node).as_slice(), [only]
+                    if matches!(self.node(*only).kind, NodeKind::RichText { .. })
+                        && truncates(self.node(*only)))
+    }
+}
 use crate::text_layout::min_content_lines;
 /// `Node::reads`: known, reads the available width, the height; has a
 /// width or height percentage in its subtree; resolves its own against the
@@ -6502,7 +6516,7 @@ impl Scene {
         }
         // Text that ends in an ellipsis clips what it cannot show, so a
         // truncated label shrinks past its longest word, as on the web.
-        if truncates(laid) {
+        if self.cuts_text(laid_out_as) {
             return 0.;
         }
         let specified = style.width;
@@ -17244,7 +17258,37 @@ impl Scene {
         let rich = crate::rich_text::RichText::new(text.clone(), runs)
             .unwrap()
             .with_options(style.text_options);
-        self.rich_measurer.measure_mounted(&rich, limit)
+        // Text that doesn't wrap, cut to its line (`truncate`: CSS's
+        // `white-space: nowrap; text-overflow: ellipsis`), is as wide as its
+        // line at any room, as CSS sizes it: the cut is drawn, not measured.
+        // A clamp past one line wraps, as CSS's `line-clamp` does.
+        let one_line = style.text_options.line_clamp.is_none_or(|n| n.get() == 1);
+        let limit = limit.filter(|_| style.text_wrap || !one_line);
+        self.rich_options_measured(&rich, limit)
+    }
+    /// Text with options (a clamp, an ellipsis) measured at `limit`. A
+    /// clamp's min-content probe (no room at all) breaks its lines at every
+    /// opportunity, never inside a word, as CSS's min-content does: its
+    /// longest word wide, the words past the clamp too, and its clamp's
+    /// lines tall.
+    fn rich_options_measured(
+        &self,
+        rich: &crate::rich_text::RichText,
+        limit: Option<f32>,
+    ) -> (f32, f32) {
+        let options = rich.options();
+        if limit == Some(0.) && options.line_clamp.is_some() {
+            // As wide as all its lines (a clamp's measure reads its own
+            // and the next), as tall as its clamp's.
+            let lines = rich.min_content_lines();
+            let width = self.rich_measurer.measure_mounted(&lines, None).0;
+            let height = self
+                .rich_measurer
+                .measure_mounted(&lines.with_options(options), None)
+                .1;
+            return (width, height);
+        }
+        self.rich_measurer.measure_mounted(rich, limit)
     }
     /// Rich text `id`'s size at `limit`, its kept size missing
     /// (`leaf_size`): measured, and kept. Out of line, as `text_size_unusual`.
@@ -17262,8 +17306,10 @@ impl Scene {
                     .rich_measurer
                     .measure_mounted(&text.min_content_lines(), None),
             }
-        } else {
+        } else if text.options() == Default::default() {
             self.rich_measurer.measure_mounted(text, limit)
+        } else {
+            self.rich_options_measured(text, limit)
         };
         TextSizes::remember(&self.node(id).text_size, limit, revision, size);
         size

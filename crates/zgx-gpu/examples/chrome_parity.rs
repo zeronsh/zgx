@@ -1562,7 +1562,10 @@ if (location.hash == "#geometry") addEventListener("load", () => document.fonts.
       e.prepend(probe);
       const ascent = probe.getBoundingClientRect().top - tops[0];
       probe.remove();
-      g.lines = tops.map(top => (top + ascent) * px);
+      // The lines it shows: a clamped text's go on past its box, hidden,
+      // as zgx's side has them (`geometry`).
+      const last = Math.round(r.bottom * px);
+      g.lines = tops.map(top => (top + ascent) * px).filter(y => Math.round(y) <= last);
     }
     out[e.id] = g;
   }
