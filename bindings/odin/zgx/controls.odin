@@ -48,7 +48,11 @@ radio_group :: proc(args: []Arg) -> Node {return node(in_controls(KIND_RADIO_GRO
 // A line between groups, across (`ui.vertical()`: down a toolbar).
 separator :: proc(args: []Arg = nil) -> Node {return node(in_controls(KIND_SEPARATOR), args)}
 // Its `ui.option("…")`s side by side, one chosen: its value an `Int`, the
-// chosen one's place (from 0).
+// chosen one's place (from 0), or a `Str`, the chosen one's text (each
+// showing its `ui.option_label`, if given).
+//
+//	ui.segmented({ui.label("Role"), ui.value(role), ui.option("eng"), ui.option_label("Engineer"),
+//		ui.option("design"), ui.option_label("Designer")})
 segmented :: proc(args: []Arg) -> Node {return node(in_controls(KIND_SEGMENTED), args)}
 // A number typed or stepped: its value a `Num`, in `ui.value_min`..
 // `ui.value_max`, by `ui.step` (1), shown with `ui.decimals` digits.
@@ -271,8 +275,9 @@ option :: proc {
 }
 option_int :: proc(n: int) -> Prop {return {prop = in_controls(EXTRA_OPTION), tag = TAG_NUM, a = transmute(u64)f64(n)}}
 option_text :: proc(s: string) -> Prop {return Prop(string_prop(in_controls(EXTRA_OPTION), s))}
-// What the `ui.option` before it shows in a select, in place of its text;
-// `disabled`: shown, not chosen.
+// What the `ui.option` before it shows in a select or a segmented control
+// chosen by text, in place of its text; `disabled`: shown, not chosen (in a
+// select).
 option_label :: proc(label: string, disabled := false) -> Prop {
 	p := Prop(string_prop(in_controls(EXTRA_OPTION_LABEL), label))
 	p.c = 1 if disabled else 0

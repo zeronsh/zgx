@@ -798,7 +798,28 @@ unsafe fn library<const COMPOSED: bool>(
     let view = match kind {
         kind::SEPARATOR => separator(r.vertical),
         kind::SEGMENTED => {
-            // SAFETY: the caller's.
+            // SAFETY (each): the caller's.
+            if let Some(value) = unsafe { r.value_of::<String>(tag::STATE_STR) } {
+                // Chosen by value, as Luau's: each option's text its value,
+                // its label (the value, if none) what it shows.
+                let shown: Vec<String> = (r.texts.iter().zip(r.labels))
+                    .map(|(value, (label, _))| label.unwrap_or_else(|| value.clone()))
+                    .collect();
+                let (label, values) = (r.label, std::rc::Rc::new(r.texts));
+                return Some(Made {
+                    view: component(move |cx| {
+                        let back = values.clone();
+                        let selected = bridged(
+                            cx,
+                            value,
+                            move |v| values.iter().position(|o| o == v).unwrap_or(0),
+                            move |i| back.get(*i).cloned().unwrap_or_default(),
+                        );
+                        segmented(label, selected, shown)
+                    }),
+                    kids_made: false,
+                });
+            }
             let value = unsafe { r.value_of::<i64>(tag::STATE_INT) }?;
             let (label, options) = (r.label, r.texts);
             component(move |cx| {

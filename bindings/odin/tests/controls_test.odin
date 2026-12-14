@@ -48,6 +48,30 @@ controls_set_their_states :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_segmented_control_chooses_by_text :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	role := ui.state("design")
+	ui.mount(h, ui.column({
+		ui.segmented({
+			ui.label("Role"),
+			ui.value(role),
+			ui.option("eng"),
+			ui.option_label("Engineer"),
+			ui.option("design"),
+			ui.option_label("Designer"),
+			ui.option("pm"),
+		}),
+	}))
+	testing.expect(t, ui.has_text(h, "Engineer") && ui.has_text(h, "Designer") && ui.has_text(h, "pm"))
+	testing.expect_value(t, ui.get(role), "design")
+	testing.expect(t, ui.click(h, "Engineer"))
+	testing.expect_value(t, ui.get(role), "eng")
+	testing.expect(t, ui.click(h, "pm"))
+	testing.expect_value(t, ui.get(role), "pm")
+}
+
+@(test)
 a_select_shows_its_choice_and_picks_from_its_menu :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
