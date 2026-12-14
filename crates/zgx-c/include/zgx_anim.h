@@ -20,6 +20,10 @@ typedef struct {
 	zgx_prop from, to;
 } zgx_raw_anim;
 const void *zgx_anim(const zgx_raw_anim *raw, zgx_text_fn why, void *data, void *user);
+/* A number state following `state` (of the type `tag` says) along `spec`'s
+ * tween or spring, eased in Rust a frame at a time: for what follows a number
+ * with no view (a sound's gain). The caller's until zgx_state_num_release. */
+const void *zgx_eased(uint8_t tag, const void *state, const void *spec, zgx_text_fn why, void *data, void *user);
 
 /* A number state run to `target` on a spring, frame by frame in Rust; `done`
  * as it rests. `from` NaN: where the state is. The run is the caller's until
