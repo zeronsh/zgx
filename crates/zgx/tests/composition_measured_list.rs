@@ -395,10 +395,13 @@ fn keyboard_reveal_survives_measurement_growth_before_the_target() {
             .borrow()
             .get(focused)
             .and_then(|node| node.position_in_set),
-        Some(10),
+        // From the fifth row, the last showing whole: a page on, the fifth
+        // at the view's top and the ninth the last it shows whole, as the
+        // rows were estimated when the key came.
+        Some(9),
         "measurement of preceding rows must not discard the pending target",
     );
-    let target = row(&ui, view.find("row-9").expect("target must remain mounted"));
+    let target = row(&ui, view.find("row-8").expect("target must remain mounted"));
     assert_eq!(focused, target);
     let viewport = ui.scene.borrow().bounds(view.node());
     let bounds = ui.scene.borrow().bounds(target);

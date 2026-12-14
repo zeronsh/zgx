@@ -139,7 +139,24 @@ WebView2 set it. 0.35.1 and upstream main still leave it out.
     The ARIA property string's `level` was already the level itself.
     - Tested by `tests::heading::levels_are_aria_levels`.
 
-Items 9 to 11 came from `scripts/windows_uia_survey.py`, which reads zgx's
+12. A grid's rows chosen are UIA's selection (`is_selection_item_pattern_supported`
+    and `GetSelection` in `src/node.rs`): a `Row` that is chosen or not has
+    the SelectionItem pattern, and a grid's (or table's) Selection names its
+    rows chosen. AccessKit gives SelectionItem to list items and the like
+    alone, and a Selection's items are item-like children, which a row is
+    not: a zgx data grid with rows chosen told Narrator none (its Selection
+    empty), where a Win32 list view's items are selection items and its
+    selection names them. macOS's adapter has the same patch (`table_rows`).
+    - Tested by `tests::grid_selection::a_grids_chosen_rows_are_its_selection`.
+13. An item's size of set is its own (`size_of_set`), else its container's.
+    Upstream read the container's alone, as AccessKit put the count on the
+    list: zgx gives each item its own (ARIA's `aria-setsize`), so a tree's
+    items said 0 of their size and each item's text the size of the item's
+    siblings, where a Win32 tree view's items say theirs ("1 of 3", a
+    branch's leaves "1 of 2"). The AT-SPI adapter has the same patch.
+    - Tested by `tests::set_size::each_tree_item_counts_its_own_siblings`.
+
+Items 9 to 13 came from `scripts/windows_uia_survey.py`, which reads zgx's
 `atspi_text` example and Win32's (WinForms) and WPF's own controls through
 UI Automation on CI's Windows runner (`.github/workflows/uia-survey-windows.yml`,
 run by hand) and prints where they differ; `docs/validation.md` keeps what

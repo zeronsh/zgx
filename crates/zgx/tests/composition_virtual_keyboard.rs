@@ -59,7 +59,8 @@ fn million_row_navigation_is_bounded_and_works_in_batches() {
             },
         );
     });
-    assert_eq!(position(&ui), Some(999_995));
+    // The first row showing whole (the view shows the last five).
+    assert_eq!(position(&ui), Some(999_996));
     key(&mut ui, Key::Home);
     assert_eq!(position(&ui), Some(1));
     key(&mut ui, Key::ArrowDown);
@@ -298,4 +299,95 @@ fn a_list_navigated_by_keys_is_a_list_and_one_without_a_scroll_view() {
         let node = semantics.get(view.node()).unwrap();
         assert_eq!((node.role, node.label.as_str()), (role, "Rows"));
     }
+}
+
+/// Page Down goes to the last row showing whole, and from there a page on:
+/// the row put at the view's top, the last row it then shows whole; Page Up
+/// the same upward. A Win32 list view's sequence with five rows showing
+/// whole and a sixth in part (`windows_uia_survey.py`: Row 1, 5, 9; up to
+/// 5; from the end 26, 22), which GTK4's list view and WPF's list keep on
+/// their first press (before, a viewport of rows from the focused one: Row
+/// 6, partly showing, then 11).
+#[test]
+fn page_keys_go_to_the_last_row_showing_whole_then_a_page_on() {
+    let mut ui = Ui::new(400., 300.);
+    let view = ui.mount(
+        virtual_list(
+            ui.signal(0.),
+            28.,
+            1,
+            || 30,
+            |n| n,
+            |_, n, _| text(n.to_string()),
+        )
+        .w(200.)
+        .h(161.)
+        .keyboard_navigation(true),
+    );
+    ui.prepare_frame();
+    ui.input.focus(&ui.scene, Some(view.node()));
+    key(&mut ui, Key::ArrowDown);
+    assert_eq!(position(&ui), Some(1));
+    let mut walk = Vec::new();
+    for k in [
+        Key::PageDown,
+        Key::PageDown,
+        Key::PageUp,
+        Key::End,
+        Key::PageUp,
+        Key::PageUp,
+        Key::Home,
+        Key::PageUp,
+    ] {
+        key(&mut ui, k);
+        ui.prepare_frame();
+        walk.push(position(&ui).unwrap());
+    }
+    assert_eq!(walk, [5, 9, 5, 30, 26, 22, 1, 1]);
+}
+
+/// Where the host says (macOS), Page Up, Page Down, Home and End scroll the
+/// list and leave the focused row where it is, as an NSTableView's do
+/// (`macos_ax_survey.py`: the row chosen stays through them): the list
+/// holds focus, and the arrows then go on from the row that had it.
+#[test]
+fn page_keys_scroll_a_list_where_the_host_says() {
+    let mut ui = Ui::new(400., 300.);
+    let offset = ui.signal(0.);
+    let view = ui.mount(
+        virtual_list(
+            offset.clone(),
+            28.,
+            1,
+            || 30,
+            |n| n,
+            |_, n, _| text(n.to_string()),
+        )
+        .w(200.)
+        .h(168.)
+        .keyboard_navigation(true),
+    );
+    ui.input.set_list_keys_scroll(true);
+    ui.prepare_frame();
+    ui.input.focus(&ui.scene, Some(view.node()));
+    key(&mut ui, Key::ArrowDown);
+    key(&mut ui, Key::ArrowDown);
+    assert_eq!(position(&ui), Some(2));
+    key(&mut ui, Key::PageDown);
+    ui.prepare_frame();
+    assert_eq!(offset.get(), 168.);
+    key(&mut ui, Key::End);
+    ui.prepare_frame();
+    assert_eq!(offset.get(), 30. * 28. - 168.);
+    key(&mut ui, Key::PageUp);
+    ui.prepare_frame();
+    assert_eq!(offset.get(), 30. * 28. - 2. * 168.);
+    key(&mut ui, Key::Home);
+    ui.prepare_frame();
+    assert_eq!(offset.get(), 0.);
+    // The list holds focus, as an NSTableView does, and the arrows go on
+    // from the row that had it.
+    assert_eq!(ui.input.focused(), Some(view.node()));
+    key(&mut ui, Key::ArrowDown);
+    assert_eq!(position(&ui), Some(3));
 }

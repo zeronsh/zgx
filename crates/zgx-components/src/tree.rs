@@ -548,7 +548,8 @@ pub fn tree(
                 let (toggle_click, id_toggle) = (toggle.clone(), id.clone());
                 let (select_click, id_select) = (selected.clone(), id.clone());
                 let (activate_click, id_activate) = (activate.clone(), id.clone());
-                let loading = current.loading;
+                let (toggle_asked, id_asked) = (toggle.clone(), id.clone());
+                let (loading, parent) = (current.loading, current.item.parent);
                 view.child(
                     text_signal(move || match chevron_row() {
                         Some(r) if r.item.parent && r.open => "▾".into(),
@@ -585,7 +586,22 @@ pub fn tree(
                     }
                 }))
                 .on_event(move |cx| {
-                    if cx.phase == EventPhase::Capture || loading {
+                    if cx.phase == EventPhase::Capture {
+                        return;
+                    }
+                    // Assistive technology opening or closing a branch
+                    // (UIA's ExpandCollapse, macOS's AXDisclosing),
+                    // as Right and Left do; not choosing it.
+                    if let InputEvent::Action(action) = &cx.event
+                        && let Some(&zgx::actions::SetExpanded(open)) = action.downcast_ref()
+                    {
+                        if parent {
+                            toggle_asked(&id_asked, Some(open));
+                            cx.prevent_default();
+                        }
+                        return;
+                    }
+                    if loading {
                         return;
                     }
                     if let InputEvent::PointerDown {

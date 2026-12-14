@@ -18,3 +18,12 @@ notebook's page beside its tab's `ControllerFor`.
 A scroll view (`Role::ScrollView`) is a scroll pane, as GTK3's and GTK4's
 GtkScrolledWindow is, not a panel (Chromium's choice for a scrolling
 `div`, which has no scroll view role).
+
+A grid's selection (`Selection`, and `selection-changed` as one of its rows
+is chosen) is its rows chosen, as a GtkColumnView's is: upstream counted its
+item-like children alone, which a grid's rows are not, so Orca heard none.
+
+An item's `setsize` is its own size of set, else its container's (upstream
+read the container's alone): each of a tree's items counts its own
+siblings, as GTK's tree rows do, where before a tree's items had none and
+a branch's leaves took their parent's count.

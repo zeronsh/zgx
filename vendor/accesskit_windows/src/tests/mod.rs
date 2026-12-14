@@ -335,6 +335,8 @@ impl IUIAutomationFocusChangedEventHandler_Impl for FocusEventHandler_Impl {
 }
 
 mod cell_name;
+mod grid_selection;
+mod set_size;
 mod heading;
 mod password;
 mod find_text;
