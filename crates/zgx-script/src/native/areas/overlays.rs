@@ -597,6 +597,7 @@ pub(super) unsafe fn items(raw: &RawTree) -> Vec<View> {
             composed: composed(),
             animating: animating(),
             ids: crate::native::ids(),
+            keeping: None,
         }
     };
     let Some(root) = tree.nodes.len().checked_sub(1) else {

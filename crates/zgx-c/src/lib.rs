@@ -877,7 +877,8 @@ pub struct Headless {
     frames: zgx::frame::FrameClock,
     /// Frames delivered.
     frame: u64,
-    /// None when the thread has one already (another headless interface's).
+    /// The thread's, shared, when it has one already (another headless
+    /// interface's, which goes last): waiting moves it for both.
     clock: Option<zgx::clock::VirtualClock>,
     /// Its window's number (`windows`): the thread's main one while it lives.
     window: windows::WindowId,
@@ -1039,7 +1040,8 @@ impl zgx::platform::Platform for StandIn {
 /// A headless interface `width` by `height` points.
 #[unsafe(no_mangle)]
 pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
-    let clock = (!zgx::clock::is_virtual()).then(zgx::clock::VirtualClock::new);
+    let clock =
+        zgx::clock::VirtualClock::shared().or_else(|| Some(zgx::clock::VirtualClock::new()));
     let ui = zgx::widgets::Ui::new(width, height);
     let text = zgx_gpu::TextServices::new();
     text.install(&mut ui.scene.borrow_mut());

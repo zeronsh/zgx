@@ -91,6 +91,9 @@ pub(crate) fn virtual_timers() -> Option<Arc<Driver>> {
 /// thread. Not `Send`: it is this thread's.
 pub struct VirtualClock {
     start: Instant,
+    /// Whether it installed the thread's clock, and takes it away as it goes
+    /// (not a [`VirtualClock::shared`] one).
+    owns: bool,
     /// Tied to the thread.
     _thread: std::marker::PhantomData<*const ()>,
 }
@@ -117,8 +120,25 @@ impl VirtualClock {
         INSTALLED.fetch_add(1, Ordering::Relaxed);
         Self {
             start,
+            owns: true,
             _thread: std::marker::PhantomData,
         }
+    }
+    /// The thread's clock, if it has one, to move as its own does: a second
+    /// headless interface's on a thread. It stays as this goes, which must
+    /// go first.
+    #[doc(hidden)]
+    pub fn shared() -> Option<Self> {
+        if INSTALLED.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        CURRENT.with_borrow(|current| {
+            current.as_ref().map(|current| Self {
+                start: current.start,
+                owns: false,
+                _thread: std::marker::PhantomData,
+            })
+        })
     }
     /// At its start, on 1 January 2000 UTC.
     pub fn new() -> Self {
@@ -171,6 +191,9 @@ impl Default for VirtualClock {
 }
 impl Drop for VirtualClock {
     fn drop(&mut self) {
+        if !self.owns {
+            return;
+        }
         // Its sleeps go with it: their tasks are dropped with what they served
         // or never wake, as a host's are when its loop ends.
         let current = CURRENT.with_borrow_mut(Option::take);

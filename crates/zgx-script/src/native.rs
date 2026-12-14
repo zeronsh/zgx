@@ -550,14 +550,24 @@ unsafe fn slice<'a, T>(at: *const T, len: usize) -> &'a [T] {
 pub unsafe fn build(raw: &RawTree) -> View {
     if plain() {
         // SAFETY: the caller's.
-        let tree = unsafe { Plain::of(raw) };
+        let tree = unsafe { Plain::of(raw, Keeps::IfNamed(std::cell::OnceCell::new())) };
         // SAFETY: the caller's.
         let view = unsafe { tree.view() };
         // Named elements: built again once, if an owner or the app's
         // first animation comes (`keep`).
         if tree.named.get() == Some(true) {
+            let keeping = match tree.keeping {
+                Keeps::IfNamed(keeping) => keeping.into_inner().unwrap_or_default(),
+                _ => Rc::default(),
+            };
             // SAFETY: the caller's.
-            return keep(view, unsafe { Copied::of(raw) }, (false, false));
+            return keep(
+                view,
+                unsafe { Copied::of(raw) },
+                (false, false),
+                keeping,
+                None,
+            );
         }
         return view;
     }
@@ -573,7 +583,7 @@ pub unsafe fn build(raw: &RawTree) -> View {
         }
     }
     // SAFETY: the caller's.
-    unsafe { tree_view(raw, composed) }
+    unsafe { tree_view(raw, composed, None) }
 }
 
 /// `wrapper`, a wrap's view, holding `element` where its tree has a
@@ -599,10 +609,10 @@ pub fn around(element: View, wrapper: View) -> View {
 unsafe fn build_row(raw: &RawTree) -> View {
     if plain() {
         // SAFETY: the caller's.
-        return unsafe { Plain::of(raw).view() };
+        return unsafe { Plain::of(raw, Keeps::No).view() };
     }
     // SAFETY: the caller's.
-    unsafe { tree_view(raw, composed()) }
+    unsafe { tree_view(raw, composed(), None) }
 }
 
 /// A list's row, its tree written by `write`: built plain (`Plain`), as
@@ -618,7 +628,7 @@ unsafe fn row_view(cx: &Context, write: impl FnOnce(&mut RawTree)) -> View {
         let mut out = RawTree::EMPTY;
         write(&mut out);
         // SAFETY: the caller's.
-        return unsafe { Plain::of(&out).view() };
+        return unsafe { Plain::of(&out, Keeps::No).view() };
     }
     // SAFETY: the caller's.
     unsafe { hooked_row(cx, write) }
@@ -647,11 +657,16 @@ fn plain() -> bool {
 }
 
 /// `raw`'s view, its elements selectors can name mount points if
-/// `composed`.
+/// `composed`; its components recording what they build in `keeping`, if
+/// the tree is kept (`Keeping`).
 ///
 /// # Safety
 /// As [`build`]'s.
-unsafe fn tree_view(raw: &RawTree, composed: Option<&'static Composed>) -> View {
+unsafe fn tree_view(
+    raw: &RawTree,
+    composed: Option<&'static Composed>,
+    keeping: Option<Rc<Keeping>>,
+) -> View {
     // SAFETY: the caller's.
     let tree = unsafe {
         Tree {
@@ -661,6 +676,7 @@ unsafe fn tree_view(raw: &RawTree, composed: Option<&'static Composed>) -> View 
             composed,
             animating: animating(),
             ids: ids(),
+            keeping,
         }
     };
     match tree.nodes.len() {
@@ -690,16 +706,34 @@ unsafe fn tree_view(raw: &RawTree, composed: Option<&'static Composed>) -> View 
 unsafe fn kept(raw: &RawTree, composed: Option<&'static Composed>) -> View {
     // SAFETY: the caller's.
     let copy = unsafe { Copied::of(raw) };
+    let keeping = Rc::<Keeping>::default();
     // SAFETY: the caller's.
-    let view = unsafe { tree_view(raw, composed) };
-    keep(view, copy, (composed.is_some(), animates()))
+    let view = unsafe { tree_view(raw, composed, Some(keeping.clone())) };
+    let animated = animates();
+    // The runtime its named elements are on: the interface shown's.
+    let on = animated
+        .then(crate::native::areas::reactive::shown)
+        .flatten()
+        .map(|shown| crate::registry::made_signal(&shown.runtime));
+    keep(view, copy, (composed.is_some(), animated), keeping, on)
 }
 
 /// `view`, built from `copy` with `built` (owners' mount points, anime's
 /// elements), built again in its place as its runtime gains what it was
-/// built without: an owner's registry, or an app's first animation.
-fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
-    if built == (true, true) {
+/// built without: an owner's registry, or an app's first animation. Or
+/// at once, if its named elements are on a runtime other than the one it
+/// mounts on (`on`'s, its `made_signal`): built as another interface
+/// showed (an app's tree for an interface over it), they are its own's.
+/// Its components are built again from what they recorded in `keeping`,
+/// not by their builds, so what those made (`use_state`…) is the same.
+fn keep(
+    view: View,
+    copy: Copied,
+    built: (bool, bool),
+    keeping: Rc<Keeping>,
+    on: Option<Signal<u32>>,
+) -> View {
+    if built == (true, true) && on.is_none() {
         return view;
     }
     view.on_mount(move |handle| {
@@ -707,11 +741,12 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
             return;
         };
         let made = crate::registry::made_signal(&ui.runtime);
+        let mut elsewhere = on.is_some_and(|on| !on.ptr_eq(&made));
         let node = handle.node();
         let mut copy = Some(copy);
         ui.bind(node, move || {
             // Bumped as its runtime's registry is made, or anime's engine.
-            if made.get() == 0 {
+            if made.get() == 0 && !elsewhere {
                 return;
             }
             let Some(mut ui) = handle.ui() else {
@@ -719,20 +754,30 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
             };
             let composed = composed();
             let now = (composed.is_some(), animates());
-            let gained = now.0 && !built.0 || now.1 && !built.1;
+            let gained = std::mem::take(&mut elsewhere) || now.0 && !built.0 || now.1 && !built.1;
             if !gained {
                 return;
             }
             let Some(copy) = copy.take() else {
                 return;
             };
-            // The tree's own cleanups: the build in its place calls them as
-            // it goes, not this one (what they let go of, it holds).
-            let carried = copy.cleanups();
+            // The tree's own cleanups, and its components' trees': the
+            // build in its place calls them as it goes, not this one (what
+            // they let go of, it holds).
+            let mut carried = copy.cleanups();
+            keeping.cleanups(&mut carried);
+            let was = BUILDING.replace(Some(ui.runtime.clone()));
             // SAFETY: the copy's texts, and the caller's states and
             // functions, live as long as the view.
-            let again = unsafe { tree_view(&copy.raw(), composed) };
-            let again = keep(again, copy, (now.0 || built.0, now.1 || built.1));
+            let again = unsafe { tree_view(&copy.raw(), composed, Some(keeping.pass())) };
+            BUILDING.set(was);
+            let again = keep(
+                again,
+                copy,
+                (now.0 || built.0, now.1 || built.1),
+                keeping.clone(),
+                None,
+            );
             let runtime = ui.runtime.clone();
             runtime.untracked(|| {
                 let mounted = ui.mount(again).node();
@@ -757,9 +802,24 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
 }
 
 thread_local! {
+    /// The runtime a kept tree is built again for, its interface's, while it
+    /// is (`building`).
+    static BUILDING: std::cell::Cell<Option<zgx::reactive::Runtime>> = const { std::cell::Cell::new(None) };
+}
+/// The runtime a tree is built for, when not the interface shown's: a kept
+/// tree built again for its own (`keep`).
+pub(crate) fn building() -> Option<zgx::reactive::Runtime> {
+    BUILDING.with(|b| {
+        let runtime = b.take();
+        b.set(runtime.clone());
+        runtime
+    })
+}
+
+thread_local! {
     /// While a kept tree's first build goes for the one in its place: the
-    /// tree's own `on_cleanup` calls, which that build makes again and calls
-    /// as it goes (`carried`).
+    /// tree's own `on_cleanup` calls and its components' frees, which that
+    /// build makes again and calls as it goes (`carried`).
     static CARRIED: std::cell::Cell<Vec<(u64, u64, u64)>> = const { std::cell::Cell::new(Vec::new()) };
 }
 /// Whether cleanup `call` (function, data, user) goes with a kept tree's
@@ -820,11 +880,13 @@ impl Copied {
             _text: text,
         }
     }
-    /// Its `on_cleanup` calls (function, data, user).
+    /// Its `on_cleanup` calls and what its components free (function,
+    /// data, user).
     fn cleanups(&self) -> Vec<(u64, u64, u64)> {
+        use areas::reactive::extra::{BUILD_FREE, ON_CLEANUP};
         self.props
             .iter()
-            .filter(|p| p.prop == areas::reactive::extra::ON_CLEANUP && p.tag == tag::FN)
+            .filter(|p| matches!(p.prop, ON_CLEANUP | BUILD_FREE) && p.tag == tag::FN)
             .map(|p| (p.a, p.b, p.c))
             .collect()
     }
@@ -856,11 +918,22 @@ struct Plain<'a> {
     /// made or a rare node asked (`build` keeps a tree that does): a tree
     /// whose nodes are all plain and unnamed names none.
     named: std::cell::Cell<Option<bool>>,
+    /// Where its components record what they build (`Keeping`).
+    keeping: Keeps,
+}
+/// Whether a tree's components record what they build (`Keeping`): a row's
+/// never; one [`build`] makes, if it names an element (it is kept); one a
+/// recorded component's build wrote, always (its tree is built again with
+/// the kept tree holding it).
+enum Keeps {
+    No,
+    IfNamed(std::cell::OnceCell<Rc<Keeping>>),
+    Yes(Rc<Keeping>),
 }
 impl Plain<'_> {
     /// # Safety
     /// As [`build`]'s.
-    unsafe fn of(raw: &RawTree) -> Self {
+    unsafe fn of(raw: &RawTree, keeping: Keeps) -> Self {
         // SAFETY: the caller's.
         unsafe {
             Plain {
@@ -868,6 +941,7 @@ impl Plain<'_> {
                 props: slice(raw.props, raw.props_len),
                 kids: slice(raw.kids, raw.kids_len),
                 named: std::cell::Cell::new(None),
+                keeping,
             }
         }
     }
@@ -1002,6 +1076,13 @@ impl Plain<'_> {
             let named = self.nodes.iter().any(|n| n.flags & flag::NAMED != 0);
             self.named.set(Some(named));
         }
+        let keeping = match &self.keeping {
+            Keeps::No => None,
+            Keeps::IfNamed(keeping) => {
+                (self.named.get() == Some(true)).then(|| keeping.get_or_init(Rc::default).clone())
+            }
+            Keeps::Yes(keeping) => Some(keeping.clone()),
+        };
         let tree = Tree {
             nodes: self.nodes,
             props: self.props,
@@ -1009,6 +1090,7 @@ impl Plain<'_> {
             composed: None,
             animating: None,
             ids: false,
+            keeping,
         };
         // SAFETY: the caller's.
         unsafe { made::<false>(&tree, at) }
@@ -1030,6 +1112,84 @@ struct Tree<'a> {
     /// Whether an element's `ID` becomes its `View::id` ([`ids_on`]), read
     /// once a tree.
     ids: bool,
+    /// Where its components record what they build, if it is kept
+    /// (`Keeping`).
+    pub(crate) keeping: Option<Rc<Keeping>>,
+}
+
+/// What the components of a kept tree (`keep`) built, by node (and by time
+/// made in one build, for a node given twice): the tree a component's build
+/// wrote the first time, copied, so the tree built again in its place makes
+/// that component from it rather than by its build. What the build made
+/// (`use_state`, `use_new`, its effects) is then the same, not made anew,
+/// and let go of once, as the last build goes.
+#[derive(Default)]
+pub(crate) struct Keeping {
+    slots: std::cell::RefCell<std::collections::BTreeMap<(usize, u32), Rc<Recorded>>>,
+    /// How many times each node was made in the build now (`pass`).
+    made: std::cell::RefCell<std::collections::BTreeMap<usize, u32>>,
+}
+/// What one component built (`Keeping`): the tree its build wrote, and what
+/// that tree's components built, once it has built.
+#[derive(Default)]
+pub(crate) struct Recorded(std::cell::RefCell<Option<(Rc<Copied>, Rc<Keeping>)>>);
+impl Keeping {
+    /// What the component at node `at` built, or will: the one made as
+    /// many times before it in the build now as this one was.
+    pub(crate) fn slot(&self, at: usize) -> Rc<Recorded> {
+        let mut made = self.made.borrow_mut();
+        let times = made.entry(at).or_default();
+        let key = (at, *times);
+        *times += 1;
+        self.slots.borrow_mut().entry(key).or_default().clone()
+    }
+    /// A build of its tree starts (`slot`).
+    fn pass(self: &Rc<Self>) -> Rc<Self> {
+        self.made.borrow_mut().clear();
+        self.clone()
+    }
+    /// The cleanups of every tree its components built (`Copied::cleanups`).
+    fn cleanups(&self, out: &mut Vec<(u64, u64, u64)>) {
+        for recorded in self.slots.borrow().values() {
+            if let Some((copy, keeping)) = &*recorded.0.borrow() {
+                out.extend(copy.cleanups());
+                keeping.cleanups(out);
+            }
+        }
+    }
+}
+
+/// A kept tree's component's view (`Keeping`): from the tree it recorded,
+/// once it has built; else from the tree `write` writes, recorded now.
+///
+/// # Safety
+/// As [`build`]'s, for the tree `write` writes; `recorded`'s states and
+/// functions live as long as the view.
+pub(crate) unsafe fn recorded(recorded: &Recorded, write: impl FnOnce(&mut RawTree)) -> View {
+    let made = recorded.0.borrow().clone();
+    let (copy, keeping) = match made {
+        Some(made) => made,
+        None => {
+            let mut out = RawTree::EMPTY;
+            write(&mut out);
+            // SAFETY: the caller's.
+            let made = (
+                Rc::new(unsafe { Copied::of(&out) }),
+                Rc::<Keeping>::default(),
+            );
+            *recorded.0.borrow_mut() = Some(made.clone());
+            made
+        }
+    };
+    let raw = copy.raw();
+    let keeping = keeping.pass();
+    if plain() {
+        // SAFETY: the copy's texts live as long as `recorded`; the rest, the
+        // caller's.
+        return unsafe { Plain::of(&raw, Keeps::Yes(keeping)).view() };
+    }
+    // SAFETY: as above.
+    unsafe { tree_view(&raw, composed(), Some(keeping)) }
 }
 impl Tree<'_> {
     /// Whether a hook makes its elements (owners', anime's, or ids an app

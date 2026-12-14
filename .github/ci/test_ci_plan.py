@@ -17,6 +17,9 @@ import plan  # noqa: E402
 
 NONE = ()
 ALL = plan.ALL
+# What a package every job builds runs: all but the Odin package's macOS
+# check, which its own files alone run.
+BUILT = tuple(job for job in ALL if job != "macos-package")
 
 
 LINUX, MACOS, WINDOWS, WORKSPACE = plan.LINUX, plan.MACOS, plan.WINDOWS, plan.WORKSPACE
@@ -107,7 +110,7 @@ class RuleTests(unittest.TestCase):
             ("scripts/perf/gate.py", ("linux-lint", "perf")),
             ("scripts/parity/guard.py", ("linux-gpu",)),
             ("scripts/parity/run.py", ("linux-gpu",)),
-            ("scripts/fetch_release.sh", LINUX),
+            ("scripts/fetch_release.sh", LINUX + ("macos-package",)),
             ("scripts/something_new.py", LINUX),
             ("stylua.toml", ("linux-lint",)),
         ])
@@ -141,6 +144,22 @@ class RuleTests(unittest.TestCase):
     def test_odin_bindings(self):
         self.check([("bindings/odin/zgx.odin", ("linux-odin",)), ("bindings/odin/tests/a.odin", ("linux-odin",))])
 
+    def test_the_odin_package_is_checked_on_macos_only_as_it_changes(self):
+        # What opm installs, the archive it brings and the app built against
+        # it: macOS's install check too. Nothing else takes a Mac for it.
+        package = ("linux-odin", "macos-package")
+        self.check([
+            ("bindings/odin/zgx/zgx.odin", package),
+            ("bindings/odin/zgx/odin.toml", package),
+            ("bindings/odin/build.sh", package),
+            ("bindings/odin/examples/counter/main.odin", package),
+            ("scripts/odin_package_check.sh", package),
+            ("scripts/odin_tools.sh", package),
+            ("bindings/odin/examples/notes/main.odin", ("linux-odin",)),
+            ("crates/zgx-c/src/lib.rs", WORKSPACE + ("linux-odin", "perf")),
+        ])
+        self.assertNotIn("macos-package", plan.jobs_for("crates/zgx/src/layout.rs"))
+
     def test_tests_skip_perf(self):
         self.check([
             ("crates/zgx/tests/overlays.rs", WORKSPACE),
@@ -153,9 +172,10 @@ class RuleTests(unittest.TestCase):
     def test_packages_take_the_jobs_that_build_them(self):
         self.check([
             # Every job compiles zgx and its renderer.
-            ("crates/zgx/src/layout.rs", ALL), ("crates/zgx-gpu/build.rs", ALL),
+            # (The Odin package's macOS check aside: its files alone run it.)
+            ("crates/zgx/src/layout.rs", BUILT), ("crates/zgx-gpu/build.rs", BUILT),
             # Luau and the script host: not Direct3D 11's zgx-gpu tests.
-            ("crates/zgx-script/src/windows.rs", tuple(j for j in ALL if j != "windows-d3d11")),
+            ("crates/zgx-script/src/windows.rs", tuple(j for j in BUILT if j != "windows-d3d11")),
             # The browser's: no GPU, desktop, Odin or perf job.
             ("crates/zgx-dom/src/lib.rs", WORKSPACE + ("linux-wasm",)),
             # zgx-c: Odin's and perf's (micro_c_bench).
@@ -302,7 +322,7 @@ class SelectTests(unittest.TestCase):
 
     def test_core_change(self):
         jobs, _ = plan.select(["crates/zgx/src/layout.rs", "docs/layout.md"], "pull_request")
-        self.assertTrue(all(on for job, on in jobs.items() if job != plan.PERF_XEON))
+        self.assertTrue(all(on for job, on in jobs.items() if job not in (plan.PERF_XEON, "macos-package")))
         # macos-metal runs in macos's job: one macOS runner (plan.FOLDED).
         self.assertEqual(self.reserve(jobs), {"linux": 10, "windows": 2, "macos": 1})
         # On xeon, perf's parts are one job there: two hosted runners fewer.
@@ -627,7 +647,7 @@ class WorkflowChangeTests(unittest.TestCase):
         self.assertEqual(plan.workflow_jobs(self.text, self.text), ())
         # A job others are folded into: those too, whose steps its lines hold.
         self.assertEqual(plan.workflow_jobs(self.text, self.edit("macos", "    needs:", "    # a note\n    needs:")),
-                         ("macos", "macos-metal"))
+                         ("macos", "macos-metal", "macos-package"))
         self.assertEqual(plan.workflow_jobs(self.text, self.edit("windows", "    needs:", "    # a note\n    needs:")),
                          ("windows",))
         self.assertEqual(plan.workflow_jobs(self.text, self.edit("linux-test", "    needs:", "    # a note\n    needs:")),

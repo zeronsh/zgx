@@ -20,8 +20,12 @@ use crate::anime::{
 };
 use crate::element::{Element, Elements};
 use crate::native::{RawNode, RawProp, extra, kind, str_of, tag};
-use std::{cell::RefCell, ffi::c_void, rc::Rc};
-use zgx::compose::View;
+use std::{
+    cell::RefCell,
+    ffi::c_void,
+    rc::{Rc, Weak},
+};
+use zgx::compose::{NodeHandle, View};
 
 /// An interface's engine, and the token its animations live by.
 struct Shown {
@@ -34,21 +38,52 @@ thread_local! {
     /// drawn on its thread animates its own.
     static SHOWN: RefCell<Vec<Shown>> = const { RefCell::new(Vec::new()) };
 }
+/// A runtime's anime: the engine its interface made as it first animated,
+/// and its elements that mounted before (built as another interface's
+/// engine was there), registered as it is made.
+#[derive(Default)]
+struct Animated {
+    /// Held by its `Shown`: an engine holds its runtime.
+    engine: RefCell<Weak<Engine>>,
+    waiting: RefCell<Vec<(Weak<Element>, NodeHandle)>>,
+}
+fn animated(runtime: &zgx::reactive::Runtime) -> Rc<Animated> {
+    runtime.extension(|_| Animated::default())
+}
+thread_local! {
+    /// The interface shown's, by its number: each element built asks.
+    static SHOWS: RefCell<Option<(u64, Rc<Animated>)>> = const { RefCell::new(None) };
+}
+/// The anime of `runtime`, the interface shown's.
+fn shown_animated(runtime: &zgx::reactive::Runtime) -> Rc<Animated> {
+    let host = super::super::reactive::host();
+    SHOWS.with(|shows| {
+        if let Some((shown, animated)) = &*shows.borrow()
+            && *shown == host
+        {
+            return animated.clone();
+        }
+        let animated = animated(runtime);
+        *shows.borrow_mut() = Some((host, animated.clone()));
+        animated
+    })
+}
 
 /// The interface shown's engine and what owns its animations, made as an
 /// app first animates.
 pub(crate) fn engine() -> Result<(Rc<Engine>, ClipOwner), String> {
-    let host = super::super::reactive::host();
-    let found = SHOWN.with(|s| {
-        s.borrow()
-            .iter()
-            .find(|s| s.host == host)
-            .map(|s| (s.engine.clone(), ClipOwner::App(Rc::downgrade(&s.app))))
-    });
-    if let Some(found) = found {
-        return Ok(found);
-    }
     let shown = super::super::reactive::shown().ok_or("no interface shows yet")?;
+    let animated = animated(&shown.runtime);
+    let made = animated.engine.borrow().upgrade();
+    if let Some(engine) = made {
+        let app = SHOWN.with(|s| {
+            s.borrow()
+                .iter()
+                .find(|s| Rc::ptr_eq(&s.engine, &engine))
+                .map(|s| Rc::downgrade(&s.app))
+        });
+        return Ok((engine, ClipOwner::App(app.unwrap_or_default())));
+    }
     let elements = Rc::new(Elements::default());
     let engine = Engine::new(&shown.runtime, elements.clone());
     let weak = Rc::downgrade(&engine);
@@ -66,11 +101,18 @@ pub(crate) fn engine() -> Result<(Rc<Engine>, ClipOwner), String> {
     let owner = ClipOwner::App(Rc::downgrade(&app));
     SHOWN.with(|s| {
         s.borrow_mut().push(Shown {
-            host,
+            host: super::super::reactive::host(),
             engine: engine.clone(),
             app,
         })
     });
+    *animated.engine.borrow_mut() = Rc::downgrade(&engine);
+    let waiting = std::mem::take(&mut *animated.waiting.borrow_mut());
+    for (element, handle) in waiting {
+        if let Some(element) = element.upgrade() {
+            elements.register(&element, handle);
+        }
+    }
     thread_local! {
         static FORGETS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
@@ -89,35 +131,33 @@ fn forget(host: u64) {
         let at = s.iter().position(|shown| shown.host == host)?;
         Some(s.swap_remove(at))
     });
+    SHOWS.with(|shows| {
+        let mut shows = shows.borrow_mut();
+        if shows.as_ref().is_some_and(|(shown, _)| *shown == host) {
+            *shows = None;
+        }
+    });
     drop(gone);
-}
-
-/// The engine of the interface shown, if it has animated.
-fn shown_engine() -> Option<Rc<Engine>> {
-    let host = super::super::reactive::host();
-    SHOWN.with(|s| {
-        s.borrow()
-            .iter()
-            .find(|s| s.host == host)
-            .map(|s| s.engine.clone())
-    })
 }
 
 /// How a native tree's named elements become anime's (`native::made`).
 pub(crate) struct Animating {
     pub element: unsafe fn(View, &RawNode, &[RawProp]) -> View,
-    /// Whether an engine takes elements now: a tree built without one (the
-    /// next interface a thread shows, before it animates) is built again
-    /// as one is made.
+    /// Whether an engine takes elements now: a tree built before any (an
+    /// interface's, before it first animates) is built again as its own is
+    /// made.
     pub engine: fn() -> bool,
 }
 static ANIMATING: Animating = Animating {
     element,
-    engine: || shown_engine().is_some(),
+    engine: || SHOWN.with(|s| !s.borrow().is_empty()),
 };
 
 /// `view` as an element anime animates, if its node has an id, classes or
-/// a ref.
+/// a ref:
+/// on the runtime built for (the interface shown's; a tree built as
+/// another showed is built again in its own as it mounts, `native::keep`),
+/// registered with its engine as it mounts, or as that is made.
 ///
 /// # Safety
 /// `own`'s texts are live for the call.
@@ -141,8 +181,18 @@ unsafe fn element(view: View, raw: &RawNode, own: &[RawProp]) -> View {
     if id.is_none() && classes.is_empty() {
         return view;
     }
-    let Some(shown) = super::super::reactive::shown() else {
-        return view;
+    let (runtime, animated) = match crate::native::building() {
+        Some(runtime) => {
+            let animated = animated(&runtime);
+            (runtime, animated)
+        }
+        None => {
+            let Some(shown) = super::super::reactive::shown() else {
+                return view;
+            };
+            let animated = shown_animated(&shown.runtime);
+            (shown.runtime, animated)
+        }
     };
     let tag = match raw.kind {
         kind::ROW => "row",
@@ -153,15 +203,19 @@ unsafe fn element(view: View, raw: &RawNode, own: &[RawProp]) -> View {
         kind::INPUT => "input",
         _ => "column",
     };
-    let element = Element::new(&shown.runtime, id, classes.into(), tag);
+    let element = Element::new(&runtime, id, classes.into(), tag);
     // SAFETY: the caller's.
     unsafe { scrolls(&element, raw, own) };
     let styled = element.clone();
     view.reactive_style(move || crate::lower::with_animated(&styled, Vec::new()))
         .on_mount(move |handle| {
-            let elements = shown_engine().map(|engine| engine.elements.clone());
-            if let Some(elements) = elements {
-                elements.register(&element, handle.clone());
+            let engine = animated.engine.borrow().upgrade();
+            match engine {
+                Some(engine) => engine.elements.register(&element, handle),
+                None => animated
+                    .waiting
+                    .borrow_mut()
+                    .push((Rc::downgrade(&element), handle)),
             }
         })
 }
