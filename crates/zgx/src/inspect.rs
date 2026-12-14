@@ -25,6 +25,7 @@ use crate::{
         Color, Insets, Layout, NodeId, NodeKind, QuadStyle, Rect, Scene, Style, Transform, WalkItem,
     },
     text_layout::{FontFamily, FontStyle},
+    time::Instant,
     widgets::Ui,
 };
 use std::{
@@ -32,6 +33,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     rc::Rc,
+    time::Duration,
 };
 
 /// What a front end knows about a node it created: a description (a
@@ -106,6 +108,13 @@ struct State {
     built: Option<Built>,
     /// The layout revision warnings were last checked at.
     checked: Option<u64>,
+    /// And when (`WARNINGS_EVERY`).
+    checked_at: Option<Instant>,
+    /// The layout revision the last update saw.
+    seen: Option<u64>,
+    /// Whether the last update saw layout change: a run of such updates (a
+    /// scroll, an animation) is checked at most every `WARNINGS_EVERY`.
+    moving: bool,
     reported: HashSet<(NodeId, WarningKind)>,
     warnings: Vec<Warning>,
     details: Vec<Line>,
@@ -133,6 +142,11 @@ enum Tone {
     Source,
     Warning,
 }
+
+/// How often warnings are checked while layout changes every frame (a
+/// scroll, an animation): each check walks the whole scene. The layout such
+/// a run comes to rest at is checked at once.
+const WARNINGS_EVERY: Duration = Duration::from_millis(250);
 
 /// Outlines drawn at most: the inspector stays usable in huge scenes.
 const MAX_OUTLINES: usize = 4000;
@@ -268,6 +282,18 @@ impl Inspector {
     pub fn warnings(&self) -> Vec<Warning> {
         self.0.state.borrow().warnings.clone()
     }
+    /// The warnings of `ui`'s layout as it is now: checked first if a run
+    /// of frames that each laid out again left it unchecked
+    /// (`WARNINGS_EVERY`).
+    #[doc(hidden)]
+    pub fn settled_warnings(&self, ui: &Ui) -> Vec<Warning> {
+        let layout = ui.scene.borrow().layout_revision();
+        let mut state = self.0.state.borrow_mut();
+        if self.warnings_enabled() && state.checked != Some(layout) {
+            self.check_warnings(ui, &mut state, layout, Instant::now());
+        }
+        state.warnings.clone()
+    }
     /// The overlay's root, while it is shown.
     pub fn overlay(&self) -> Option<NodeId> {
         self.0.state.borrow().overlay.as_ref().map(|o| o.root)
@@ -324,22 +350,18 @@ impl Inspector {
             state.details.clear();
         }
         let layout = ui.scene.borrow().layout_revision();
-        if self.warnings_enabled() && state.checked != Some(layout) {
-            state.checked = Some(layout);
-            self.0
-                .labels
-                .borrow_mut()
-                .retain(|id, _| ui.scene.borrow().contains(*id));
-            let warnings = check(ui, &self.0.labels.borrow());
-            for warning in &warnings {
-                if state.reported.insert((warning.node, warning.kind)) {
-                    eprintln!("zgx layout warning: {warning}");
-                }
-            }
-            state
-                .reported
-                .retain(|(id, _)| ui.scene.borrow().contains(*id));
-            state.warnings = warnings;
+        let changed = state.seen.is_some_and(|seen| seen != layout);
+        state.seen = Some(layout);
+        let moving = std::mem::replace(&mut state.moving, changed) && changed;
+        let now = Instant::now();
+        let due = !moving
+            || state
+                .checked_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= WARNINGS_EVERY);
+        // Not due: checked as the run goes on, or by the frame after it
+        // rests (or `settled_warnings`).
+        if self.warnings_enabled() && state.checked != Some(layout) && due {
+            self.check_warnings(ui, &mut state, layout, now);
         }
         if self.enabled() {
             let key = {
@@ -364,6 +386,27 @@ impl Inspector {
         }
         drop(state);
         self.refresh_active();
+    }
+
+    /// Check `ui`'s layout (at revision `layout`) for warnings, reporting
+    /// new ones on stderr.
+    fn check_warnings(&self, ui: &Ui, state: &mut State, layout: u64, now: Instant) {
+        state.checked = Some(layout);
+        state.checked_at = Some(now);
+        self.0
+            .labels
+            .borrow_mut()
+            .retain(|id, _| ui.scene.borrow().contains(*id));
+        let warnings = check(ui, &self.0.labels.borrow());
+        for warning in &warnings {
+            if state.reported.insert((warning.node, warning.kind)) {
+                eprintln!("zgx layout warning: {warning}");
+            }
+        }
+        state
+            .reported
+            .retain(|(id, _)| ui.scene.borrow().contains(*id));
+        state.warnings = warnings;
     }
 
     fn build(&self, ui: &Ui, state: &mut State, pointer: Option<(f32, f32)>) {

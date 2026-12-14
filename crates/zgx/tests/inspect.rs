@@ -336,3 +336,51 @@ fn warnings_are_checked_while_the_overlay_is_hidden() {
     assert_eq!(ui.scene.borrow().len(), before, "no overlay");
     assert_eq!(inspector.overlay(), None);
 }
+
+/// While every frame lays out again (a scroll, an animation), warnings are
+/// checked now and then, not each frame: each check walks the whole scene.
+/// The first frame of such a run is checked, the layout it rests at too,
+/// and `settled_warnings` checks whatever the last frame left.
+#[test]
+fn warnings_are_checked_now_and_then_while_layout_changes_every_frame() {
+    let (ui, handle) = mounted(suspicious);
+    let inspector = Inspector::off();
+    inspector.set_warnings(true);
+    inspector.update(&ui, None);
+    let clipped = handle.find("clipped").unwrap();
+    let overflows = |inspector: &Inspector| {
+        kinds(&inspector.warnings(), clipped).contains(&WarningKind::Overflow)
+    };
+    assert!(overflows(&inspector));
+    // A frame laid out again: its clip `tall` high.
+    let frame = |tall: f32| {
+        let mut style = ui.scene.borrow().style(clipped).clone();
+        style.height = Some(tall);
+        ui.scene.borrow_mut().set_style(clipped, style);
+        ui.prepare_frame();
+        ui.scene.borrow_mut().flush();
+        inspector.update(&ui, None);
+    };
+    // The first frame that changes is checked: the clip holds its content.
+    frame(200.);
+    assert!(
+        !overflows(&inspector),
+        "the first change is checked at once"
+    );
+    // The next ones, each laid out again, wait their turn.
+    frame(40.);
+    assert!(
+        !overflows(&inspector),
+        "laid out again the frame after: not checked again so soon"
+    );
+    assert!(
+        kinds(&inspector.settled_warnings(&ui), clipped).contains(&WarningKind::Overflow),
+        "asked, the layout as it is now"
+    );
+    frame(200.);
+    frame(30.);
+    // At rest, the next frame checks what the run came to.
+    ui.prepare_frame();
+    inspector.update(&ui, None);
+    assert!(overflows(&inspector), "checked once it rests");
+}

@@ -1457,11 +1457,13 @@ impl Session {
                         lines.push(format!("{what}: {message}"));
                     }
                 }
+                // As laid out now: a scroll's frames are checked only now and
+                // then (`Inspector::settled_warnings`).
                 for warning in self
                     .0
                     .inspector
                     .as_ref()
-                    .map(Inspector::warnings)
+                    .map(|inspector| inspector.settled_warnings(&ui))
                     .unwrap_or_default()
                 {
                     lines.push(format!("layout: {warning}"));
