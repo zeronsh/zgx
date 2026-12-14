@@ -8476,15 +8476,17 @@ struct ShortHex {
     len: u8,
 }
 impl ShortHex {
-    fn new(text: &str) -> Option<Self> {
-        if !text.starts_with('#') || !matches!(text.len(), 4 | 5 | 7 | 9) {
+    /// Its bytes as they are: whether they are UTF-8 is checked as they are
+    /// parsed (`cached_hex`), once for a key a function returns each run.
+    fn new(text: &[u8]) -> Option<Self> {
+        if !text.starts_with(b"#") || !matches!(text.len(), 4 | 5 | 7 | 9) {
             return None;
         }
         let mut hex = Self {
             len: text.len() as u8,
             ..Self::default()
         };
-        hex.bytes[..text.len()].copy_from_slice(text.as_bytes());
+        hex.bytes[..text.len()].copy_from_slice(text);
         Some(hex)
     }
 }
@@ -8519,7 +8521,7 @@ enum ComputedColor {
 impl ComputedColor {
     fn parse(text: &str) -> Option<Self> {
         (!text.starts_with('$') && !text.eq_ignore_ascii_case("currentcolor")).then(|| {
-            match ShortHex::new(text) {
+            match ShortHex::new(text.as_bytes()) {
                 Some(hex) => Self::Hex(hex),
                 None => Self::Parsed(crate::node::parse_color(text)),
             }
@@ -8549,6 +8551,11 @@ impl mlua::FromLua for ComputedColor {
                 let mut len = 0;
                 let bytes = ffi::lua_tolstring(state, idx, &mut len);
                 let bytes = std::slice::from_raw_parts(bytes.cast::<u8>(), len);
+                // A short hex key (most computed colours) is copied as it
+                // is, without a UTF-8 check first.
+                if let Some(hex) = ShortHex::new(bytes) {
+                    return Ok(Self::Hex(hex));
+                }
                 if let Ok(text) = std::str::from_utf8(bytes)
                     && let Some(parsed) = Self::parse(text)
                 {
@@ -11820,13 +11827,17 @@ fn cached_hex_matches_every_parsed_value_in_a_sequence() {
         "#000",
         "#fF0f",
     ] {
-        let hex = ShortHex::new(text).unwrap();
+        let hex = ShortHex::new(text.as_bytes()).unwrap();
         assert_eq!(
             cached_hex(hex, &cache),
             crate::node::parse_color(text),
             "{text:?}"
         );
     }
+    // Bytes that aren't UTF-8 are no colour, as their lossy text is none.
+    let hex = ShortHex::new(b"#\xff12").unwrap();
+    assert_eq!(cached_hex(hex, &cache), None);
+    assert_eq!(crate::node::parse_color("#\u{fffd}12"), None);
 }
 
 /// An input's `active_descendant`: the id it names, followed.
