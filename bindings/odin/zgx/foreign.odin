@@ -278,6 +278,7 @@ foreign lib {
 	zgx_headless_swipe_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, forward: bool) -> bool ---
 	zgx_headless_semantics :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^Raw_Semantics) -> bool ---
 	zgx_headless_semantics_ref :: proc(headless: Raw_Headless, r: rawptr, out: ^Raw_Semantics) -> bool ---
+	zgx_headless_text_look :: proc(headless: Raw_Headless, text: [^]u8, len: uint, out: ^Raw_Text_Look) -> bool ---
 	zgx_headless_type :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_free :: proc(headless: Raw_Headless) ---
 

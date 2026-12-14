@@ -521,3 +521,39 @@ a_link_asks_the_guards_over_it :: proc(t: ^testing.T) {
 		testing.expect_value(t, links_asked[1], "inner https://example.com/inner")
 	}
 }
+
+@(test)
+a_selections_look_and_language_follow_states :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	wash := ui.state(0x3b82f640)
+	ink := ui.state(-1)
+	corner := ui.state(f64(2))
+	language := ui.state("zh-TW")
+	ui.mount(h, ui.column({
+		ui.selectable(),
+		ui.selection_color(wash),
+		ui.selected_text_color(ink),
+		ui.selection_radius(corner),
+		ui.lang(language),
+		ui.text({"pick me"}),
+		ui.text({"and me"}),
+	}))
+	look, ok := ui.text_look(h, "pick me")
+	testing.expect(t, ok && look.lang == "zh-TW" && !look.highlighted)
+	testing.expect(t, ui.drag_to(h, "pick me", "and me"))
+	look, _ = ui.text_look(h, "pick me")
+	testing.expect(t, look.highlighted)
+	testing.expect_value(t, look.color, ui.rgba(0x3b82f640))
+	testing.expect_value(t, look.text_color, ui.Rgba{})
+	testing.expect_value(t, look.radius, 2)
+	ui.set(wash, 0xfde68aff)
+	ui.set(ink, 0x18181bff)
+	ui.set(corner, 0)
+	ui.set(language, "ja")
+	look, _ = ui.text_look(h, "pick me")
+	testing.expect_value(t, look.color, ui.rgba(0xfde68aff))
+	testing.expect_value(t, look.text_color, ui.rgba(0x18181bff))
+	testing.expect_value(t, look.radius, 0)
+	testing.expect_value(t, look.lang, "ja")
+}
