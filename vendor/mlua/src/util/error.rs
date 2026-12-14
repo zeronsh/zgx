@@ -218,6 +218,40 @@ unsafe fn push_protected_cfunctions(state: *mut ffi::lua_State, f: ffi::lua_CFun
     Ok(())
 }
 
+// zgx patch: Luau's are the two kept on the ref thread (`ExtraData::init`), copied, not made
+// again for every protected call: each was a closure allocated (and later collected).
+#[cfg(feature = "luau")]
+#[inline]
+unsafe fn push_kept_protected_cfunctions(state: *mut ffi::lua_State) -> Result<()> {
+    let extra = crate::state::ExtraData::get(state);
+    if !extra.is_null() && !(*extra).closing {
+        let ref_thread = (*extra).ref_thread;
+        ffi::lua_xpush(ref_thread, state, crate::state::ExtraData::ERROR_TRACEBACK_IDX);
+        ffi::lua_xpush(ref_thread, state, crate::state::ExtraData::PROTECTED_CALL_IDX);
+        return Ok(());
+    }
+    // A state without `ExtraData` (as it is made, or a foreign one): made for this call.
+    MemoryState::relax_limit_with(state, || {
+        ffi::lua_pushcfunction(state, error_traceback);
+        ffi::lua_pushcfunction(state, protected_call);
+    });
+    Ok(())
+}
+
+/// zgx patch: what `protected_call` runs, a protected call's own function and its parameters.
+struct ProtectedCall {
+    params: *mut c_void,
+    run: unsafe fn(*mut c_void, *mut ffi::lua_State) -> c_int,
+}
+
+/// zgx patch: the C function of every protected call, one for all of them (so it can be kept,
+/// `push_kept_protected_cfunctions`): it runs the call's own function, given as light userdata.
+pub(crate) unsafe extern "C-unwind" fn protected_call(state: *mut ffi::lua_State) -> c_int {
+    let call = ffi::lua_tolightuserdata(state, -1) as *const ProtectedCall;
+    ffi::lua_pop(state, 1);
+    ((*call).run)((*call).params, state)
+}
+
 // Call a function that calls into the Lua API and may trigger a Lua error (longjmp) in a safe way.
 // Wraps the inner function in a call to `lua_pcall`, so the inner function only has access to a
 // limited lua stack. `nargs` is the same as the the parameter to `lua_pcall`, and `nresults` is
@@ -270,6 +304,25 @@ where
         nresults: c_int,
     }
 
+    // zgx patch: run by `protected_call` (Luau's kept C function), as `do_call` is.
+    #[cfg(feature = "luau")]
+    unsafe fn run<F, R>(params: *mut c_void, state: *mut ffi::lua_State) -> c_int
+    where
+        F: FnOnce(*mut ffi::lua_State) -> R,
+        R: Copy,
+    {
+        let params = params as *mut Params<F, R>;
+        let f = (*params).function.take().unwrap();
+        (*params).result.write(f(state));
+
+        if (*params).nresults == ffi::LUA_MULTRET {
+            ffi::lua_gettop(state)
+        } else {
+            (*params).nresults
+        }
+    }
+
+    #[cfg(not(feature = "luau"))]
     unsafe extern "C-unwind" fn do_call<F, R>(state: *mut ffi::lua_State) -> c_int
     where
         F: FnOnce(*mut ffi::lua_State) -> R,
@@ -290,7 +343,10 @@ where
 
     let stack_start = ffi::lua_gettop(state) - nargs;
 
+    #[cfg(not(feature = "luau"))]
     push_protected_cfunctions(state, do_call::<F, R>)?;
+    #[cfg(feature = "luau")]
+    push_kept_protected_cfunctions(state)?;
     if nargs > 0 {
         ffi::lua_rotate(state, stack_start + 1, 2);
     }
@@ -301,6 +357,14 @@ where
         nresults,
     };
 
+    #[cfg(feature = "luau")]
+    let call = ProtectedCall {
+        params: &mut params as *mut Params<F, R> as *mut c_void,
+        run: run::<F, R>,
+    };
+    #[cfg(feature = "luau")]
+    ffi::lua_pushlightuserdata(state, &call as *const ProtectedCall as *mut c_void);
+    #[cfg(not(feature = "luau"))]
     ffi::lua_pushlightuserdata(state, &mut params as *mut Params<F, R> as *mut c_void);
     let ret = ffi::lua_pcall(state, nargs + 1, nresults, stack_start + 1);
     ffi::lua_remove(state, stack_start + 1); // remove error handler
