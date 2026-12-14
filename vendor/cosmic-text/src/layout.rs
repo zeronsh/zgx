@@ -91,13 +91,24 @@ impl LayoutGlyph {
     /// zgx: the flags of its key drawn at `scale`: with synthetic bold's
     /// stroke for its size (`FAKE_BOLD_LEVEL`) where it is emboldened. For a
     /// renderer making its keys itself, as `physical` makes them.
+    ///
+    /// The size is Skia's text size, which Chrome gives it as it lays the
+    /// page out: on macOS the size before the scale, the device's scale
+    /// applied after; elsewhere Blink lays the page out at the device's
+    /// scale (zoom for device scale factor), so a 14 px font at 2x is a
+    /// 28 px one to Skia, stroked by 28 px's share.
     #[inline]
     pub fn key_flags(&self, scale: f32) -> CacheKeyFlags {
-        // The stroke follows the size before the scale.
-        let _ = scale;
         let flags = self.cache_key_flags;
         if flags.contains(CacheKeyFlags::FAKE_BOLD) {
-            flags.with_fake_bold_level(self.font_size)
+            #[cfg(target_os = "macos")]
+            let size = {
+                let _ = scale;
+                self.font_size
+            };
+            #[cfg(not(target_os = "macos"))]
+            let size = self.font_size * scale;
+            flags.with_fake_bold_level(size)
         } else {
             flags
         }

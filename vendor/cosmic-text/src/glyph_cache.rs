@@ -38,8 +38,8 @@ bitflags::bitflags! {
         /// `LayoutGlyph::physical` adds the stroke's level for the text's
         /// size (`FAKE_BOLD_LEVEL`).
         const FAKE_BOLD = 1 << 9;
-        /// zgx: with `FAKE_BOLD`, where the text's size (pixels before the
-        /// scale, as Skia's text size) falls from 9 to 36 px, in sixteenths
+        /// zgx: with `FAKE_BOLD`, where the text's size (Skia's text size,
+        /// `LayoutGlyph::key_flags`) falls from 9 to 36 px, in sixteenths
         /// (five bits): the stroke's share of the size goes from 1/24 to
         /// 1/32 across it (`fake_bold_ratio`).
         const FAKE_BOLD_LEVEL = 0b11111 << 10;

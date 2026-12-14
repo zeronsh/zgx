@@ -83,6 +83,8 @@ mod strike_scaled;
 #[cfg(target_os = "macos")]
 #[path = "../synthetic_bold.rs"]
 mod synthetic_bold;
+#[path = "../synthetic_bold_device_size.rs"]
+mod synthetic_bold_device_size;
 #[path = "../synthetic_bold_key.rs"]
 mod synthetic_bold_key;
 #[path = "../tab_stops.rs"]
