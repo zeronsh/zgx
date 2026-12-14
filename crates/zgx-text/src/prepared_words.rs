@@ -285,6 +285,101 @@ impl WordCache {
         self.fonts.push(((run.font.clone(), bits, span), attrs));
         self.fonts.len() as u32 - 1
     }
+    /// `kept`'s words of `text` from `taken` on, each before a space and
+    /// ending in a glyph its face kerns into one
+    /// (`FontSystem::kerns_into_space`), shaped with that space (`spaced`):
+    /// as it was where that space's glyph sets another line height than
+    /// the word's. (Out of line and unable to fail, its call costs `words`'
+    /// loop nothing where no face kerns into a space.)
+    #[cold]
+    #[inline(never)]
+    fn respace(
+        &mut self,
+        fonts: &mut FontSystem,
+        text: &str,
+        runs: &[Run<'_>],
+        kept: &mut Words,
+        taken: usize,
+        size: f32,
+    ) {
+        let mut run = 0;
+        for at in taken..kept.words.len().saturating_sub(1) {
+            let ((start, shape), (end, after)) = (&kept.words[at], &kept.words[at + 1]);
+            let (start, end) = (*start, *end);
+            if shape.blank || !after.blank {
+                continue;
+            }
+            let Some(glyph) = shape.glyphs.last() else {
+                continue;
+            };
+            if !fonts.kerns_into_space(glyph.font_id, glyph.glyph_id) {
+                continue;
+            }
+            // Its run's font, looked up only for a word that kerns into its
+            // space: most don't.
+            while runs[run].end <= start {
+                run += 1;
+            }
+            let id = self.font(&runs[run]);
+            let glyphs = shape.glyphs.len();
+            let space = kept.words.get(at + 2).map_or(text.len(), |(next, _)| *next);
+            let Some(spaced) = self.spaced(fonts, id, &text[start..space], end - start, size)
+            else {
+                continue;
+            };
+            kept.glyphs = kept.glyphs + spaced.glyphs.len() - glyphs;
+            kept.words[at].1 = spaced;
+        }
+    }
+    /// The shape of `word`, a word and the space after it, in font `id`:
+    /// its glyphs of its first `keep` bytes (the word's), kept apart from
+    /// the word alone. None for one whose glyphs set different line heights.
+    #[cold]
+    #[inline(never)]
+    fn spaced(
+        &mut self,
+        fonts: &mut FontSystem,
+        id: u32,
+        word: &str,
+        keep: usize,
+        size: f32,
+    ) -> Option<Arc<Shape>> {
+        let mut hasher = FxHasher::default();
+        id.hash(&mut hasher);
+        false.hash(&mut hasher);
+        word.hash(&mut hasher);
+        let hash = hasher.finish();
+        if let Some((font, text, shape)) = self.shapes.get(&hash)
+            && *font == id
+            && **text == *word
+        {
+            return Some(shape.clone());
+        }
+        let mut shaped = ShapeWord::plain(fonts, word, &self.fonts[id as usize].1, false);
+        shaped.glyphs.retain(|glyph| glyph.start < keep);
+        let height = |glyph: &ShapeGlyph| glyph.metrics_opt.map(|m| m.line_height);
+        let first = shaped.glyphs.first().and_then(height);
+        if shaped.glyphs.iter().any(|glyph| height(glyph) != first) {
+            return None;
+        }
+        let shape = Arc::new(Shape {
+            width: shaped.width(size),
+            blank: shaped.blank,
+            glyphs: shaped.glyphs.into_boxed_slice(),
+        });
+        let bytes = shape.glyphs.len() * size_of::<ShapeGlyph>() + word.len() + 64;
+        if self.bytes + bytes > BUDGET {
+            self.shapes.clear();
+            self.bytes = 0;
+        }
+        self.bytes += bytes;
+        // (`entry`, not a second call of `insert`: the words' own stays
+        // inlined where they're shaped.)
+        self.shapes
+            .entry(hash)
+            .insert_entry((id, word.into(), shape.clone()));
+        Some(shape)
+    }
     /// `text`'s words in its `runs` (in order, the last ending at its end),
     /// shaped, where it is a paragraph laid out from them (`qualifies`,
     /// `plain_words`, each word inside one run), at `font_size` and aligned
@@ -455,6 +550,14 @@ impl WordCache {
         kept.font_size = size;
         kept.align = align;
         kept.laid = None;
+        // A word before a space, ending in a glyph its face kerns into one,
+        // is shaped with it, as cosmic-text's lines shape it (its `respace`):
+        // after the words, which shape as they did without it. Last, where
+        // little else is held: before the stream's measures, its check
+        // shifted how the loop over the words above was compiled.
+        if fonts.space_kerning() {
+            self.respace(fonts, text, runs, &mut kept, taken, size);
+        }
         Some((kept, taken))
     }
 }

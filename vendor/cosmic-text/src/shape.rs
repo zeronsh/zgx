@@ -2251,6 +2251,60 @@ pub struct ShapeSpan {
     pub decoration_spans: Vec<(Range<usize>, GlyphDecorationData)>,
 }
 
+/// zgx: each of a span's `words` before a space, in logical order, whose
+/// last glyph is one its face kerns into a space
+/// (`FontSystem::kerns_into_space`), shaped again with that space and its
+/// own glyphs kept: a pair kerning a last glyph into a space (SF's ", ")
+/// closes as in a run shaped whole.
+#[cold]
+#[inline(never)]
+fn respace(
+    words: &mut [ShapeWord],
+    font_system: &mut FontSystem,
+    line: &str,
+    attrs_list: &AttrsList,
+    level: unicode_bidi::Level,
+    shaping: Shaping,
+) {
+    for at in 1..words.len() {
+        let [word, after] = &mut words[at - 1..=at] else {
+            continue;
+        };
+        if word.blank || !after.blank {
+            continue;
+        }
+        let last = match level.is_rtl() {
+            true => word.glyphs.first(),
+            false => word.glyphs.last(),
+        };
+        let Some(glyph) = last else {
+            continue;
+        };
+        if !font_system.kerns_into_space(glyph.font_id, glyph.glyph_id) {
+            continue;
+        }
+        let (Some(start), Some(end)) = (
+            word.glyphs.iter().map(|glyph| glyph.start).min(),
+            after.glyphs.iter().map(|glyph| glyph.start).min(),
+        ) else {
+            continue;
+        };
+        let Some(space) = line[end..].chars().next() else {
+            continue;
+        };
+        word.build(
+            font_system,
+            line,
+            attrs_list,
+            start..end + space.len_utf8(),
+            level,
+            false,
+            shaping,
+        );
+        word.glyphs.retain(|glyph| glyph.start < end);
+    }
+}
+
 impl ShapeSpan {
     /// Creates an empty span.
     ///
@@ -2460,6 +2514,13 @@ impl ShapeSpan {
                 }
             }
             start_word = end_lb;
+        }
+
+        // zgx: a word before a space, ending in a glyph its face kerns into
+        // one, is shaped with it (`FontSystem::space_kerned`): looked at
+        // after the words, once a loaded face kerns into a space.
+        if font_system.space_kerning() {
+            respace(&mut words, font_system, line, attrs_list, level, shaping);
         }
 
         // Reverse glyphs in RTL lines
