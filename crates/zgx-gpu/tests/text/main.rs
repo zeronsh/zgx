@@ -72,6 +72,8 @@ mod physical_at;
 mod rtl_editors;
 #[path = "../rtl_fallback_runs.rs"]
 mod rtl_fallback_runs;
+#[path = "../rtl_word_runs.rs"]
+mod rtl_word_runs;
 #[path = "../span_box.rs"]
 mod span_box;
 #[path = "../span_corners.rs"]
