@@ -49,7 +49,10 @@ fn glyphs_sit_on_chromes_baseline() {
 /// ascent, as Safari does (their Windows counterparts' metrics), and the
 /// baseline in a set line height sits lower by half of it: 13 px serif in
 /// an 18 px line was drawn a pixel high at 1x, 20 px in 28 three device
-/// pixels high at 2x. The rows are Chrome 158's (text_generic_families).
+/// pixels high at 2x. Chrome rounds the ascent and descent at the device's
+/// scale first, then adds the lift of the two rounded: 20 px in 28 at 1.5x
+/// is 23 and 8 there, lifted 28, on 31 (with the lift unrounded, 30). The
+/// rows are Chrome 158's (text_generic_families).
 #[cfg(target_os = "macos")]
 #[test]
 fn a_lifted_faces_baseline_is_chromes() {
@@ -62,6 +65,8 @@ fn a_lifted_faces_baseline_is_chromes() {
         (20., 28., 1., 20.),
         (13., 18., 2., 26.),
         (20., 28., 2., 41.),
+        (13., 18., 1.5, 20.),
+        (20., 28., 1.5, 31.),
     ] {
         let font = FontStyle {
             family: FontFamily::Serif,

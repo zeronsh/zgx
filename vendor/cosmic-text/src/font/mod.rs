@@ -56,7 +56,8 @@ pub struct Font {
     monospace_fallback: Option<FontMonospaceFallback>,
     pub(crate) italic_or_oblique: bool,
     /// zgx: `CacheKeyFlags::SYSTEM_FACE` for a face from a file, none for
-    /// one from bytes, each glyph's flags given it as it's shaped.
+    /// one from bytes (on macOS `LIFTED` for a lifted face, none for any
+    /// other), each glyph's flags given it as it's shaped.
     pub(crate) face_flags: crate::CacheKeyFlags,
     /// zgx: whether it has an optical size axis (`opsz`).
     optical: bool,
@@ -424,6 +425,10 @@ impl Font {
             data: FontData::new(Blob::new(data), info.index),
             italic_or_oblique: info.style == Style::Italic || info.style == Style::Oblique,
             face_flags: match info.source {
+                _ if cfg!(target_os = "macos") => match lift != 0.0 {
+                    true => crate::CacheKeyFlags::LIFTED,
+                    false => crate::CacheKeyFlags::empty(),
+                },
                 fontdb::Source::Binary(_) => crate::CacheKeyFlags::empty(),
                 #[cfg(feature = "std")]
                 _ => crate::CacheKeyFlags::SYSTEM_FACE,

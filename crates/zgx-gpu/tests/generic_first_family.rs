@@ -108,9 +108,10 @@ fn serif_text_is_times_on_macos() {
         ..Default::default()
     };
     let text: zgx::TextStr = "Sphinx of black quartz 0123".into();
-    let (places, ..) =
-        zgx_gpu::plain_glyph_places(&mut fonts, &mut cache, &text, 13., &font, 1_000., 100., 1., 0.)
-            .expect("plain text");
+    let (places, ..) = zgx_gpu::plain_glyph_places(
+        &mut fonts, &mut cache, &text, 13., &font, 1_000., 100., 1., 0.,
+    )
+    .expect("plain text");
     let face = fonts
         .db()
         .face(places[0].0.font_id)

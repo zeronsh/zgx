@@ -1934,8 +1934,9 @@ impl Baselines {
         // A line in a system face (its first glyph's: an empty line as the
         // one before), whose descent rounded down lends the ascent a pixel
         // (`device_ascent_descent`): Linux alone, and a page's line alone.
-        let lends = cfg!(target_os = "linux")
-            && !self.canvas
+        // On macOS the bit says a lifted face's line (`LIFTED`), a canvas's
+        // too.
+        let lends = (cfg!(target_os = "linux") && !self.canvas || cfg!(target_os = "macos"))
             && run.glyphs.first().map_or(kept.lends, |glyph| {
                 glyph
                     .cache_key_flags
@@ -2023,13 +2024,34 @@ impl Baselines {
 /// system face on Linux. DejaVu Sans at 13 px is 24 and 6 at 2x unadjusted
 /// (its descent 6.13), Chrome's 23 and 7; Geist from bytes at 11 px stays
 /// 20 and 6 (its descent 6.49).
+/// On macOS `lends` is a lifted face's line instead (`lifted_ascent_descent`).
 #[inline(always)]
 fn device_ascent_descent(ascent: f32, descent: f32, scale: f32, lends: bool) -> (f32, f32) {
+    if cfg!(target_os = "macos") && lends {
+        return lifted_ascent_descent(ascent, descent, scale);
+    }
     let (a, d) = (round_px(ascent * scale), round_px(descent * scale));
     if lends && scale > 1. && d < descent * scale && a >= 1. {
         return (a - 1., d + 1.);
     }
     (a, d)
+}
+/// A lifted face's ascent and descent at `scale` (`CacheKeyFlags::LIFTED`,
+/// on macOS), as Chrome rounds them: its own ascent and descent rounded at
+/// the scale, then 15% of the two added to the ascent, rounded
+/// (`SimpleFontData::PlatformInit`). `ascent` has the lift in it unrounded
+/// (`Font::lift`: 15% of the face's ascent and descent), a pixel apart
+/// now and then: 20 px Times at 1.5x is 23 and 8 there, lifted 28, where
+/// 27.0 rounded is 27, and a line of it in 28 px sat a pixel high.
+#[cold]
+#[inline(never)]
+fn lifted_ascent_descent(ascent: f32, descent: f32, scale: f32) -> (f32, f32) {
+    let d = round_px(descent * scale);
+    // Its own, out of `ascent` (1.15 of it and 0.15 of the descent); a
+    // hair more, for a float a bit short of a half (Times' 0.75 em at 30
+    // px is 22.5) to round up as Skia's exact half does.
+    let a = round_px((ascent - 0.15 * descent) / 1.15 * scale + 1e-3);
+    (a + floor_px((a + d) * 0.15 + 0.5), d)
 }
 /// `run`'s baseline at `scale`, in device pixels below its text's top, for
 /// text drawn through a turn (`device_text`), unrounded: where Blink lays
@@ -2058,8 +2080,7 @@ pub fn turned_baseline(
     if strut_height <= 0. {
         return run.line_y * scale;
     }
-    let lends = cfg!(target_os = "linux")
-        && !canvas
+    let lends = (cfg!(target_os = "linux") && !canvas || cfg!(target_os = "macos"))
         && run.glyphs.first().is_some_and(|glyph| {
             glyph
                 .cache_key_flags

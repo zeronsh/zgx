@@ -686,7 +686,10 @@ placed as Chrome places it; the struts taken from `line_metrics` add it
 normal line's height adds it in device pixels from `line_metrics`
 (`primary_line_metrics` gives whether), so `line_metrics` stay without it.
 `primary_line_metrics` and `primary_line_pitch` no longer take an `adjust`
-function: the face says.
+function: the face says. Its glyphs carry `CacheKeyFlags::LIFTED` (on macOS,
+the bit `SYSTEM_FACE` has on Linux), so zgx-text rounds a lifted line's
+ascent as Chrome does at the device's scale: the face's own ascent and
+descent rounded, then the lift of the two rounded added.
 
 ## Linux glyph masks as Skia fills them (zgx-cosmic-text 0.20.1)
 
