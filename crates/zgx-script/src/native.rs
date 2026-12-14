@@ -561,10 +561,14 @@ pub unsafe fn build(raw: &RawTree) -> View {
         }
         return view;
     }
+    // SAFETY: the caller's.
+    let nodes = unsafe { slice(raw.nodes, raw.nodes_len) };
+    if unhooked(nodes) {
+        // SAFETY: the caller's.
+        return unsafe { Plain::of(raw).view() };
+    }
     let composed = composed();
     if composed.is_none() || !animates() {
-        // SAFETY: the caller's.
-        let nodes = unsafe { slice(raw.nodes, raw.nodes_len) };
         // Named elements: built again once, if an owner or the app's
         // first animation comes (`kept`).
         if nodes.iter().any(|n| n.flags & flag::NAMED != 0) {
@@ -574,6 +578,17 @@ pub unsafe fn build(raw: &RawTree) -> View {
     }
     // SAFETY: the caller's.
     unsafe { tree_view(raw, composed) }
+}
+
+/// Whether no hook makes anything of `nodes`, whatever is switched on: none
+/// is named (what selectors, animations and ids find) or has an area's
+/// property, and each is of the core's first kinds, which `Plain` makes as
+/// `made` does. Built plain, as a Rust tree naming nothing pays nothing for
+/// owners.
+fn unhooked(nodes: &[RawNode]) -> bool {
+    nodes
+        .iter()
+        .all(|n| n.flags & (flag::NAMED | flag::AREA) == 0 && n.kind <= kind::LIST)
 }
 
 /// `wrapper`, a wrap's view, holding `element` where its tree has a
@@ -597,7 +612,8 @@ pub fn around(element: View, wrapper: View) -> View {
 /// As [`build`]'s.
 #[inline(always)]
 unsafe fn build_row(raw: &RawTree) -> View {
-    if plain() {
+    // SAFETY: the caller's.
+    if plain() || unhooked(unsafe { slice(raw.nodes, raw.nodes_len) }) {
         // SAFETY: the caller's.
         return unsafe { Plain::of(raw).view() };
     }
@@ -1088,8 +1104,11 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         .get(raw.props as usize..(raw.props as usize).saturating_add(raw.props_len as usize))
         .unwrap_or(&[]);
     // One selectors can name: a mount point; a text's passes through
-    // native owners' filters (`mount_point`).
-    let filtering = match COMPOSED && tree.composed.is_some() {
+    // native owners' filters (`mount_point`). One without a name (an ID to
+    // a label, `flag::NAMED`) is neither, and made as a Rust view without
+    // one is: it pays nothing for owners.
+    let selectable = COMPOSED && tree.composed.is_some() && raw.flags & flag::NAMED != 0;
+    let filtering = match selectable {
         true if raw.kind == kind::TEXT => filtering(own),
         true if raw.kind == areas::containers::kind::EACH => list_filtering(own),
         _ => None,
@@ -1156,6 +1175,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
                 }
                 // Texts, lists' settings and what selectors match: read apart.
                 0xF000.. => {}
+                prop if !combined && direct(view.styles_mut(), prop, p) => {}
                 prop => {
                     if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
                         if combined {
@@ -1206,27 +1226,21 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         // SAFETY: the caller's.
         view = unsafe { (animating.element)(view, raw, own) };
     }
-    if COMPOSED && let Some(composed) = tree.composed {
+    if selectable && let Some(composed) = tree.composed {
         // Its children's ids, for what orders them.
-        let ids = match raw.flags & flag::NAMED != 0 {
-            true => {
-                let range = match kids_made {
-                    true => 0..0,
-                    false => {
-                        raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize)
-                    }
-                };
-                let kids = kids
-                    .get(range)
-                    .unwrap_or(&[])
-                    .iter()
-                    .filter(|&&kid| (kid as usize) < at);
-                // SAFETY: the caller's.
-                kids.map(|&kid| unsafe { id_of(tree, kid as usize) })
-                    .collect()
-            }
-            false => Vec::new(),
+        let range = match kids_made {
+            true => 0..0,
+            false => raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize),
         };
+        let kids = kids
+            .get(range)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|&&kid| (kid as usize) < at);
+        // SAFETY: the caller's.
+        let ids = kids
+            .map(|&kid| unsafe { id_of(tree, kid as usize) })
+            .collect();
         // SAFETY: the caller's.
         return unsafe { (composed.selectable)(view, raw, own, filtering, ids) };
     }
