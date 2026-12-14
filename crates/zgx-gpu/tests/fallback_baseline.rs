@@ -28,7 +28,7 @@ fn a_fallback_faces_line_keeps_its_familys_baseline() {
         let mut baseline = |text: &str| {
             let text: Arc<str> = text.into();
             let (places, ..) = zgx_gpu::plain_glyph_places(
-                &mut fonts, &mut cache, &text, 16., &font, 1_000., 100., scale,
+                &mut fonts, &mut cache, &text, 16., &font, 1_000., 100., scale, 0.,
             )
             .expect("plain text");
             let face = fonts.db().face(places[0].0.font_id).unwrap();
@@ -67,7 +67,7 @@ fn a_family_with_no_face_keeps_its_first_faces_baseline() {
         let mut baseline = |text: &str| {
             let text: Arc<str> = text.into();
             let (places, ..) = zgx_gpu::plain_glyph_places(
-                &mut fonts, &mut cache, &text, 16., &font, 1_000., 100., scale,
+                &mut fonts, &mut cache, &text, 16., &font, 1_000., 100., scale, 0.,
             )
             .expect("plain text");
             let face = fonts.db().face(places[0].0.font_id).unwrap();
