@@ -40,7 +40,11 @@ caches as they were.
    basis of 0, a chat row's text column) was laid out at zero width on
    every pass and the result dropped: a paragraph a line a word, in Chinese
    or Japanese a line a character, 83 ms for one on an iOS simulator.
-   Later taffy releases take a closure there too.
+   Later taffy releases take a closure there too. An item with its own
+   main size within its flex basis is measured only once it is flexed
+   below that size (`FlexItem::min_probe`, `resolve_flexible_lengths`):
+   its minimum is at most that size, so above it the item is laid out the
+   same without it.
 5. In `src/tree/taffy_tree.rs`, a node's context is kept in slotmap's
    dense `SecondaryMap` with the `std` feature too, where upstream takes
    the sparse one, a `HashMap` keyed by slot under SipHash. A leaf looks
