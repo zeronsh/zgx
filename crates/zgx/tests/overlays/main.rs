@@ -20,6 +20,8 @@ mod context_menu_open;
 mod dialog_keyboard;
 #[path = "../menu_hover_timing.rs"]
 mod menu_hover_timing;
+#[path = "../menu_mnemonics.rs"]
+mod menu_mnemonics;
 #[path = "../modal_closes_popups.rs"]
 mod modal_closes_popups;
 #[path = "../nested_popover_dismiss.rs"]

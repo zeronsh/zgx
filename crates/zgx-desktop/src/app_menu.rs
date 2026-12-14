@@ -451,19 +451,23 @@ pub fn app_menu_bar(
     let dispatch: Rc<dyn Fn(MenuAction)> = Rc::new(dispatch);
     Ok(compose::component(move |cx| {
         let mut opens = Vec::new();
+        let mut keys = Vec::new();
         let menus = menus
             .into_iter()
             .map(|menu| {
                 let open = cx.state(false);
                 opens.push(open.clone());
+                let (title, key) = mnemonic(&menu.label);
+                keys.push((key, open.clone()));
                 // A menu button of its own (no click handler): a press,
                 // Enter, Space or Down opens it, as a menu bar's item does.
                 let anchor = compose::button()
                     .h(30.)
                     .p(6.)
                     .role(Role::MenuItem)
-                    .child(menu.label.clone());
-                compose::menu(menu.label, open, anchor).children(entries(
+                    .child(title.clone());
+                let anchor = with_access_key(anchor, key);
+                compose::menu(title, open, anchor).children(entries(
                     cx,
                     menu.entries,
                     dispatch.clone(),
@@ -485,6 +489,35 @@ pub fn app_menu_bar(
                 let bar_node = bar.node();
                 let binding = ui.input.listen(ui.root(), move |cx| {
                     if cx.phase == EventPhase::Capture || cx.default_prevented() {
+                        return;
+                    }
+                    // Alt and a menu's mnemonic anywhere in the window opens
+                    // it at its first item, as Win32's and GTK's menu bars
+                    // do (macOS's take none).
+                    if !cfg!(target_os = "macos")
+                        && let InputEvent::KeyDown {
+                            key: Key::Character(typed),
+                            modifiers,
+                            ..
+                        } = &cx.event
+                        && *modifiers
+                            == (Modifiers {
+                                alt: true,
+                                ..Modifiers::default()
+                            })
+                        && let Some(open) = keys.iter().find_map(|(key, open)| {
+                            key.filter(|key| {
+                                let mut chars = typed.chars();
+                                chars
+                                    .next()
+                                    .is_some_and(|c| c.to_lowercase().eq(key.to_lowercase()))
+                                    && chars.next().is_none()
+                            })
+                            .map(|_| open)
+                        })
+                    {
+                        cx.prevent_default();
+                        open.set(true);
                         return;
                     }
                     let InputEvent::KeyDown {
@@ -512,6 +545,33 @@ pub fn app_menu_bar(
                 bar.retain(binding);
             })
     }))
+}
+/// A label in muda's form (`&` before its mnemonic, `&&` an ampersand) as
+/// it shows, and its mnemonic.
+fn mnemonic(label: &str) -> (String, Option<char>) {
+    let (mut shown, mut key) = (String::with_capacity(label.len()), None);
+    let mut chars = label.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('&', Some('&')) => {
+                shown.push('&');
+                chars.next();
+            }
+            ('&', Some(next)) => {
+                key = key.or(Some(*next));
+            }
+            ('&', None) => {}
+            _ => shown.push(c),
+        }
+    }
+    (shown, key)
+}
+/// `view` with its mnemonic, if it has one.
+fn with_access_key(view: View, key: Option<char>) -> View {
+    match key {
+        Some(key) => view.access_key(key),
+        None => view,
+    }
 }
 /// The menu bar `bar`'s first enabled item.
 fn first_menu_item(ui: &zgx::widgets::Ui, bar: NodeId) -> Option<NodeId> {
@@ -552,7 +612,8 @@ fn entries(
                 let dispatch = dispatch.clone();
                 // Its check is the menu's gutter (`menu_checked`), its
                 // shortcut at its end in the menu's own style (`shortcut`).
-                let item = compose::menu_item(label);
+                let (label, key) = mnemonic(&label);
+                let item = with_access_key(compose::menu_item(label), key);
                 let item = match checked {
                     Some(checked) => item.menu_checked(checked),
                     None => item,
@@ -566,8 +627,11 @@ fn entries(
                     .disabled(!enabled)
                     .on_click(move || dispatch(action.clone()))
             }
-            AppMenuEntry::Submenu(menu) => compose::submenu(menu.label, cx.state(false))
-                .children(self::entries(cx, menu.entries, dispatch.clone())),
+            AppMenuEntry::Submenu(menu) => {
+                let (label, key) = mnemonic(&menu.label);
+                with_access_key(compose::submenu(label, cx.state(false)), key)
+                    .children(self::entries(cx, menu.entries, dispatch.clone()))
+            }
             // As zgx's separator draws one, in the theme's divider colour.
             AppMenuEntry::Separator => compose::row()
                 .h(1.)
@@ -2638,6 +2702,118 @@ mod live_model_test {
         )]);
         ui.prepare_frame();
         view.unmount();
+    }
+
+    /// Labels take muda's (and Win32's) `&`: the letter after it is the
+    /// mnemonic, `&&` an ampersand.
+    #[test]
+    fn a_labels_ampersand_marks_its_mnemonic() {
+        let pair = |shown: &str, key| (shown.to_owned(), key);
+        assert_eq!(mnemonic("&File"), pair("File", Some('F')));
+        assert_eq!(mnemonic("Save &As…"), pair("Save As…", Some('A')));
+        assert_eq!(
+            mnemonic("Find && &Replace"),
+            pair("Find & Replace", Some('R'))
+        );
+        assert_eq!(
+            mnemonic("&One &Two"),
+            pair("One Two", Some('O')),
+            "the first"
+        );
+        assert_eq!(mnemonic("Plain"), pair("Plain", None));
+        assert_eq!(mnemonic("Trailing&"), pair("Trailing", None));
+    }
+    /// Alt and a menu's mnemonic opens it from anywhere in the window, as
+    /// Win32's and GTK's bars do; in it, a letter chooses an item. macOS's
+    /// menus take neither. Assistive technology is told each mnemonic.
+    #[test]
+    fn rendered_menu_bar_opens_and_chooses_by_mnemonic() {
+        use zgx::{
+            input::{InputEvent, Key, Modifiers},
+            widgets::Ui,
+        };
+        let mut ui = Ui::new(600., 400.);
+        let actions = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let output = actions.clone();
+        let menus = vec![
+            AppMenu::new(
+                "&File",
+                [
+                    AppMenuEntry::item("&New", "new"),
+                    AppMenuEntry::item("&Save", "save"),
+                ],
+            ),
+            AppMenu::new("&Edit", [AppMenuEntry::item("&Undo", "undo")]),
+        ];
+        // From a control elsewhere in the window, as F10.
+        let elsewhere = Rc::new(std::cell::Cell::new(None));
+        let mounted = elsewhere.clone();
+        let _view = ui.mount(
+            compose::column()
+                .child(app_menu_bar(menus, move |action| output.borrow_mut().push(action)).unwrap())
+                .child(
+                    compose::button()
+                        .child("Elsewhere")
+                        .on_mount(move |handle| mounted.set(Some(handle.node()))),
+                ),
+        );
+        ui.prepare_frame();
+        ui.input.focus(&ui.scene, elsewhere.get());
+        let press = |ui: &mut Ui, letter: &str, alt| {
+            let modifiers = Modifiers {
+                alt,
+                ..Default::default()
+            };
+            let key = Key::Character(letter.into());
+            ui.dispatch(InputEvent::KeyDown {
+                key: key.clone(),
+                modifiers,
+                repeat: false,
+            });
+            ui.dispatch(InputEvent::KeyUp { key, modifiers });
+            ui.prepare_frame();
+        };
+        let labels = |ui: &Ui| {
+            let mut tree = crate::accessibility::AccessibilityTree::new();
+            let update = tree.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.);
+            let mut labels = update
+                .nodes
+                .into_iter()
+                .filter(|(_, n)| n.role() == accesskit::Role::MenuItem)
+                .map(|(_, n)| {
+                    let label = n.label().map(str::to_owned).unwrap_or_default();
+                    (label, n.access_key().map(str::to_owned))
+                })
+                .collect::<Vec<_>>();
+            labels.sort();
+            labels
+        };
+        let told = |label: &str, key: &str| (label.to_owned(), Some(key.to_owned()));
+        assert_eq!(labels(&ui), [told("Edit", "E"), told("File", "F")]);
+        press(&mut ui, "e", true);
+        if cfg!(target_os = "macos") {
+            assert_eq!(labels(&ui).len(), 2, "nothing opened");
+            return;
+        }
+        assert_eq!(
+            labels(&ui),
+            [told("Edit", "E"), told("File", "F"), told("Undo", "U")],
+            "Edit opened"
+        );
+        // Alt and another's goes over to it.
+        press(&mut ui, "f", true);
+        assert_eq!(
+            labels(&ui),
+            [
+                told("Edit", "E"),
+                told("File", "F"),
+                told("New", "N"),
+                told("Save", "S")
+            ]
+        );
+        press(&mut ui, "s", false);
+        assert_eq!(*actions.borrow(), vec![MenuAction::from("save")]);
+        assert_eq!(labels(&ui).len(), 2, "closed");
     }
 
     #[test]

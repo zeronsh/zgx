@@ -1123,6 +1123,9 @@ impl AccessibilityTree {
             if let Some(shortcut) = &semantic.shortcut {
                 n.set_keyboard_shortcut(shortcut.clone());
             }
+            if let Some(key) = semantic.access_key {
+                n.set_access_key(key.to_string());
+            }
             if let Some(expanded) = semantic.expanded {
                 n.set_expanded(expanded);
                 // Opened or closed by assistive technology (`expand_action`):

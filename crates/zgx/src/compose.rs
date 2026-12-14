@@ -1114,6 +1114,17 @@ impl View {
         self.rare_mut().shortcut = Some(keys.into());
         self
     }
+    /// The letter that chooses this menu item, or opens this submenu, off
+    /// macOS: typed in its open menu (with Alt too), as Win32's, WPF's and
+    /// GTK's mnemonics do; on a menu bar's item, Alt and the letter
+    /// anywhere in the window. Its first place in the label is underlined
+    /// while the keyboard works the menu or Alt is held. Told as its access
+    /// key; AppKit's menus have none, so on macOS it is only told.
+    #[doc(hidden)]
+    pub fn access_key(mut self, key: char) -> Self {
+        self.accessibility_mut().access_key = Some(key);
+        self
+    }
     /// A menu item that leaves its menu open when chosen (a toggle, a pin):
     /// the click still runs, keyboard and pointer alike.
     pub fn keep_open(mut self) -> Self {
@@ -7153,6 +7164,14 @@ fn mount_overlay(
                 },
             };
             anchor.rare_mut().menu_trigger = Some(open.clone());
+            if let Some(key) = view
+                .rare
+                .as_mut()
+                .and_then(|r| r.accessibility.as_mut())
+                .and_then(|a| a.access_key.take())
+            {
+                anchor.accessibility_mut().access_key = Some(key);
+            }
             if let Some(id) = view.rare.as_mut().and_then(|r| r.trigger_id.take()) {
                 anchor.id = Some(id);
             }
@@ -9137,7 +9156,13 @@ fn open_element(
                         .accessible_hidden(),
                     );
                 }
-                let drawn = menu_text(label, rare.as_deref_mut());
+                let key = access_key_of(rare.as_deref());
+                let drawn = match key {
+                    Some(key) if !has_followed_label(rare.as_deref()) => {
+                        mnemonic_text(ui, label, key)
+                    }
+                    _ => menu_text(label, rare.as_deref_mut()),
+                };
                 if is_submenu_trigger || shortcut.is_some() {
                     view.children.push(drawn.flex_grow(1.));
                 } else {
@@ -9156,6 +9181,19 @@ fn open_element(
         }
         Kind::Button => {
             dim_when_disabled(&mut variants.disabled);
+            // A menu bar's item, its title underlined at its mnemonic.
+            if let Some(key) = access_key_of(rare.as_deref())
+                && let [child] = view.children.as_mut_slice()
+                && let Kind::Text(title) = &child.kind
+            {
+                // Named by its title: a menu bar's item isn't named by its
+                // content after it mounts, and the title draws in parts.
+                let title = title.as_str().to_owned();
+                if let Some(rare) = rare.as_deref_mut() {
+                    rare.accessible_label.get_or_insert_with(|| title.clone());
+                }
+                *child = mnemonic_text(ui, title, key);
+            }
             let mut defaults = widget_style(|w| &w.button);
             defaults.merge(&view.styles);
             view.styles = defaults;
@@ -11707,6 +11745,8 @@ pub(crate) struct Accessibility {
     /// mount sets them with the view's regions).
     #[cfg(feature = "dom")]
     pub(crate) controls: Option<Box<[String]>>,
+    /// `View::access_key`: its mnemonic.
+    access_key: Option<char>,
 }
 impl Accessibility {
     /// `Rare::merge_into`'s part for assistive technology: what the outer
@@ -11715,6 +11755,9 @@ impl Accessibility {
         let outer = self;
         if outer.role.is_some() {
             inner.role = outer.role;
+        }
+        if outer.access_key.is_some() {
+            inner.access_key = outer.access_key;
         }
         if outer.level.is_some() {
             inner.level = outer.level;
@@ -11777,6 +11820,51 @@ pub(crate) struct Adjust {
     keys: bool,
     on_change: Box<dyn FnMut(f64)>,
 }
+/// A view's mnemonic (`View::access_key`).
+fn access_key_of(rare: Option<&Rare>) -> Option<char> {
+    rare?.accessibility.as_deref()?.access_key
+}
+/// Whether a view's label follows state (`accessible_label_when`).
+fn has_followed_label(rare: Option<&Rare>) -> bool {
+    rare.and_then(|r| r.accessibility.as_deref())
+        .is_some_and(|a| a.label.is_some())
+}
+/// `label`, its first `key` (either case) underlined while the keyboard
+/// works a menu (`Ui::keyboard_cues`) or Alt is held, as Win32's, WPF's
+/// and GTK's mnemonics show; on macOS, whose menus have none, as it is.
+/// Out of line, as `menu_text`.
+#[inline(never)]
+fn mnemonic_text(ui: &Ui, label: String, key: char) -> View {
+    let found = label
+        .char_indices()
+        .find(|(_, c)| c.to_lowercase().eq(key.to_lowercase()));
+    let Some((at, c)) = found.filter(|_| !cfg!(target_os = "macos")) else {
+        return text(label);
+    };
+    let end = at + c.len_utf8();
+    let (before, mark, after): (
+        std::sync::Arc<str>,
+        std::sync::Arc<str>,
+        std::sync::Arc<str>,
+    ) = (
+        label[..at].into(),
+        label[at..end].into(),
+        label[end..].into(),
+    );
+    let (cues, held) = (ui.keyboard_cues(), ui.modifiers());
+    rich_text_signal(move || {
+        let shown = cues.get() || held.with(|m| m.alt);
+        let mut marked = crate::compose_rich::text_span(mark.clone());
+        if shown {
+            marked = marked.underline(crate::rich_text::Decoration::default());
+        }
+        vec![
+            crate::compose_rich::text_span(before.clone()),
+            marked,
+            crate::compose_rich::text_span(after.clone()),
+        ]
+    })
+}
 /// A menu item's text: `label`, or where its label changes
 /// (`accessible_label_when`: a translation, a state) what that says now, as
 /// its name does. Out of line: `mount_element`'s loop builds few menus, and
@@ -11823,7 +11911,13 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
         adjust,
         #[cfg(feature = "dom")]
             controls: _,
+        access_key,
     } = accessibility;
+    if let Some(key) = access_key {
+        ui.semantics
+            .borrow_mut()
+            .update(root, |node| node.access_key = Some(key));
+    }
     // Composite widgets keep one Tab stop, as a browser's do.
     let focus_group = focus_group.or(match role {
         Some(Role::ListBox) => Some(crate::input::FocusGroup::Vertical),
