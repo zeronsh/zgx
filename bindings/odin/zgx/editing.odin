@@ -258,9 +258,9 @@ spans_raw: [dynamic]Raw_Span
 @(private)
 call_highlight :: proc "c" (data, user: rawptr, line: Raw_Str, state: u32, at: ^[^]Raw_Span, n: ^uint) -> u32 {
 	context = handler_context
-	clear(&spans_made)
+	scratch(&spans_made)
 	next := (cast(Highlighter)data)(str_of(line), state, &spans_made, user)
-	clear(&spans_raw)
+	scratch(&spans_raw)
 	for s in spans_made {
 		if s.to <= s.from || s.from < 0 {continue}
 		r := Raw_Span{from = u32(s.from), to = u32(s.to), weight = u16(clamp(s.weight, 0, 1000)), size = s.size, line_height = s.line_height}
@@ -303,9 +303,9 @@ decorations_made: [dynamic]Decoration
 @(private)
 call_decorations :: proc "c" (data, user: rawptr, at: ^[^]Raw_Range, n: ^uint) {
 	context = handler_context
-	clear(&decorations_made)
+	scratch(&decorations_made)
 	(cast(proc(_: ^[dynamic]Decoration, _: rawptr))data)(&decorations_made, user)
-	clear(&ranges_raw)
+	scratch(&ranges_raw)
 	for d in decorations_made {
 		if d.to < d.from || d.from < 0 {continue}
 		r := Raw_Range{from = u64(d.from), to = u64(d.to)}
@@ -332,9 +332,9 @@ underlines_made: [dynamic]Underline
 @(private)
 call_underlines :: proc "c" (data, user: rawptr, at: ^[^]Raw_Range, n: ^uint) {
 	context = handler_context
-	clear(&underlines_made)
+	scratch(&underlines_made)
 	(cast(proc(_: ^[dynamic]Underline, _: rawptr))data)(&underlines_made, user)
-	clear(&ranges_raw)
+	scratch(&ranges_raw)
 	for u in underlines_made {
 		if u.to < u.from || u.from < 0 {continue}
 		r := Raw_Range{from = u64(u.from), to = u64(u.to)}
@@ -430,9 +430,9 @@ marks_raw: [dynamic]Raw_Line_Mark
 @(private)
 call_line_marks :: proc "c" (data, user: rawptr, index: u64, line: Raw_Str, state: u32, at: ^[^]Raw_Line_Mark, n: ^uint) {
 	context = handler_context
-	clear(&marks_made)
+	scratch(&marks_made)
 	(cast(proc(_: int, _: string, _: u32, _: ^[dynamic]Line_Mark, _: rawptr))data)(int(index), str_of(line), state, &marks_made, user)
-	clear(&marks_raw)
+	scratch(&marks_raw)
 	for m in marks_made {
 		r := Raw_Line_Mark{x = m.x, y = m.y, w = m.w, h = m.h, bottom = m.bottom, radius = m.radius, border_width = m.border_width, label_size = m.label_size, label = raw_str(m.label)}
 		r.fill_tag, r.fill = text_color_raw(m.fill)
@@ -589,15 +589,15 @@ atom_starts: [dynamic]int
 @(private)
 call_given_atoms :: proc "c" (data, user: rawptr, text: Raw_Str, now: [^]Raw_Styled_Atom, now_len: uint, at: ^[^]Raw_Styled_Atom, n: ^uint) {
 	context = handler_context
-	clear(&atoms_now)
+	scratch(&atoms_now)
 	for r in now[:now_len] {append(&atoms_now, atom_of_raw(r))}
-	clear(&atoms_made)
+	scratch(&atoms_made)
 	(cast(Atoms_Giver)data)(str_of(text), atoms_now[:], &atoms_made, user)
-	clear(&atoms_raw)
-	clear(&atom_styles)
+	scratch(&atoms_raw)
+	scratch(&atom_styles)
 	// Where each one's style starts in `atom_styles`, placed once it has
 	// stopped growing.
-	clear(&atom_starts)
+	scratch(&atom_starts)
 	for a in atoms_made {
 		if a.from < 0 || a.to <= a.from {continue}
 		r := Raw_Styled_Atom{raw_str(a.key), u64(a.from), u64(a.to), raw_str(a.data), raw_str(a.bg), raw_str(a.name), nil, 0}
@@ -646,9 +646,9 @@ atoms_lost: [dynamic]Lost_Atom
 @(private)
 call_on_atoms :: proc "c" (data, user: rawptr, reason: Raw_Str, all: [^]Raw_Styled_Atom, all_len: uint, added: [^]Raw_Styled_Atom, added_len: uint, lost: [^]Raw_Lost_Atom, lost_len: uint) {
 	context = handler_context
-	clear(&atoms_told)
-	clear(&atoms_added)
-	clear(&atoms_lost)
+	scratch(&atoms_told)
+	scratch(&atoms_added)
+	scratch(&atoms_lost)
 	for r in all[:all_len] {append(&atoms_told, atom_of_raw(r))}
 	for r in added[:added_len] {append(&atoms_added, atom_of_raw(r))}
 	for r in lost[:lost_len] {append(&atoms_lost, Lost_Atom{atom = atom_of_raw(r.atom), label = str_of(r.label)})}
