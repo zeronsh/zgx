@@ -1760,6 +1760,8 @@ pub trait Styled: Sized {
             .cold
             .get_or_insert_default()
             .order = Some(value);
+        // Its parent lays it out as a flex or grid item (`ordered`).
+        self.styles_mut().layout_options_mut().ordered = Some(true);
         self
     }
     /// How a wrapping container spaces its lines across its axis (CSS

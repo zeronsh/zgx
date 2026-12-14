@@ -3461,7 +3461,11 @@ fn contents_style(mut own: Style, lead: &Style) -> Style {
     };
     let mine = own.layout_options.as_deref().copied().unwrap_or_default();
     own.layout_options = match &lead.layout_options {
-        None if mine.visible.is_none() && mine.clip_x.is_none() && mine.clip_y.is_none() => {
+        None if mine.visible.is_none()
+            && mine.clip_x.is_none()
+            && mine.clip_y.is_none()
+            && mine.ordered.is_none() =>
+        {
             match mine.display {
                 Some(crate::layout::Display::None) => own.layout_options,
                 _ => None,
@@ -3472,6 +3476,8 @@ fn contents_style(mut own: Style, lead: &Style) -> Style {
             options.visible = mine.visible;
             options.clip_x = mine.clip_x;
             options.clip_y = mine.clip_y;
+            // Its order is its own (`set_order` holds it by this node).
+            options.ordered = mine.ordered;
             if mine.display == Some(crate::layout::Display::None) {
                 options.display = mine.display;
             }
@@ -3883,10 +3889,6 @@ pub struct Scene {
     /// (none: 0) and what was found. Asked again of their children as each
     /// is laid out alone, frame after frame, while that layout stands.
     shrinks_of: Vec<(u32, u64, bool)>,
-    /// Whether a node was given an `order` (`set_order`): only then does a
-    /// container look through its children for one (`any_ordered`). Set,
-    /// never cleared.
-    ordered: bool,
     slots: Vec<Slot>,
     free: Vec<u32>,
     /// Slots of nodes removed and not yet freed (`kill`).
@@ -4299,7 +4301,6 @@ impl Scene {
             pending_children: std::cell::Cell::new(u32::MAX),
             shrank: Default::default(),
             shrinks_of: Vec::new(),
-            ordered: false,
             identity: NEXT_SCENE_ID
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .expect("scene identity exhausted"),
@@ -10252,12 +10253,6 @@ impl Scene {
             .as_ref()
             .is_some_and(|cold| !cold.orders.is_empty())
     }
-    /// Whether a node was ever given an `order` (`ordered`): one byte, for
-    /// the paths that ask it of every container.
-    #[inline(always)]
-    pub(super) fn ever_ordered(&self) -> bool {
-        self.ordered
-    }
     /// `id`'s `order` among its siblings (`set_order`), 0 unset.
     pub(crate) fn order_of(&self, id: NodeId) -> i32 {
         let order = self.cold.as_ref().and_then(|cold| cold.orders.get(&id));
@@ -10279,7 +10274,6 @@ impl Scene {
         let maps = self.cold.get_or_insert_default();
         match order {
             Some(order) => {
-                self.ordered = true;
                 maps.orders.insert(id, order);
             }
             None => {
@@ -16795,8 +16789,7 @@ impl Scene {
             let end = &self.children_raw(node)[keep..];
             if end.iter().any(|child| {
                 self.tree_node(*child).style.absolute || self.child_takes_advanced_layout(*child)
-            }) || (self.ever_ordered() && self.any_ordered(end.iter().copied()))
-            {
+            }) {
                 continue;
             }
             let mut reads = at[keep + 1 - placed].reads;
@@ -16964,8 +16957,7 @@ impl Scene {
         // it keeps were laid out as a column, unchanged).
         if ids[keep..].iter().any(|child| {
             self.tree_node(*child).style.absolute || self.child_takes_advanced_layout(*child)
-        }) || (self.ever_ordered() && self.any_ordered(ids[keep..].iter().copied()))
-        {
+        }) {
             return None;
         }
         let style = self.resolved_leaf_style(id, constraints);
@@ -17026,11 +17018,7 @@ impl Scene {
                         held.constraints == under && held.size == (placed.width, placed.height)
                     })
             });
-            let ordered = || {
-                let kept = last.children[..keep].iter().map(|&(child, ..)| child);
-                self.any_ordered(kept)
-            };
-            if !plain || (self.ever_ordered() && ordered()) {
+            if !plain {
                 return None;
             }
         }
