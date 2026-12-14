@@ -2,6 +2,7 @@
 package zgx_test
 
 import "base:runtime"
+import "core:fmt"
 import "core:net"
 import "core:os"
 import "core:strings"
@@ -94,12 +95,38 @@ keep :: proc(s: string) -> string {return strings.clone(s, runtime.heap_allocato
 drop :: proc(s: string) {delete(s, runtime.heap_allocator())}
 
 // Waits for `done`, the interface ticking as a window's does.
+// A deadline, not a count of ticks: on a busy machine a request can take
+// seconds to start, and the interface must keep ticking until it ends.
 until_done :: proc(h: ui.Headless, heard: ^Fetch_Heard) {
-	for _ in 0 ..< 500 {
-		if heard.done {return}
+	start := time.tick_now()
+	for !heard.done && time.tick_since(start) < 20 * time.Second {
 		ui.wait(h, 0)
 		time.sleep(4 * time.Millisecond)
 	}
+}
+
+// Ends `s`'s server and closes its socket. A request that never came (a
+// fetch that failed before it connected) is stood in for by a connection
+// closed at once, so the test fails on what it heard instead of waiting in
+// `accept` for ever; one that came is served whole first, the stand-in
+// left unread.
+stop :: proc(server: ^thread.Thread, s: ^Served) {
+	if wake, err := net.dial_tcp_from_endpoint({net.IP4_Loopback, s.port}); err == nil {
+		net.close(wake)
+	}
+	thread.join(server)
+	thread.destroy(server)
+	net.close(s.socket)
+}
+
+// A server no request reached (its fetch failed first) still stops: a
+// test fails on what it heard rather than hanging in `accept`.
+@(test)
+a_server_no_request_reached_stops :: proc(t: ^testing.T) {
+	s := Served{replies = {"HTTP/1.1 200 OK\r\n\r\n"}}
+	server := serve(&s)
+	stop(server, &s)
+	testing.expect_value(t, s.asked, "")
 }
 
 @(test)
@@ -108,7 +135,7 @@ a_fetch_answers_with_its_status_headers_and_body :: proc(t: ^testing.T) {
 	defer ui.destroy(h)
 	s := Served{replies = {"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n" + `{"name":"Ada"}`}}
 	server := serve(&s)
-	defer {thread.join(server); thread.destroy(server); net.close(s.socket); drop(s.asked)}
+	defer {stop(server, &s); drop(s.asked)}
 	heard := Fetch_Heard{shown = ui.state("waiting")}
 	ui.mount(h, ui.text({heard.shown}))
 	ui.fetch(url_of(&s, "/people"), proc(r: ui.Response, data: rawptr) {
@@ -145,7 +172,7 @@ a_streamed_fetch_is_told_its_text_and_events_as_they_arrive :: proc(t: ^testing.
 	// "é" split between two sends: told whole.
 	s := Served{replies = {head, "data: caf\xc3", "\xa9\n\n", "event: done\nid: 7\ndata: a\ndata: b\n\n"}}
 	server := serve(&s)
-	defer {thread.join(server); thread.destroy(server); net.close(s.socket); drop(s.asked)}
+	defer {stop(server, &s); drop(s.asked)}
 	heard := Fetch_Heard{chunks = strings.builder_make(runtime.heap_allocator()), events = make([dynamic]string, runtime.heap_allocator()), ids = make([dynamic]string, runtime.heap_allocator())}
 	defer {strings.builder_destroy(&heard.chunks); for e in heard.events {drop(e)}; delete(heard.events); for i in heard.ids {drop(i)}; delete(heard.ids)}
 	ui.mount(h, ui.text({"x"}))
@@ -179,7 +206,7 @@ a_cancelled_fetch_closes_its_connection_and_says_so :: proc(t: ^testing.T) {
 	defer ui.destroy(h)
 	s := Served{replies = {"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart"}, hold = true}
 	server := serve(&s)
-	defer {net.close(s.socket); drop(s.asked)}
+	defer drop(s.asked)
 	heard := Fetch_Heard{chunks = strings.builder_make(runtime.heap_allocator())}
 	defer strings.builder_destroy(&heard.chunks)
 	ui.mount(h, ui.text({"x"}))
@@ -189,8 +216,8 @@ a_cancelled_fetch_closes_its_connection_and_says_so :: proc(t: ^testing.T) {
 	}, {on_chunk = proc(text: string, data: rawptr) {
 		strings.write_string(&(cast(^Fetch_Heard)data).chunks, text)
 	}, data = &heard})
-	for _ in 0 ..< 500 {
-		if strings.builder_len(heard.chunks) > 0 {break}
+	start := time.tick_now()
+	for strings.builder_len(heard.chunks) == 0 && time.tick_since(start) < 20 * time.Second {
 		ui.wait(h, 0)
 		time.sleep(4 * time.Millisecond)
 	}
@@ -201,8 +228,7 @@ a_cancelled_fetch_closes_its_connection_and_says_so :: proc(t: ^testing.T) {
 	testing.expect_value(t, heard.status, 0)
 	testing.expect_value(t, heard.error, "cancelled")
 	// The server's read ends as the connection closes.
-	thread.join(server)
-	thread.destroy(server)
+	stop(server, &s)
 }
 
 // A form's fields and a file sent as multipart/form-data, and a file as
@@ -212,9 +238,14 @@ a_fetch_sends_a_form_and_a_file :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
 	ui.mount(h, ui.text({"x"}))
-	path := "/tmp/zgx-odin-fetch-upload.txt"
+	// In a folder of this run's: another run at once (two checkouts' tests)
+	// would remove a shared file between this test's two requests.
+	temp, _ := os.temp_directory(context.temp_allocator)
+	dir := fmt.tprintf("%s/zgx-odin-fetch-%d", strings.trim_right(temp, "/"), os.get_pid())
+	testing.expect(t, os.make_directory(dir) == nil)
+	defer os.remove_all(dir)
+	path := fmt.tprintf("%s/zgx-odin-fetch-upload.txt", dir)
 	testing.expect(t, os.write_entire_file(path, transmute([]u8)string("file text")) == nil)
-	defer os.remove(path)
 	ok_reply := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 
 	s := Served{replies = {ok_reply}}
@@ -225,9 +256,7 @@ a_fetch_sends_a_form_and_a_file :: proc(t: ^testing.T) {
 		heard.done, heard.status, heard.error = true, r.status, keep(r.error)
 	}, {multipart = {{name = "name", value = "Ada"}, {name = "doc", value = path, file = true}}, data = &heard})
 	until_done(h, &heard)
-	thread.join(server)
-	thread.destroy(server)
-	net.close(s.socket)
+	stop(server, &s)
 	testing.expect_value(t, heard.error, "")
 	testing.expect_value(t, heard.status, 200)
 	asked := s.asked
@@ -250,9 +279,7 @@ a_fetch_sends_a_form_and_a_file :: proc(t: ^testing.T) {
 		heard.done, heard.status, heard.error = true, r.status, keep(r.error)
 	}, {file = path, data = &heard})
 	until_done(h, &heard)
-	thread.join(server)
-	thread.destroy(server)
-	net.close(f.socket)
+	stop(server, &f)
 	testing.expect_value(t, heard.status, 200)
 	lower = strings.to_lower(f.asked, context.temp_allocator)
 	testing.expect(t, strings.has_prefix(f.asked, "POST /file HTTP/1.1\r\n"))
