@@ -36,6 +36,12 @@ pub fn calc_dpi_factor(
     }
 }
 
+/// zgx patch: GTK's window scale from the environment (`GDK_SCALE`), a
+/// whole number above 0.
+fn gdk_scale_env() -> Option<u32> {
+    env::var("GDK_SCALE").ok().and_then(|s| u32::from_str(s.trim()).ok()).filter(|&s| s > 0)
+}
+
 impl XConnection {
     // Retrieve DPI from Xft.dpi property
     pub fn get_xft_dpi(&self) -> Option<f64> {
@@ -149,14 +155,42 @@ impl XConnection {
                 }
                 dpi_override
             },
+            // zgx patch: GTK's window scale times its font DPI over 96, as
+            // Chrome takes them, else the monitor's size.
             EnvVarDPI::NotSet => {
-                if let Some(dpi) = self.get_xft_dpi() {
-                    dpi / 96.
-                } else {
-                    calc_dpi_factor(pixels, millimeters)
+                let env_scale = gdk_scale_env();
+                let window_scale = env_scale.or_else(|| self.get_gdk_window_scale());
+                // `GDK_SCALE` scales whatever `Xft/DPI` says: GTK passes
+                // over `Gdk/UnscaledDPI` then, and so does Chrome.
+                let unscaled = if env_scale.is_some() { None } else { self.get_gdk_dpi() };
+                match (window_scale, unscaled.or_else(|| self.get_xft_dpi())) {
+                    (_, Some(dpi)) => desktop_scale(window_scale.unwrap_or(1), dpi),
+                    (Some(window_scale), None) => desktop_scale(window_scale, 96.),
+                    (None, None) => calc_dpi_factor(pixels, millimeters),
                 }
             },
         }
+    }
+
+    /// zgx patch: XSETTINGS' `Gdk/WindowScalingFactor`, GNOME's whole-number
+    /// scale (live).
+    pub fn get_gdk_window_scale(&self) -> Option<u32> {
+        let screen = self.xsettings_screen()?;
+        match self.xsettings_window_scale(screen) {
+            Ok(scale) => scale.and_then(|s| u32::try_from(s).ok()).filter(|&s| s > 0),
+            Err(err) => {
+                tracing::warn!("failed to fetch XSettings: {err}");
+                None
+            },
+        }
+    }
+
+    /// zgx patch: the font DPI GTK takes with a window scale from XSETTINGS:
+    /// `Gdk/UnscaledDPI`, which GNOME sets beside an `Xft/DPI` that already
+    /// holds its scale.
+    pub fn get_gdk_dpi(&self) -> Option<f64> {
+        let screen = self.xsettings_screen()?;
+        self.xsettings_unscaled_dpi(screen).ok().flatten()
     }
 
     pub fn set_crtc_config(

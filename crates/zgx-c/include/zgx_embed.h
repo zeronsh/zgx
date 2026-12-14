@@ -43,6 +43,8 @@ void zgx_term_release(const void *term);
 const void *zgx_term_terminal(const void *term);
 uint64_t zgx_term_id(const void *term);
 void zgx_term_on_event(const void *term, zgx_term_event_fn f, void *data, void *user, zgx_free free);
+/* Tells its handler `event` as its terminal would (a test's has none). */
+void zgx_term_tell(const void *term, const zgx_term_event *event);
 void zgx_term_on_clipboard_read(const void *term, zgx_clipboard_read_fn f, void *data, void *user, zgx_free free);
 void zgx_term_clipboard_answer(void *request, bool allow);
 /* Texts: 0 title, 1 working directory, 2 process. Numbers: 0 pid, 1
@@ -131,6 +133,8 @@ void zgx_web_release(const void *web);
 const void *zgx_web_view(const void *web);
 uint64_t zgx_web_id(const void *web);
 void zgx_web_on_event(const void *web, zgx_web_event_fn f, void *data, void *user, zgx_free free);
+/* Tells its handler `event` as its engine would (a test's page has none). */
+void zgx_web_tell(const void *web, const zgx_web_event *event);
 /* Texts (false: none): 0 URL, 1 title, 2 error, 3 hovered link, 4 theme
  * colour, 5 termination. Numbers: 0 loading, 1 progress, 2 can go back, 3
  * can go forward, 4 focused, 5 full screen, 6 unresponsive. */
