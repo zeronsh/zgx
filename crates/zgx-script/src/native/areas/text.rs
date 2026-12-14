@@ -440,8 +440,8 @@ enum Num {
     Token(TokenId),
 }
 impl Num {
-    fn of(p: &RawProp) -> Option<Self> {
-        match lit(p)? {
+    fn of(lit: &Lit) -> Option<Self> {
+        match *lit {
             Lit::Num(n) => Some(Num::Value(n)),
             Lit::Token(t) => Some(Num::Token(t)),
             _ => None,
@@ -457,8 +457,8 @@ impl Num {
         }
     }
 }
-fn color(p: &RawProp) -> Option<Themed<Color>> {
-    match lit(p)? {
+fn color(lit: &Lit) -> Option<Themed<Color>> {
+    match *lit {
         Lit::Color(c) => Some(Themed::Value(c)),
         Lit::Token(t) => Some(Themed::Token(t)),
         _ => None,
@@ -651,16 +651,7 @@ impl Run {
 
     /// Style `prop` as `lit`.
     fn set_lit(&mut self, prop: Prop, lit: Lit) {
-        let num = |lit: &Lit| match *lit {
-            Lit::Num(n) => Some(Num::Value(n)),
-            Lit::Token(t) => Some(Num::Token(t)),
-            _ => None,
-        };
-        let color = |lit: &Lit| match *lit {
-            Lit::Color(c) => Some(Themed::Value(c)),
-            Lit::Token(t) => Some(Themed::Token(t)),
-            _ => None,
-        };
+        let num = Num::of;
         let on = matches!(lit, Lit::Bool(true));
         match prop {
             Prop::TextColor => self.color = color(&lit),
