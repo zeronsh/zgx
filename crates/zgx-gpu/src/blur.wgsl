@@ -2,9 +2,9 @@
 // x0, y0, x1, y1) is blurred at one or more levels, each a slot of a shared
 // atlas holding the area, or the part of it the level serves, averaged down
 // by a power of two and blurred separably at that size: each sigma blurs
-// where it spans 1.5 to 3 texels (more past an eighth of the size), so a
-// wide blur costs about what a narrow one does; that coarse a grid loses no
-// detail such a wide Gaussian keeps.
+// where it spans at most 4 texels, as Skia's does (more past an eighth of
+// the size; `backdrop_factor`), so a wide blur costs about what a narrow
+// one does.
 // With an edge fade, sigma ramps from 0 at the bounds' edges to full `fade`
 // px inside them, quadratically (as `fade_edges` fades content), so the blur
 // sets in gently: levels halve sigma down to 2 px, and each pixel blends

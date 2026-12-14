@@ -1267,6 +1267,17 @@ fn push_draw(
 }
 /// A sharp box shadow's quad (`sigma` the least, 0.001; not a transformed
 /// one): drawn by the corners module (`push_sharp`).
+/// How much smaller a backdrop blur of `sigma` device pixels runs: the
+/// fewest halvings that leave sigma at most 4 texels, as Skia's blur
+/// (`SkShaderBlurAlgorithm`'s `kMaxLinearBlurSigma`) shrinks before it
+/// blurs, at most an eighth. A 16 px blur on a 2x display (sigma 32) runs
+/// at an eighth of the size, sigma 8 at half, sigma 4 at the full size.
+/// Shrunk further (sigma 1.5 to 3 texels, as before), its edges came out
+/// flatter than Chrome's: `blur_edges`' glass had a third of its pixels
+/// more than 2 levels off.
+fn backdrop_factor(sigma: f32) -> f32 {
+    (sigma / 4.).log2().ceil().clamp(0., 3.).exp2()
+}
 fn sharp_shadow_quad(quad: &Quad) -> bool {
     quad.options[2] < 0.5 && quad.shape[2] > 0. && quad.shape[2] < 0.0015
 }
@@ -17456,10 +17467,7 @@ impl GpuRenderer {
             ];
             let first = slots.len() as u32;
             for (k, &level) in levels.iter().enumerate() {
-                // Blurred where sigma spans 1.5 to 3 texels: a 16 px blur on a
-                // 2x display (sigma 32) runs at an eighth of the size (4
-                // texels), sigma 4 at half. Below sigma 3, the full size.
-                let factor = (level / 1.5).log2().floor().clamp(0., 3.).exp2();
+                let factor = backdrop_factor(level);
                 // The pixels whose sigma lies within an octave of this
                 // level's (see `blurred`), and as far again as its taps reach.
                 let region = if levels.len() == 1 {
