@@ -450,10 +450,12 @@ pub fn app_menu_bar(
     validate(&menus)?;
     let dispatch: Rc<dyn Fn(MenuAction)> = Rc::new(dispatch);
     Ok(compose::component(move |cx| {
+        let mut opens = Vec::new();
         let menus = menus
             .into_iter()
             .map(|menu| {
                 let open = cx.state(false);
+                opens.push(open.clone());
                 // A menu button of its own (no click handler): a press,
                 // Enter, Space or Down opens it, as a menu bar's item does.
                 let anchor = compose::button()
@@ -469,7 +471,10 @@ pub fn app_menu_bar(
             })
             .collect::<Vec<_>>();
         // A menu bar, as Win32's and GTK's: the arrows move along it, and
-        // F10 anywhere in the window goes to its first menu.
+        // F10 anywhere in the window goes to its first menu: on Linux open,
+        // at its first item, as GTK's (`gtk_popover_menu_bar_select_first`
+        // pops it up); Win32's only goes to it.
+        let first_open = opens.into_iter().next();
         compose::row()
             .gap(4.)
             .role(Role::MenuBar)
@@ -497,6 +502,11 @@ pub fn app_menu_bar(
                     if let Some(first) = first_menu_item(&ui, bar_node) {
                         cx.prevent_default();
                         ui.input.focus(&ui.scene, Some(first));
+                        if cfg!(all(unix, not(target_os = "macos")))
+                            && let Some(open) = &first_open
+                        {
+                            open.set(true);
+                        }
                     }
                 });
                 bar.retain(binding);
@@ -2082,8 +2092,14 @@ mod tests {
             (node.role, node.label.clone(), node.expanded)
         };
         let item = |label: &str, expanded| (Role::MenuItem, zgx::TextStr::from(label), expanded);
-        assert_eq!(press(&mut ui, Key::Function(10)), item("File", Some(false)));
-        assert_eq!(press(&mut ui, Key::ArrowDown), item("New", None));
+        // GTK's F10 opens the first menu at its first item; Win32's goes
+        // to the menu, Down opening it.
+        if cfg!(all(unix, not(target_os = "macos"))) {
+            assert_eq!(press(&mut ui, Key::Function(10)), item("New", None));
+        } else {
+            assert_eq!(press(&mut ui, Key::Function(10)), item("File", Some(false)));
+            assert_eq!(press(&mut ui, Key::ArrowDown), item("New", None));
+        }
         assert_eq!(press(&mut ui, Key::ArrowDown), item("Open", None));
         // Where each is in its menu or the bar, as Win32's say ("2 of 3").
         let places = {
@@ -2172,10 +2188,17 @@ mod tests {
             let focused = ui.input.focused()?;
             Some(ui.semantics.borrow().get(focused)?.label.clone())
         };
+        // F10 opens the first menu: alone on Linux, as GTK's; with Down
+        // elsewhere, as Win32's.
+        let open_file = |ui: &mut Ui| {
+            press(ui, Key::Function(10));
+            if !cfg!(all(unix, not(target_os = "macos"))) {
+                press(ui, Key::ArrowDown);
+            }
+        };
         // Where Recent shows, its menu open; then closed again.
         ui.input.focus(&ui.scene, elsewhere.get());
-        press(&mut ui, Key::Function(10));
-        press(&mut ui, Key::ArrowDown);
+        open_file(&mut ui);
         assert_eq!(focused(&ui).as_deref(), Some("New"));
         let recent = {
             let scene = ui.scene.borrow();
@@ -2197,8 +2220,7 @@ mod tests {
         // The pointer rests there, the menu closed; the keyboard opens it.
         ui.dispatch(InputEvent::PointerMove { x, y });
         ui.prepare_frame();
-        press(&mut ui, Key::Function(10));
-        press(&mut ui, Key::ArrowDown);
+        open_file(&mut ui);
         ui.prepare_frame();
         assert_eq!(focused(&ui).as_deref(), Some("New"), "not Recent's First");
         // Moved, it acts: off it and back over Recent, Recent's menu opens.
