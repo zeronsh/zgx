@@ -23,6 +23,7 @@ package zgx
 import "core:fmt"
 import "core:math"
 import "base:runtime"
+import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -458,17 +459,42 @@ anime_keyframes :: proc(frames: []Keyframe) -> rawptr {
 	return t
 }
 
-// Animates the elements `targets` names (`"#card"`, `".row"`, several
-// comma-separated) by `props`: the animation, the app's until
-// `ui.release_animation` (it plays on without it). Nil, and why said,
-// before an interface shows or for a value that isn't one.
+// What an animation moves: the elements a selector names (`"#card"`,
+// `".row"`, several comma-separated), or those holding a ref (each card
+// of a list its own, with no id to name it by).
+Anime_Targets :: union {
+	string,
+	Ref,
+}
+// `targets` as a selector: an element holding a ref has a class named for
+// it while animations run.
+@(private)
+anime_selector :: proc(targets: Anime_Targets, buf: []u8) -> string {
+	switch t in targets {
+	case string:
+		return t
+	case Ref:
+		prefix := ".zgx-ref-"
+		copy(buf, prefix)
+		return string(buf[:len(prefix) + len(strconv.write_uint(buf[len(prefix):], u64(uintptr(t)), 16))])
+	}
+	return ""
+}
+
+// Animates the elements `targets` names by `props`: the animation, the
+// app's until `ui.release_animation` (it plays on without it). Nil, and
+// why said, before an interface shows or for a value that isn't one.
 @(require_results)
-animate :: proc(targets: string, props: []Anime_Prop, opts := Animate{}) -> Animation {
+animate :: proc(targets: Anime_Targets, props: []Anime_Prop, opts := Animate{}) -> Animation {
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	return Animation(zgx_animate(raw_data(targets), uint(len(targets)), anime_params(props, opts), say_why, nil, nil))
 }
 // Sets `props` on the elements `targets` names now, taking each from any
 // animation holding it (anime's `utils.set`).
-set_now :: proc(targets: string, props: []Anime_Prop) -> bool {
+set_now :: proc(targets: Anime_Targets, props: []Anime_Prop) -> bool {
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	return zgx_anime_set(raw_data(targets), uint(len(targets)), anime_params(props, {}), say_why, nil, nil)
 }
 // Lets go of an animation's handle: it plays on while the interface shows.
@@ -616,7 +642,7 @@ Animatable_Prop :: struct {
 }
 @(require_results)
 create_animatable :: proc(
-	targets: string,
+	targets: Anime_Targets,
 	props: []Animatable_Prop,
 	duration: f64 = -1,
 	ease := "",
@@ -635,6 +661,8 @@ create_animatable :: proc(
 	if ease != "" {anime_put(t, "ease", anime_text(ease))}
 	if modifier != nil {anime_put(t, "modifier", anime_modifier(modifier))}
 	if composition != "" {anime_put(t, "composition", anime_text(composition))}
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	return Animatable(zgx_anime_animatable(raw_data(targets), uint(len(targets)), t, say_why, nil, nil))
 }
 // Animates `a`'s property `name` to `value`, in `duration` ms and by
@@ -765,8 +793,10 @@ anime_at :: proc(at: Anime_Scalar, raw: ^Raw_Anime_Value) -> ^Raw_Anime_Value {
 	return raw
 }
 // Adds an animation of what `targets` names to `tl`: false for no timeline.
-timeline_add :: proc(tl: Animation, targets: string, props: []Anime_Prop, opts := Animate{}, at: Anime_Scalar = nil) -> bool {
+timeline_add :: proc(tl: Animation, targets: Anime_Targets, props: []Anime_Prop, opts := Animate{}, at: Anime_Scalar = nil) -> bool {
 	raw: Raw_Anime_Value
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	params := anime_params(props, opts)
 	return zgx_timeline_add(rawptr(tl), raw_data(targets), uint(len(targets)), params, anime_at(at, &raw), false, say_why, nil, nil)
 }
@@ -776,8 +806,10 @@ timeline_add_timer :: proc(tl: Animation, opts: Animate, at: Anime_Scalar = nil)
 	return zgx_timeline_add(rawptr(tl), nil, 0, anime_params(nil, opts), anime_at(at, &raw), false, say_why, nil, nil)
 }
 // Sets `props` on what `targets` names as `tl` passes `at`.
-timeline_set :: proc(tl: Animation, targets: string, props: []Anime_Prop, at: Anime_Scalar = nil) -> bool {
+timeline_set :: proc(tl: Animation, targets: Anime_Targets, props: []Anime_Prop, at: Anime_Scalar = nil) -> bool {
 	raw: Raw_Anime_Value
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	params := anime_params(props, {})
 	return zgx_timeline_add(rawptr(tl), raw_data(targets), uint(len(targets)), params, anime_at(at, &raw), true, say_why, nil, nil)
 }
@@ -797,7 +829,9 @@ timeline_sync :: proc(tl: Animation, a: Animation, at: Anime_Scalar = nil) -> bo
 	return zgx_timeline_sync(rawptr(tl), rawptr(a), anime_at(at, &raw))
 }
 // Drops what `targets` names from `tl`.
-timeline_remove :: proc(tl: Animation, targets: string) -> bool {
+timeline_remove :: proc(tl: Animation, targets: Anime_Targets) -> bool {
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	return zgx_timeline_remove(rawptr(tl), raw_data(targets), uint(len(targets)))
 }
 // Where `a`'s label `name` is (its `labels`).
@@ -870,10 +904,16 @@ utils_get :: proc(targets, property: string, allocator := context.allocator) -> 
 	return nil
 }
 // Stops every animation of what `targets` names.
-utils_remove :: proc(targets: string) -> bool {return zgx_anime_remove(raw_data(targets), uint(len(targets)))}
+utils_remove :: proc(targets: Anime_Targets) -> bool {
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
+	return zgx_anime_remove(raw_data(targets), uint(len(targets)))
+}
 // Gives back what animations set on what `targets` names (only `props`,
 // if any are named): their own styles show again.
-clean_inline_styles :: proc(targets: string, props: ..string) -> bool {
+clean_inline_styles :: proc(targets: Anime_Targets, props: ..string) -> bool {
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	return anime_clean(raw_data(targets), uint(len(targets)), nil, props)
 }
 // As `clean_inline_styles`, for what `a` animates.
@@ -1101,7 +1141,9 @@ drag_params :: proc(o: Draggable_Params) -> rawptr {
 // without it). Nil, and why said, before an interface shows or for a
 // parameter that isn't one.
 @(require_results)
-draggable :: proc(target: string, opts := Draggable_Params{}) -> Draggable {
+draggable :: proc(target: Anime_Targets, opts := Draggable_Params{}) -> Draggable {
+	buf: [32]u8
+	target := anime_selector(target, buf[:])
 	return Draggable(zgx_anime_draggable(raw_data(target), uint(len(target)), drag_params(opts), say_why, nil, nil))
 }
 // Lets go of a draggable's handle: it drags on while the interface shows.
