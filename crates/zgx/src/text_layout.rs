@@ -2361,7 +2361,8 @@ pub(crate) fn breaks_line(grapheme: &str) -> bool {
         .first()
         .is_some_and(|byte| ends_line(*byte))
 }
-/// Where `text`'s lines may break (UAX #14), as byte offsets: after each
+/// Where `text`'s lines may break (UAX #14, but between two printable ASCII
+/// characters Blink's: zgx-unicode-linebreak), as byte offsets: after each
 /// opportunity, and its end.
 pub fn break_opportunities(text: &str) -> impl Iterator<Item = usize> + '_ {
     unicode_linebreak::linebreaks(text).map(|(end, _)| end)
