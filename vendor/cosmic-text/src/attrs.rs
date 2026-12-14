@@ -886,6 +886,18 @@ impl AttrsList {
             || self.spans.iter().any(|(_, attrs)| attrs.padding_opt.is_some())
     }
 
+    /// zgx: whether the text at `index` is on a grid of cells (a
+    /// terminal's, `Attrs::cell_grid`), read where its attributes are held:
+    /// `get_span` copies them out.
+    #[inline]
+    pub(crate) fn on_grid(&self, index: usize) -> bool {
+        self.spans
+            .get(&index)
+            .unwrap_or(&self.defaults)
+            .padding_opt
+            .is_some_and(|padding| padding.cell().is_some())
+    }
+
     /// zgx: the defaults, borrowed (`defaults` copies them out).
     pub(crate) fn defaults_owned(&self) -> &AttrsOwned {
         &self.defaults

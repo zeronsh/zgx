@@ -4921,27 +4921,23 @@ mod tests {
         assert!(grown > 0);
     }
 
-    /// A face kerning a comma into the space after it (SF's ", ") has the
-    /// pair kerned in a paragraph laid out from its words and in one laid
-    /// out by cosmic-text's lines, as Blink shapes its runs whole: each word
-    /// after ", " 200 units nearer, the words before none.
-    #[test]
-    fn a_face_kerning_into_a_space_kerns_its_words_into_theirs() {
+    /// Each "a"'s x in `text`, a line of `family` (ZgxKernSpace or
+    /// ZgxKernBreak, the only face loaded) at 10 px, laid out from its words
+    /// and by cosmic-text's lines.
+    fn kerned_xs(family: &str, text: &str) -> (Vec<f32>, Vec<f32>) {
         let mut fonts = FontSystem::new();
-        fonts
-            .db_mut()
-            .load_font_data(include_bytes!("../tests/fonts/ZgxKernSpace.ttf").to_vec());
+        fonts.db_mut().load_font_data(match family {
+            "ZgxKernSpace" => include_bytes!("../tests/fonts/ZgxKernSpace.ttf").to_vec(),
+            _ => include_bytes!("../tests/fonts/ZgxKernBreak.ttf").to_vec(),
+        });
         let font = FontStyle {
-            family: "ZgxKernSpace".into(),
+            family: family.into(),
             ..FontStyle::default()
         };
         let size = 10.;
-        let text = "a, a a, a";
-        // Each "a"'s x: a 10, a comma 3 kerned 2 closer to a space 5.
-        let expected = [0., 16., 31., 47.];
         let xs = |glyphs: &mut dyn Iterator<Item = (f32, usize)>| -> Vec<f32> {
             glyphs
-                .filter(|&(_, start)| &text[start..start + 1] == "a")
+                .filter(|&(_, start)| text[start..].starts_with('a'))
                 .map(|(x, _)| x)
                 .collect()
         };
@@ -4956,7 +4952,6 @@ mod tests {
             .expect("a paragraph laid out from its words");
         laid.lay_out(None);
         let from_words = xs(&mut laid.lines[0].glyphs.iter().map(|g| (g.x, g.start)));
-        assert_eq!(from_words, expected, "laid out from its words");
         let mut buffer = cosmic_text::Buffer::new(&mut fonts, cosmic_text::Metrics::new(size, 14.));
         buffer.set_text(
             text,
@@ -4967,6 +4962,95 @@ mod tests {
         buffer.shape_until_scroll(&mut fonts, false);
         let run = buffer.layout_runs().next().expect("a line");
         let from_lines = xs(&mut run.glyphs.iter().map(|g| (g.x, g.start)));
+        (from_words, from_lines)
+    }
+
+    /// A face kerning a comma into the space after it (SF's ", ") has the
+    /// pair kerned in a paragraph laid out from its words and in one laid
+    /// out by cosmic-text's lines, as Blink shapes its runs whole: each word
+    /// after ", " 200 units nearer, the words before none.
+    #[test]
+    fn a_face_kerning_into_a_space_kerns_its_words_into_theirs() {
+        // Each "a"'s x: a 10, a comma 3 kerned 2 closer to a space 5.
+        let expected = vec![0., 16., 31., 47.];
+        let (from_words, from_lines) = kerned_xs("ZgxKernSpace", "a, a a, a");
+        assert_eq!(from_words, expected, "laid out from its words");
         assert_eq!(from_lines, expected, "laid out by cosmic-text's lines");
+    }
+
+    /// A face kerning its hyphen into the letter after it (DejaVu Sans's
+    /// "-B") has the pair kerned across the break after the hyphen, in a
+    /// paragraph laid out from its words and by cosmic-text's lines, as
+    /// Blink shapes the words between spaces whole: each "a" after a "-"
+    /// 150 units nearer.
+    #[test]
+    fn a_hyphen_kerns_into_the_word_after_it() {
+        // Each "a"'s x: a 10, a hyphen 4 kerned 1.5 closer to an "a", a
+        // space 5.
+        let expected = vec![0., 12.5, 27.5, 40.];
+        // In a face kerning into a space too, and in one kerning into none,
+        // whose words are looked at only where a break ends one; an en dash
+        // (three bytes) as a hyphen.
+        for family in ["ZgxKernSpace", "ZgxKernBreak"] {
+            for text in ["a-a a-a", "a\u{2013}a a\u{2013}a", "a\u{2013}a a-a"] {
+                let (from_words, from_lines) = kerned_xs(family, text);
+                assert_eq!(
+                    from_words, expected,
+                    "{family} {text:?} laid out from its words"
+                );
+                assert_eq!(
+                    from_lines, expected,
+                    "{family} {text:?} laid out by cosmic-text's lines"
+                );
+            }
+            // A run of hyphens breaks after its last, which kerns: 10 + 4
+            // + 4 less 1.5.
+            let (from_words, from_lines) = kerned_xs(family, "a--a");
+            assert_eq!(from_words, [0., 16.5], "{family} laid out from its words");
+            assert_eq!(
+                from_lines,
+                [0., 16.5],
+                "{family} laid out by cosmic-text's lines"
+            );
+        }
+    }
+
+    /// A word shaped alone ending in a break its face kerns into nothing
+    /// (ZgxKernComma's hyphen and en dash) leaves texts' words unlooked at
+    /// for one (`FontSystem::broken`): only a break its face kerns
+    /// (ZgxKernBreak's) has them shaped again with the word after it.
+    #[test]
+    fn only_a_break_its_face_kerns_has_words_looked_at_for_one() {
+        let faces: [(&str, &[u8], bool); 2] = [
+            (
+                "ZgxKernComma",
+                include_bytes!("../tests/fonts/ZgxKernComma.ttf"),
+                false,
+            ),
+            (
+                "ZgxKernBreak",
+                include_bytes!("../tests/fonts/ZgxKernBreak.ttf"),
+                true,
+            ),
+        ];
+        for (family, face, kerned) in faces {
+            let mut fonts = FontSystem::new();
+            fonts.db_mut().load_font_data(face.to_vec());
+            let font = FontStyle {
+                family: family.into(),
+                ..FontStyle::default()
+            };
+            let text = "a-a a\u{2013}a";
+            let runs = [words::Run {
+                end: text.len(),
+                font: &font,
+                size: 10.,
+                span: None,
+            }];
+            words::WordCache::default()
+                .words(&mut fonts, text, &runs, &font, 10., &mut Vec::new(), None)
+                .expect("a paragraph laid out from its words");
+            assert_eq!(fonts.broken(), kerned, "{family}");
+        }
     }
 }

@@ -25,6 +25,7 @@ unicode-segmentation = "1.12"
 # The script a fallback list is for (`font_cache::SystemFallback`); cosmic-text's, already in the tree.
 unicode-script = "0.5"
 rustc-hash = "2.1"
+memchr = "2.7"
 
 # Where autohinted faces' glyph styles are kept between launches
 # (autohint_styles.rs).
