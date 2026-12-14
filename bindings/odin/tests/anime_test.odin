@@ -539,3 +539,27 @@ an_animation_moves_what_holds_a_ref :: proc(t: ^testing.T) {
 	r, _ = ui.headless_bounds(h, "first card", 1)
 	testing.expect_value(t, r[2], 200)
 }
+
+@(test)
+an_animation_moves_a_number_state :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	volume := ui.state(0.0)
+	ui.mount(h, ui.text({"x"}))
+	a := ui.animate(volume, {{"value", 100}}, {duration = 100, ease = "linear"})
+	testing.expect(t, a != nil)
+	ui.wait(h, 50)
+	half := ui.get(volume)
+	testing.expectf(t, half > 20 && half < 80, "half way, got %v", half)
+	ui.wait(h, 100)
+	testing.expect_value(t, ui.get(volume), 100)
+	ui.release_animation(a)
+	// From where the app put it.
+	ui.set(volume, 10)
+	b := ui.animate(volume, {{"value", 20}}, {duration = 100, ease = "linear"})
+	ui.wait(h, 50)
+	testing.expectf(t, ui.get(volume) > 10 && ui.get(volume) < 20, "from 10, got %v", ui.get(volume))
+	ui.wait(h, 100)
+	testing.expect_value(t, ui.get(volume), 20)
+	ui.release_animation(b)
+}

@@ -305,4 +305,45 @@ pub(crate) enum Targets {
     /// An app's selectors (`#id`, `.class`, kinds, comma-separated).
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     Selectors(Rc<str>),
+    /// An app's number state (Odin's `Num`): a state target, as a script's.
+    #[cfg(feature = "native")]
+    Num(Rc<NumTarget>),
+}
+
+/// An app's number state seen as a script's state: a state of values kept
+/// equal to it both ways, made once as the animation is, so what animates
+/// it each frame is a script state's path, unchanged.
+#[cfg(feature = "native")]
+pub(crate) struct NumTarget {
+    pub shown: zgx::reactive::Signal<Value>,
+    _kept: [zgx::reactive::Effect; 2],
+}
+#[cfg(feature = "native")]
+impl NumTarget {
+    pub fn new(runtime: &zgx::reactive::Runtime, state: zgx::reactive::Signal<f64>) -> Rc<Self> {
+        let shown = runtime.signal(Value::Num(state.with_untracked(|n| *n)));
+        let (from, into) = (state.clone(), shown.clone());
+        let followed = runtime.effect(move || {
+            let n = from.get();
+            if !into.with_untracked(|v| matches!(v, Value::Num(m) if *m == n)) {
+                into.set(Value::Num(n));
+            }
+        });
+        let (from, into) = (shown.clone(), state);
+        let written = runtime.effect(move || {
+            let Some(n) = from.with(|v| match v {
+                Value::Num(n) => Some(*n),
+                _ => None,
+            }) else {
+                return;
+            };
+            if into.with_untracked(|m| *m != n) {
+                into.set(n);
+            }
+        });
+        Rc::new(Self {
+            shown,
+            _kept: [followed, written],
+        })
+    }
 }

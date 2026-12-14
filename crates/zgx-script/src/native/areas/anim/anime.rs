@@ -196,9 +196,9 @@ unsafe fn scrolls(element: &Element, raw: &RawNode, own: &[RawProp]) {
     }
 }
 
-/// `animate(targets, params)` for an app: what it animates found by
-/// `selectors` as it first plays (elements mount after the call).
-pub(crate) fn animate(selectors: &str, params: Tbl) -> Result<Rc<Clip>, String> {
+/// `animate(targets, params)` for an app: what it animates found as it
+/// first plays (elements mount after the call).
+pub(crate) fn animate(targets: Targets, params: Tbl) -> Result<Rc<Clip>, String> {
     let (engine, owner) = engine()?;
     let (params, scope) = scoped(&engine, params);
     let ctx = Ctx {
@@ -214,7 +214,6 @@ pub(crate) fn animate(selectors: &str, params: Tbl) -> Result<Rc<Clip>, String> 
         )
     };
     let autoplay = timing.autoplay;
-    let targets = Targets::Selectors(Rc::from(selectors));
     let snaps = ["x", "y", "translateX", "translateY"]
         .iter()
         .any(|key| params.has(key));
@@ -333,7 +332,7 @@ impl Animatable {
         }
         put(Rc::from(name), value);
         let clip = animate(
-            &self.selectors,
+            Targets::Selectors(self.selectors.clone()),
             Tbl::App(Rc::new(AppTable {
                 seq: Vec::new(),
                 keys,
@@ -619,7 +618,30 @@ unsafe fn param(v: &RawValue) -> P {
 pub unsafe fn animate_raw(targets: &str, params: *mut c_void) -> Result<*const c_void, String> {
     // SAFETY: the caller's.
     let table = unsafe { Box::from_raw(params.cast::<AppTable>()) };
-    let clip = animate(targets, Tbl::App(Rc::from(table)))?;
+    let clip = animate(
+        Targets::Selectors(Rc::from(targets)),
+        Tbl::App(Rc::from(table)),
+    )?;
+    Ok(Rc::into_raw(clip).cast())
+}
+/// `animate(state, params)` of a number state (anime animating a state's
+/// number), as [`animate_raw`].
+///
+/// # Safety
+/// `state` is a live `Signal<f64>`'s handle; `params` came from
+/// [`table_new`] (taken).
+#[doc(hidden)]
+pub unsafe fn animate_num_raw(
+    state: *const c_void,
+    params: *mut c_void,
+) -> Result<*const c_void, String> {
+    // SAFETY: the caller's.
+    let table = unsafe { Box::from_raw(params.cast::<AppTable>()) };
+    let shown = super::super::reactive::shown().ok_or("no interface shows yet")?;
+    // SAFETY: the caller's: a live state's handle, counted once more here.
+    let state = zgx::reactive::Signal::clone(&*unsafe { crate::native::lent::<f64>(state) });
+    let target = crate::anime::param::NumTarget::new(&shown.runtime, state);
+    let clip = animate(Targets::Num(target), Tbl::App(Rc::from(table)))?;
     Ok(Rc::into_raw(clip).cast())
 }
 /// `utils.set(targets, props)`.

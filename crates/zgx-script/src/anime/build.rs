@@ -892,6 +892,8 @@ pub(crate) fn stagger(v: &P, params: &Tbl) -> Result<Stagger, String> {
 pub(crate) fn targets(ctx: &Ctx, targets: &Targets) -> Result<Vec<Target>, String> {
     match targets {
         Targets::Lua(v) => v.resolve(ctx),
+        #[cfg(feature = "native")]
+        Targets::Num(n) => Ok(vec![Target::State(n.shown.clone())]),
         Targets::Selectors(s) => Ok(ctx
             .engine
             .elements

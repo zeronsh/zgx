@@ -78,6 +78,9 @@ void zgx_anime_put(zgx_anime_table *table, const uint8_t *key, size_t key_len, c
  * there (none before an interface shows). */
 bool zgx_anime_ready(void);
 const zgx_animation *zgx_animate(const uint8_t *targets, size_t len, zgx_anime_table *params, zgx_text_fn why, void *data, void *user);
+/* Animates a number state's value by `params` (its one property, `value`
+ * say, the number's), as anime.animate(state, …) does. */
+const zgx_animation *zgx_animate_num(const void *state, zgx_anime_table *params, zgx_text_fn why, void *data, void *user);
 /* Sets `props` (taken) now (anime.utils.set). */
 bool zgx_anime_set(const uint8_t *targets, size_t len, zgx_anime_table *props, zgx_text_fn why, void *data, void *user);
 enum {

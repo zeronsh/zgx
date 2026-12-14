@@ -80,11 +80,11 @@ pub unsafe extern "C" fn zgx_spring_stop(run: *const SpringRun) -> f64 {
 
 use zgx_script::native::areas::anim::anime::{
     ClipFn, Got, RawValue, ScopeFn, animatable_get, animatable_raw, animatable_release,
-    animatable_stop, animatable_to_raw, animate_raw, animation_do, animation_release,
-    animation_then, clean_animation, engine_do, label_at, scope_add_raw, scope_raw, scope_release,
-    scope_revert_raw, set_raw, spring_perceived, table_free, table_new, table_put,
-    timeline_add_raw, timeline_call_raw, timeline_label_raw, timeline_raw, timeline_remove_raw,
-    timeline_sync_raw, timer_raw,
+    animatable_stop, animatable_to_raw, animate_num_raw, animate_raw, animation_do,
+    animation_release, animation_then, clean_animation, engine_do, label_at, scope_add_raw,
+    scope_raw, scope_release, scope_revert_raw, set_raw, spring_perceived, table_free, table_new,
+    table_put, timeline_add_raw, timeline_call_raw, timeline_label_raw, timeline_raw,
+    timeline_remove_raw, timeline_sync_raw, timer_raw,
 };
 
 /// An empty table of animation parameters, for `zgx_anime_put` to fill and
@@ -154,6 +154,31 @@ pub unsafe extern "C" fn zgx_animate(
     let targets = unsafe { crate::text(targets, len) }.unwrap_or("");
     // SAFETY: the caller's.
     match unsafe { animate_raw(targets, params) } {
+        Ok(animation) => animation,
+        Err(e) => {
+            // SAFETY: the caller's.
+            unsafe { crate::media::told(why, data, user, &format!("ui.animate: {e}")) };
+            std::ptr::null()
+        }
+    }
+}
+
+/// Animates number state `state`'s value by `params` (taken; its one
+/// property, `value` say, the number's), as `anime.animate(state, …)`
+/// does: otherwise as [`zgx_animate`].
+///
+/// # Safety
+/// `state` is a live number state; otherwise as [`zgx_animate`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_animate_num(
+    state: *const c_void,
+    params: *mut c_void,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    // SAFETY: the caller's.
+    match unsafe { animate_num_raw(state, params) } {
         Ok(animation) => animation,
         Err(e) => {
             // SAFETY: the caller's.

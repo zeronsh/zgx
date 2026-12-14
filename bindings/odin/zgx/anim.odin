@@ -481,11 +481,23 @@ anime_selector :: proc(targets: Anime_Targets, buf: []u8) -> string {
 	return ""
 }
 
-// Animates the elements `targets` names by `props`: the animation, the
-// app's until `ui.release_animation` (it plays on without it). Nil, and
-// why said, before an interface shows or for a value that isn't one.
+// Animates the elements `targets` names by `props`, or a number state's
+// value (`{{"value", 100}}`: its one property): the animation, the app's
+// until `ui.release_animation` (it plays on without it). Nil, and why
+// said, before an interface shows or for a value that isn't one.
+//
+//	ui.animate(".card", {{"opacity", 1}}, {duration = 200})
+//	ui.animate(volume, {{"value", 0.8}}, {duration = 600, ease = "out(3)"})
+animate :: proc {
+	animate_elements,
+	animate_num,
+}
 @(require_results)
-animate :: proc(targets: Anime_Targets, props: []Anime_Prop, opts := Animate{}) -> Animation {
+animate_num :: proc(state: Num, props: []Anime_Prop, opts := Animate{}) -> Animation {
+	return Animation(zgx_animate_num(rawptr(state), anime_params(props, opts), say_why, nil, nil))
+}
+@(require_results)
+animate_elements :: proc(targets: Anime_Targets, props: []Anime_Prop, opts := Animate{}) -> Animation {
 	buf: [32]u8
 	targets := anime_selector(targets, buf[:])
 	return Animation(zgx_animate(raw_data(targets), uint(len(targets)), anime_params(props, opts), say_why, nil, nil))
