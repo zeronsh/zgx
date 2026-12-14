@@ -307,7 +307,12 @@ impl GridItem {
         // Clamp size by min and max width/height
         let Size { width, height } = Size { width, height }.maybe_clamp(min_size, max_size);
 
-        Size { width, height }
+        // zgx: and no smaller than its padding and border, as CSS sizes a box
+        // (its contribution to its tracks too).
+        Size {
+            width: width.map(|width| width.max(padding_border_size.width)),
+            height: height.map(|height| height.max(padding_border_size.height)),
+        }
     }
 
     /// Compute the available_space to be passed to the child sizing functions
