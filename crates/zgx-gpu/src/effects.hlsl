@@ -279,18 +279,18 @@ float4 fs_down(FragmentInput_fs_down fragmentinput_fs_down) : SV_Target0
     float _e85 = total_1;
     color = (_e84 / (_e85).xxxx);
     if ((v_1.border.x > 0.5)) {
-        float2 m = floor((v_1.shape.xy + ((v_1.position.xy - v_1.rect.xy) * v_1.shape.zw)));
+        float2 m = (v_1.shape.xy + ((v_1.position.xy - v_1.rect.xy) * v_1.shape.zw));
         float2 dims = float2(NagaDimensions2D(mask));
         if (all((m >= (0.0).xx))) {
             local_2 = all((m < dims));
         } else {
             local_2 = false;
         }
-        bool _e117 = local_2;
-        if (_e117) {
-            float4 _e118 = color;
-            float4 _e122 = mask.Load(int3(naga_f2i32(m), int(0)));
-            color = (_e118 * _e122.w);
+        bool _e116 = local_2;
+        if (_e116) {
+            float4 _e117 = color;
+            float4 _e122 = mask.SampleLevel(linear_, (m / dims), 0.0);
+            color = (_e117 * _e122.w);
         } else {
             color = (0.0).xxxx;
         }
