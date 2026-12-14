@@ -98,7 +98,9 @@ fn stationary_character_word_and_paragraph_selection_advance_without_reshaping()
         assert_eq!(later.anchor, initial.anchor);
         assert!(later.focus > initial.focus, "click unit {count}");
         if count == 2 {
-            assert_eq!(later.focus % 10, 4, "whole word edge");
+            // On Windows with the space after it.
+            let edge = if cfg!(windows) { 5 } else { 4 };
+            assert_eq!(later.focus % 10, edge, "whole word edge");
         }
         if count == 3 {
             assert_eq!(
