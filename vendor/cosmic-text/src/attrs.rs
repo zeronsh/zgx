@@ -588,7 +588,8 @@ impl<'a> Attrs<'a> {
     /// and hash.
     pub const fn strut(mut self, index: u16) -> Self {
         let kept = self.cache_key_flags.bits() & !CacheKeyFlags::STRUT.bits();
-        self.cache_key_flags = CacheKeyFlags::from_bits_retain(kept | (index as u32) << 16);
+        let index = (index as u32) << 16 & CacheKeyFlags::STRUT.bits();
+        self.cache_key_flags = CacheKeyFlags::from_bits_retain(kept | index);
         self
     }
 
