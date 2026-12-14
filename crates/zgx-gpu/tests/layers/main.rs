@@ -3,6 +3,8 @@
 //! listed here.
 #[path = "../blur_kept.rs"]
 mod blur_kept;
+#[path = "../colour_filters.rs"]
+mod colour_filters;
 #[path = "../colour_layers.rs"]
 mod colour_layers;
 #[path = "../keep_refused.rs"]
