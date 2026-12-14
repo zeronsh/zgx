@@ -846,6 +846,15 @@ impl Scene {
         set(&mut mapped.max_size.height, &sizes.max_height, down, None);
         true
     }
+    /// Its aspect ratio, if it has one, marked with this scene's scale
+    /// (`mark_ratio`): taffy sizes through it in Blink's layout units, 64ths
+    /// of a device pixel.
+    #[inline]
+    fn map_aspect_units(&self, mapped: &mut t::Style) {
+        if let Some(ratio) = mapped.aspect_ratio {
+            mapped.aspect_ratio = Some(taffy::geometry::mark_ratio(ratio, self.pixel_scale));
+        }
+    }
     /// Place `id` in its grid by name or line, if it has such a place.
     #[cold]
     #[inline(never)]
@@ -997,6 +1006,7 @@ impl Scene {
                     if scene.node(*child).style.layout_options.is_some() {
                         scene.map_size_calcs(*child, &mut mapped, bases);
                         scene.map_grid_place(*child, &mut mapped);
+                        scene.map_aspect_units(&mut mapped);
                     }
                     // A replaced box's own unsized drawing fills it, as
                     // where zgx lays it out (`drawing_fill`).
@@ -1063,6 +1073,7 @@ impl Scene {
         mapping_options.min_height = None;
         mapping_options.max_height = None;
         let mut mapped = style_with(&root_style, mapping_options, layout, false);
+        self.map_aspect_units(&mut mapped);
         if let Some(template) = self.grid_template(id) {
             grid_template(&mut mapped, template);
         }
@@ -1511,6 +1522,7 @@ impl Scene {
         if given.layout_options.is_some() {
             self.map_size_calcs(id, &mut now, cache.bases);
             self.map_grid_place(id, &mut now);
+            self.map_aspect_units(&mut now);
         }
         now.overflow = overflow(super::clips(&self.node(self.laid_out_as(id)).style));
         let display = held.style.layout_options.as_deref().and_then(|o| o.display);

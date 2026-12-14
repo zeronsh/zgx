@@ -60,10 +60,13 @@ fn check(rect: Rect, (x, y, w, h): (f32, f32, f32, f32), what: &str) {
 fn a_ratio_item_stretches_to_its_row_and_takes_its_width_from_it() {
     // The row is the first item's height (its column's width, through 1:1);
     // the second, 3:1, is as tall and three times as wide, past its column.
+    // Each height through a ratio is in 64ths, truncated, as Chrome's:
+    // 58.65625 for the column's 58.67, and the 3:1 item three of those.
     let r = laid_out(vec![div().aspect_ratio(1.), div().aspect_ratio(3.)]);
     let fr = 176. / 3.;
-    check(r[0], (0., 0., fr, fr), "1:1");
-    check(r[1], (fr + 4., 0., 3. * fr, fr), "3:1");
+    let tall = 58.65625;
+    check(r[0], (0., 0., fr, tall), "1:1");
+    check(r[1], (fr + 4., 0., 3. * tall, tall), "3:1");
 }
 
 #[test]

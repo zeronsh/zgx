@@ -150,7 +150,11 @@ where
         .maybe_clamp(node_min_size, node_max_size);
     let size = Size {
         width: clamped_size.width,
-        height: f32_max(clamped_size.height, aspect_ratio.map(|ratio| clamped_size.width / ratio).unwrap_or(0.0)),
+        // zgx: in 64ths, as Blink's (`across_ratio`).
+        height: f32_max(
+            clamped_size.height,
+            aspect_ratio.map(|ratio| crate::geometry::across_ratio(clamped_size.width, ratio, false)).unwrap_or(0.0),
+        ),
     };
     let size = size.maybe_max(padding_border.sum_axes().map(Some));
 

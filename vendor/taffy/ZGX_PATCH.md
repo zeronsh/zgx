@@ -115,6 +115,22 @@ caches as they were.
     and the ratio's height is the floor, so text taller than the ratio
     grows it rather than spilling out. Upstream fixed the ratio's height,
     and an absolute box passed it to its own layout as known.
+14. In `src/geometry.rs` (`across_ratio`), a size an aspect ratio gives is
+    in layout units, truncated, as Blink's: the ratio as two layout units
+    (`LayoutRatioFromSizeF`: exact where it is a whole number of 64ths,
+    otherwise its continued fraction), the size multiplied and divided in
+    them (`LayoutUnit::MulDiv`). A layout unit is a 64th of a device pixel,
+    as Blink lays out zoomed for the device's scale: zgx marks each ratio
+    with its scene's scale as it maps a style (`mark_ratio`, in the ratio's
+    3 lowest bits), so a size through it is arithmetic in line, reading no
+    thread-local and calling nothing (a call in `maybe_apply_aspect_ratio`
+    cost every entry of the grid and flexbox functions inlining it: +3.4M
+    instructions of a layout drag; a wider ratio type, +30M). An unmarked
+    ratio is a float, as upstream's. `maybe_apply_aspect_ratio`,
+    the leaf's height from a ratio (`src/compute/leaf.rs`) and items 10 and
+    11's ratios (`src/compute/flexbox.rs`) all go through it. 110 across at
+    3:1 was 36.67 tall where Chrome's is 36.65625 at 1x, so a column of
+    such boxes ended at a half pixel and painted a row more than Chrome's.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
@@ -125,9 +141,11 @@ refreshes every grid item's contribution before sizing its tracks again,
 sizes a stretched item of an aspect ratio from its cross size and passes no
 limit through a flex item's ratio, sizes an item's cross side from its
 flexed main size through its aspect ratio, gives an absolute box the room
-its insets leave, and keeps a ratio's box as tall as its content (the zgx
-tests are
+its insets leave, keeps a ratio's box as tall as its content, and sizes
+from ratios in Blink's layout units (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
+`advanced_layout.rs`'s `an_aspect_ratio_gives_its_size_in_sixty_fourths_as_chrome`
+and `an_aspect_ratio_gives_64ths_of_the_displays_pixels`,
 `viewports_within.rs`, `grid_tracks.rs`'s
 `a_min_content_grid_track_sizes_its_row_to_the_wrapped_height`,
 `a_grid_items_percentage_padding_counts_from_its_area_whatever_its_margins`,

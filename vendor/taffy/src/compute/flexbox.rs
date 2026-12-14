@@ -1,6 +1,6 @@
 //! Computes the [flexbox](https://css-tricks.com/snippets/css/a-guide-to-flexbox/) layout algorithm on [`TaffyTree`](crate::TaffyTree) according to the [spec](https://www.w3.org/TR/css-flexbox-1/)
 use crate::compute::common::alignment::compute_alignment_offset;
-use crate::geometry::{Line, Point, Rect, Size};
+use crate::geometry::{across_ratio, Line, Point, Rect, Size};
 use crate::style::{
     AlignContent, AlignItems, AlignSelf, AvailableSpace, FlexWrap, JustifyContent, LengthPercentageAuto, Overflow,
     Position,
@@ -626,7 +626,10 @@ fn automatic_min_through_ratio(
     overflow: Point<Overflow>,
     ratio: f32,
 ) -> Size<Option<f32>> {
-    let transferred = Size { width: min_size.height.map(|h| h * ratio), height: min_size.width.map(|w| w / ratio) };
+    let transferred = Size {
+        width: min_size.height.map(|h| across_ratio(h, ratio, true)),
+        height: min_size.width.map(|w| across_ratio(w, ratio, false)),
+    };
     let automatic = min_size.main(dir).is_none()
         && size.main(dir).is_none()
         && !overflow.main(dir).is_scroll_container();
@@ -652,7 +655,7 @@ fn stretched_ratio_basis(
         && child.size.cross(dir).is_none()
         && !constants.is_wrap
         && constants.node_inner_size.cross(dir).is_some())
-    .then(|| if dir.is_row() { cross * ratio } else { cross / ratio })
+    .then(|| across_ratio(cross, ratio, dir.is_row()))
 }
 
 /// Determine the available main and cross space for the flex items.
@@ -1464,7 +1467,7 @@ fn cross_through_ratio(tree: &mut impl LayoutFlexboxContainer, line: &mut FlexLi
         };
         let replaced = style.is_compressible_replaced();
         let main = child.target_size.main(constants.dir);
-        let through = if constants.is_row { main / ratio } else { main * ratio };
+        let through = across_ratio(main, ratio, !constants.is_row);
         let measured = child.hypothetical_inner_size.cross(constants.dir);
         let padding_border_sum = (child.padding + child.border).cross_axis_sum(constants.dir);
         let inner = if replaced { through } else { through.max(measured) }

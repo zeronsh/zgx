@@ -577,15 +577,81 @@ impl Size<Option<f32>> {
     ///   - If height is `Some` but width is `None`, then width is computed from height and aspect_ratio
     ///
     /// If aspect_ratio is `None` then this function simply returns self.
+    #[inline(always)]
     pub fn maybe_apply_aspect_ratio(self, aspect_ratio: Option<f32>) -> Size<Option<f32>> {
         match aspect_ratio {
             Some(ratio) => match (self.width, self.height) {
-                (Some(width), None) => Size { width: Some(width), height: Some(width / ratio) },
-                (None, Some(height)) => Size { width: Some(height * ratio), height: Some(height) },
+                (Some(width), None) => Size { width: Some(width), height: Some(across_ratio(width, ratio, false)) },
+                (None, Some(height)) => Size { width: Some(across_ratio(height, ratio, true)), height: Some(height) },
                 _ => self,
             },
             None => self,
         }
+    }
+}
+
+/// zgx: Blink's layout units in a point at each scale `mark_ratio` marks a
+/// ratio with (its 3 lowest bits): 64 for each device pixel in one, as
+/// Blink lays out where it zooms for the device's scale. 0: unmarked, a
+/// float ratio as upstream's.
+const RATIO_UNITS: [f64; 8] = [0., 64., 80., 96., 112., 128., 160., 192.];
+
+/// zgx: `ratio` (width over height) marked for sizes through it in Blink's
+/// layout units at `scale` device pixels a point (`across_ratio`): the
+/// scale in its 3 lowest bits, a change of 7 units in its last place at
+/// most (none for a ratio of a whole number of 64ths, whose low bits are
+/// clear). A scale it has no mark for (1x, 1.25x, 1.5x, 1.75x, 2x, 2.5x and
+/// 3x do; none, 0, lays out as 1x): unmarked. Marked as zgx maps a style,
+/// so that what a size through it costs in taffy's large layout functions,
+/// which inline it, is arithmetic, with no call to make room for.
+#[doc(hidden)]
+pub fn mark_ratio(ratio: f32, scale: f32) -> f32 {
+    let code = match scale {
+        s if s == 0. || s == 1. => 1,
+        s if s == 1.25 => 2,
+        s if s == 1.5 => 3,
+        s if s == 1.75 => 4,
+        s if s == 2. => 5,
+        s if s == 2.5 => 6,
+        s if s == 3. => 7,
+        _ => 0,
+    };
+    if !(ratio.is_finite() && ratio > 0.) {
+        return ratio;
+    }
+    f32::from_bits(ratio.to_bits() & !7 | code)
+}
+
+/// zgx: the size `ratio` gives along one axis from `size` along the other
+/// (the width from a height where `to_width`), as Blink takes it where zgx
+/// marked the ratio with its scale (`mark_ratio`): the size in whole layout
+/// units, through the ratio, truncated to one (`LayoutUnit::MulDiv`). A box
+/// 110 wide at 3:1 is 36.65625 tall in Chrome at 1x, not 36.67: a column of
+/// such boxes ends a 64th short of the half pixel it would round up from.
+/// Exact for a ratio of a whole number of 64ths (Blink's is then those
+/// 64ths); for another (Blink's a continued fraction within a millionth
+/// of it), a quotient within two millionths of a whole unit is on it.
+/// Calls nothing and cannot panic.
+#[inline(always)]
+pub(crate) fn across_ratio(size: f32, ratio: f32, to_width: bool) -> f32 {
+    let bits = ratio.to_bits();
+    let units = RATIO_UNITS[(bits & 7) as usize];
+    let ratio = f32::from_bits(bits & !7);
+    let at = size as f64 * units;
+    if units > 0. && at.abs() < i32::MAX as f64 {
+        // A size a float's error short of a whole unit is on it: 50 device
+        // pixels at 1.5x are 33.333332 points, 3199.9999 96ths.
+        let raw = (at + 0.01_f64.copysign(at)) as i64 as f64;
+        let wide = ratio as f64;
+        let exact = (wide * 64.) as i64 as f64 == wide * 64.;
+        let through = if to_width { raw * wide } else { raw / wide };
+        let slack = if exact { 0. } else { through * 2e-6 };
+        return ((through + slack) as i64 as f64 / units) as f32;
+    }
+    if to_width {
+        size * ratio
+    } else {
+        size / ratio
     }
 }
 

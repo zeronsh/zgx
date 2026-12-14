@@ -18354,6 +18354,7 @@ impl Scene {
             return;
         }
         self.pixel_scale = scale;
+        self.rescale_aspect_ratios();
         self.adjusts_fonts = self.languages || rounds_lines(scale);
         self.watch_kinds();
         // Which boxes lie off the new grid (`off_grid`), each node's.
@@ -18423,6 +18424,26 @@ impl Scene {
                     },
                 );
             }
+        }
+    }
+    /// Each box of an aspect ratio mapped again for layout and laid out
+    /// again: taffy sizes through a ratio in 64ths of a device pixel, the
+    /// scale marked on it as it's mapped (`mark_ratio`), which a new pixel
+    /// scale changes.
+    #[cold]
+    #[inline(never)]
+    fn rescale_aspect_ratios(&mut self) {
+        let ratios: Vec<NodeId> = self
+            .ids()
+            .filter(|id| {
+                let options = self.node(*id).style.layout_options.as_deref();
+                options.is_some_and(|options| options.aspect_ratio.is_some())
+            })
+            .collect();
+        for id in ratios {
+            let node = self.node_mut(id);
+            node.style_writes = node.style_writes.wrapping_add(1);
+            self.invalidate_layout(id);
         }
     }
     /// Box `id`'s border on device pixels at a new pixel scale, from the

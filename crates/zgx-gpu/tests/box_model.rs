@@ -1125,3 +1125,49 @@ fn a_sharp_shadow_covers_half_a_pixel_it_half_reaches() {
     assert_eq!(alpha(18, 70), 0);
     assert_eq!(alpha(121, 70), 0);
 }
+
+/// A column of boxes sized by their aspect ratios ends where Chrome's
+/// does: their heights in 64ths, truncated (36.65625 for 110 at 3:1), put
+/// its last box's bottom at 120.484 and its own at 125.484, both rounding
+/// down, where heights in floats ended them at the half pixel and painted
+/// a row more of each.
+#[test]
+fn aspect_ratio_boxes_end_on_chromes_pixel_rows() {
+    use zgx::compose::prelude::*;
+    let _gpu_fixture = gpu_fixture();
+    let frame = [200, 200, 200, 255];
+    let mut ui = zgx::widgets::Ui::new(SIZE as f32, SIZE as f32);
+    // Boxes on whole pixels, as a window's are.
+    ui.scene.borrow_mut().set_pixel_scale(1.);
+    ui.mount(
+        div().size(SIZE as f32, SIZE as f32).bg(color(WHITE)).child(
+            column()
+                .absolute()
+                .left(10.)
+                .top(10.)
+                .w(120.)
+                .p(5.)
+                .gap(4.)
+                .bg(color(frame))
+                .child(div().w(110.).aspect_ratio(4.).bg(color(DARK)))
+                .child(div().w(50.).aspect_ratio(1.5).bg(color(DARK)))
+                .child(div().w(110.).aspect_ratio(3.).bg(color(RED))),
+        ),
+    );
+    ui.prepare_frame();
+    for (direct, mut gpu) in renderers() {
+        let pixels = render(&mut gpu, &mut ui.scene.borrow_mut());
+        assert_eq!(pixel(&pixels, 60, 119), RED, "direct {direct}");
+        assert_eq!(
+            pixel(&pixels, 60, 120),
+            frame,
+            "direct {direct}: the last box's bottom"
+        );
+        assert_eq!(pixel(&pixels, 60, 124), frame, "direct {direct}");
+        assert_eq!(
+            pixel(&pixels, 60, 125),
+            WHITE,
+            "direct {direct}: the column's bottom"
+        );
+    }
+}

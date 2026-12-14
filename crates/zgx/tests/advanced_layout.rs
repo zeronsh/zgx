@@ -553,3 +553,96 @@ fn an_accepted_grid_span_does_not_panic_in_layout() {
         );
     }
 }
+/// A size an aspect ratio gives is in 64ths, truncated, as Chrome's
+/// (`LayoutUnit::MulDiv` on Blink's ratio in layout units): 110 across at
+/// 3:1 is 36.65625 tall, not 36.67, and 50 across at 1.5 is 33.328125; a
+/// ratio no whole number of 64ths (2.35) goes through its continued
+/// fraction (47:20). From a height, the width the same way.
+#[test]
+fn an_aspect_ratio_gives_its_size_in_sixty_fourths_as_chrome() {
+    let mut ui = Ui::new(400., 300.);
+    let view = ui.mount(
+        column()
+            .w(120.)
+            .p(5.)
+            .gap(4.)
+            .child(div().id("quarter").w(110.).aspect_ratio(4.))
+            .child(div().id("fixed").w(50.).aspect_ratio(1.5))
+            .child(div().id("third").w(110.).aspect_ratio(3.))
+            .child(div().id("decimal").w(50.).aspect_ratio(2.35))
+            .child(
+                div()
+                    .id("tall")
+                    .h(50.)
+                    .w_auto()
+                    .align_self(Align::Start)
+                    .aspect_ratio(1. / 3.),
+            )
+            .child(div().id("stretched").aspect_ratio(3.)),
+    );
+    ui.prepare_frame();
+    let exact = |id: &str, width: f32, height: f32| {
+        let b = bounds(&ui, &view, id);
+        assert_eq!((b.width, b.height), (width, height), "{id}");
+    };
+    exact("quarter", 110., 27.5);
+    exact("fixed", 50., 33.328125);
+    exact("third", 110., 36.65625);
+    exact("decimal", 50., 21.265625);
+    exact("tall", 16.65625, 50.);
+    exact("stretched", 110., 36.65625);
+}
+/// At a display's scale the 64ths are of its device pixels, as Chrome lays
+/// out zoomed for it: a `1fr 2fr` grid 180 wide (gap 4) gives a square its
+/// first column, 58.67, and Chrome makes it 58.65625 tall at 1x, 88 device
+/// pixels at 1.5x and 117.328125 at 2x.
+#[test]
+fn an_aspect_ratio_gives_64ths_of_the_displays_pixels() {
+    for (scale, height) in [(1., 58.65625), (1.5, 88. / 1.5), (2., 117.328125 / 2.)] {
+        let mut ui = Ui::new(400., 300.);
+        ui.scene.borrow_mut().set_pixel_scale(scale);
+        let tracks: zgx::grid_tracks::GridTracks = "1fr 2fr".parse().unwrap();
+        let view = ui.mount(
+            column().child(
+                div()
+                    .grid()
+                    .w(180.)
+                    .gap(4.)
+                    .grid_template_columns(tracks)
+                    .child(div().id("square").aspect_ratio(1.)),
+            ),
+        );
+        ui.prepare_frame();
+        let b = bounds(&ui, &view, "square");
+        assert_eq!(b.height, height, "{scale}x: {b:?}");
+    }
+}
+#[test]
+fn an_aspect_ratio_follows_a_new_pixel_scale() {
+    // Laid out at 1x, then moved to displays of other scales: the ratio's
+    // layout units are each display's, not those it was first mapped in.
+    let mut ui = Ui::new(400., 300.);
+    ui.scene.borrow_mut().set_pixel_scale(1.);
+    let tracks: zgx::grid_tracks::GridTracks = "1fr 2fr".parse().unwrap();
+    let view = ui.mount(
+        column().child(
+            div()
+                .grid()
+                .w(180.)
+                .gap(4.)
+                .grid_template_columns(tracks)
+                .child(div().id("square").aspect_ratio(1.)),
+        ),
+    );
+    for (scale, height) in [
+        (1., 58.65625),
+        (1.5, 88. / 1.5),
+        (2., 117.328125 / 2.),
+        (1., 58.65625),
+    ] {
+        ui.scene.borrow_mut().set_pixel_scale(scale);
+        ui.prepare_frame();
+        let b = bounds(&ui, &view, "square");
+        assert_eq!(b.height, height, "{scale}x: {b:?}");
+    }
+}
