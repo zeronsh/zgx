@@ -685,6 +685,13 @@ the same bytes on 2.6 million masks (twelve faces, hinted and not, slanted,
 at six subpixel places, 4 to 424 px) for 19% fewer instructions at text
 sizes.
 
+On macOS the same fill takes a synthetic bold glyph (`FAKE_BOLD`), not
+kept: Chrome strokes Core Text's path for it and fills it with Skia
+(`fGenerateImageFromPath`), with neither font smoothing's dilation nor a
+mask gamma, where its other glyphs are Core Text's drawing (`skia_fills`).
+zeno's coverage left Geist's 24 px bold "4" with 38 along its bar's top
+row, Chrome's 64.
+
 ## COLRv1 colour glyphs (`colr-v1`)
 
 With the `colr-v1` feature, a glyph of a colour font with a COLRv1 paint
