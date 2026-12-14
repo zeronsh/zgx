@@ -6,8 +6,8 @@
 //!
 //! Kinds `3 * kind::AREA..`, properties `0xF000 + 3 * 0x100..`: this
 //! area's own, so it grows without touching another's.
-use super::{Area, Made, first_extra, first_kind};
 use super::containers::WhenFn;
+use super::{Area, Made, first_extra, first_kind};
 use crate::native::{
     Called, RawNode, RawProp, RowFn, StyleFn, Tree, called, given_text, held, str_of, tag,
 };
