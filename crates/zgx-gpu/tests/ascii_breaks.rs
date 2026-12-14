@@ -5,7 +5,6 @@
 //! at each of its slashes where Chrome kept it whole. Its line-break tables
 //! (zgx-unicode-linebreak) now hold Blink's, and a word new to the shape
 //! cache is shaped in UAX #14's pieces, as it was.
-use std::sync::Arc;
 use zgx::text_layout::{FontFamily, FontStyle};
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -51,9 +50,9 @@ fn a_path_moves_to_the_next_line_whole() {
         ..Default::default()
     };
     // Room for "xx path/" but not "xx path/to".
-    let head: Arc<str> = "xx path/".into();
+    let head: zgx::TextStr = "xx path/".into();
     let (width, _) = cache.measure_plain(&mut fonts, &head, 13., &font, None);
-    let text: Arc<str> = "xx path/to".into();
+    let text: zgx::TextStr = "xx path/to".into();
     let (places, ..) = zgx_gpu::plain_glyph_places(
         &mut fonts,
         &mut cache,
