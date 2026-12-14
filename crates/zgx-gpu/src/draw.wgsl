@@ -107,6 +107,15 @@ fn shadow_outside(v:Out)->f32 {
  let radii=select(vec4(v.shape.x),v.border-vec4(spread),v.border>vec4f());
  return 1.-rounded(box,radii,0.,v.point);
 }
+// A box blurred by a Gaussian of `sigma` covers 0.5·erfc(d/(sigma·√2)) at
+// signed distance d, half at its edge (not full: that read as a hard, dark
+// band), with Winitzki's erf (within about 1e-4; `decoration::shadow_coverage`).
+fn edge_blur(d:f32, sigma:f32)->f32 {
+ let x=d/(sigma*1.41421356);
+ let x2=x*x;
+ let e=sign(x)*sqrt(1.-exp(-x2*(1.27323954+0.147*x2)/(1.+0.147*x2)));
+ return 0.5-0.5*e;
+}
 fn shade(input:Out)->vec4<f32> { return shade_texel(input,vec4f(),false,true); }
 // Where `at` (a pixel's centre, device pixels) lies from the middle of
 // `box` (logical), in logical units: the box's middle on a 64th of a device
@@ -136,16 +145,22 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool, tiles:bool)->vec4<f32
    let q=abs(c)-(v.fade.zw*0.5-vec2(radius));
    // A box shadow (`shape.z` its sigma) with corner tiles (`shape.y`, their
    // side in texels less one, `options.xy` their place, negated: lib.rs's
-   // `shadow_tile`): its box blurred, as
-   // Chrome's is, read from the pixel's corner's tile in the atlas
-   // (`decoration::shadow_tile`, in 65,535ths: high byte in alpha, low in
-   // green). A tile spans four sigmas outside its corner's two sides to its
-   // radius and four sigmas in, read bilinear; clamped to it, a pixel
-   // farther along a side reads that side's blur, and one farther in, the
-   // whole cover. Only for a box wide and tall enough that no farther side
-   // or other corner reaches into a tile (`decoration::shadow_tile_side`);
-   // `decoration::shadow_tiled` reads the same.
-   if tiles && v.shape.y>0. && v.shape.z>0. && v.shape.w<1.5 {color.a*=shadow_outside(v)*dot(textureSampleLevel(atlas,tex_sampler,(vec2(f32(right),f32(bottom))*(v.shape.y+1.)+saturate((vec2(radius+4.*v.shape.z)-q)/(radius+8.*v.shape.z))*v.shape.y-v.options.xy)/vec2<f32>(textureDimensions(atlas)),0.).ag,vec2(.99610895,.0038910506));} else {
+   // `shadow_tile`): its box blurred, as Chrome's is: its distance's blur
+   // (`edge_blur`) and what that leaves out, read from the pixel's corner's
+   // tile in the atlas (`decoration::shadow_tile`, in 65,535ths a half up:
+   // high byte in alpha, low in green). A tile spans four sigmas outside its
+   // corner's two sides to its radius and four sigmas in, read bilinear;
+   // clamped to it, a pixel farther along a side reads that side's (none).
+   // A box too small for a corner's tile alone reads its own
+   // (`decoration::shadow_tile_whole`); `decoration::shadow_tiled` reads the
+   // same.
+   if tiles && v.shape.y>0. && v.shape.z>0. && v.shape.w<1.5 {
+     let held=dot(textureSampleLevel(atlas,tex_sampler,(vec2(f32(right),f32(bottom))*(v.shape.y+1.)+saturate((vec2(radius+4.*v.shape.z)-q)/(radius+8.*v.shape.z))*v.shape.y-v.options.xy)/vec2<f32>(textureDimensions(atlas)),0.).ag,vec2(.99610895,.0038910506));
+     // (None added where the tile holds its cover, `options.w` 2:
+     // `decoration::shadow_tile_holds_cover`.)
+     let d=length(max(q,vec2f()))+min(max(q.x,q.y),0.)-radius;
+     color.a*=shadow_outside(v)*saturate(held+select(edge_blur(d,v.shape.z)-.5,0.,v.options.w>1.5));
+   } else {
    let outside=max(q,vec2f());
    let reach=length(outside);
    let distance=reach+min(max(q.x,q.y),0.)-radius;
@@ -187,13 +202,9 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool, tiles:bool)->vec4<f32
      // its box, as CSS's (`shadow_outside`), but a continuous corner's, not
      // CSS's, under it too.
      if v.shape.w<1.5 {color.a*=shadow_outside(v);}
-     // The box blurred covers 0.5·erfc(d/(sigma·√2)) at signed distance d,
-     // half at its edge (not full: that read as a hard, dark band): exact
-     // along a side, but not round a rounded corner.
-     let x=distance/(v.shape.z*1.41421356);
-     let x2=x*x;
-     let e=sign(x)*sqrt(1.-exp(-x2*(1.27323954+0.147*x2)/(1.+0.147*x2)));
-     color.a*=0.5-0.5*e;
+     // Its distance's blur alone: exact along a side, not round a rounded
+     // corner (a tile's, above, is).
+     color.a*=edge_blur(distance,v.shape.z);
    }
    // A square box's corner on whole pixels is covered as its edges are:
    // `fwidth` (the slopes' sum) adds both axes' there when the pixel's 2×2
