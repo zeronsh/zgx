@@ -150,6 +150,15 @@ fn column_sized_by_children(node: &Node) -> bool {
         && style.justify == Justify::Start
         && style.align != Align::Baseline
 }
+/// Whether a node of `style` is out of its parent's layout (`display:
+/// none`): no item of a row or column, no gap.
+#[inline]
+fn out_of_layout(style: &Style) -> bool {
+    style
+        .layout_options
+        .as_deref()
+        .is_some_and(|options| options.display == Some(crate::layout::Display::None))
+}
 /// The room `kind`'s border takes of a column's layout.
 fn column_border(kind: &NodeKind) -> Insets {
     match kind {
@@ -17360,6 +17369,51 @@ impl Scene {
         self.store_measurement(id, constraints, size, children);
         size
     }
+    /// `measure_advanced` for a row, column or overlay that is taffy's only
+    /// for children out of layout (`display: none`, as an empty region
+    /// is: `advanced_for_hidden`): measured as zgx lays one out
+    /// (`measured`, without them meanwhile, as `measure_flat` measures),
+    /// then each laid out hidden at no size where taffy puts it, its place
+    /// added last. A row holding a `show` showing nothing was taffy's, its
+    /// text measured for its content sizes too (8% of a library's scroll).
+    /// `None` for a node taffy lays out for more.
+    #[cold]
+    #[inline(never)]
+    fn measure_unhidden(&mut self, id: NodeId, constraints: Constraints) -> Option<(f32, f32)> {
+        if !self.advanced_for_hidden(id) {
+            return None;
+        }
+        let own = self.children_raw(self.node(id)).clone();
+        let (hidden, shown): (Vec<NodeId>, Vec<NodeId>) = own.iter().partition(|child| {
+            let style = &self.node(**child).style;
+            !style.absolute && out_of_layout(style)
+        });
+        let node = self.node_mut(id);
+        let own = std::mem::replace(node.children.get_mut(), shown);
+        let mut inner = constraints;
+        let size = self.measured(id, &mut inner, true);
+        *self.node_mut(id).children.get_mut() = own;
+        let (inner_w, inner_h) = size;
+        let placed: Vec<ChildPlacement> = hidden
+            .into_iter()
+            .map(|child| {
+                let hidden = Constraints {
+                    width: Some(0.),
+                    height: Some(0.),
+                    percent_width: Some(inner_w.max(0.)),
+                    percent_height: Some(inner_h.max(0.)),
+                    force_width: Some(0.),
+                    force_height: Some(0.),
+                };
+                self.measure_hidden(child, hidden);
+                (child, Rect::default(), hidden)
+            })
+            .collect();
+        if let Some(measurement) = self.node_mut(id).measurement.as_mut() {
+            measurement.children.extend(placed);
+        }
+        Some(size)
+    }
     /// `measure_uncached` for a column, row or grid some of whose children
     /// lay theirs out in their place (`set_display_contents`): measured
     /// through `measured` (its one copy of `measure_uncached` stays the hot
@@ -17389,14 +17443,21 @@ impl Scene {
         let advanced = node.advanced_layout.is_some();
         if let Some(mut measurement) = node.measurement.take() {
             let placed = std::mem::take(&mut measurement.children);
-            // A column or row places its absolute children after the rest;
-            // taffy, all in order.
+            // A column or row places its absolute children after the rest,
+            // and those out of layout last (`measure_unhidden`); taffy, all in
+            // order.
             let split = match advanced {
-                true => placed.len(),
-                false => placed
-                    .iter()
-                    .filter(|(child, ..)| !self.node(*child).style.absolute)
-                    .count(),
+                true => [placed.len(); 2],
+                false => {
+                    let out = |child: &NodeId| {
+                        let style = &self.node(*child).style;
+                        (style.absolute, !style.absolute && out_of_layout(style))
+                    };
+                    let absolute = placed.iter().filter(|(child, ..)| out(child).0).count();
+                    let hidden = placed.iter().filter(|(child, ..)| out(child).1).count();
+                    let flow = placed.len() - absolute - hidden;
+                    [flow, flow + absolute]
+                }
             };
             let inner = (measurement.size.0.max(0.), measurement.size.1.max(0.));
             measurement.children = self.fold_flat(id, placed, split, inner);
