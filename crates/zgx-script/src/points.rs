@@ -51,7 +51,7 @@ impl Selectable {
 
 /// What a mount point gives its element's text to read: the entries at it
 /// now, followed (`mount_point`).
-pub(crate) type Entries = Rc<dyn Fn() -> Vec<Rc<HookContribution>>>;
+pub(crate) type Entries = Rc<dyn Fn() -> Rc<[Rc<HookContribution>]>>;
 pub(crate) type Filtering = Rc<std::cell::RefCell<Option<Entries>>>;
 
 /// `value` through the filters of `what` among `entries`, in order: a
@@ -140,7 +140,7 @@ fn props_filtered(element: View, entries: &Entries, own: Own) -> View {
     let styles_of = entries.clone();
     let element = element.more_style(move |written, out| {
         let mut values: Vec<(crate::node::Prop, Value)> = Vec::new();
-        for hook in styles_of() {
+        for hook in styles_of().iter() {
             let Adds::Filters(filters) = &hook.adds else {
                 continue;
             };
@@ -162,7 +162,7 @@ fn props_filtered(element: View, entries: &Entries, own: Own) -> View {
                 let value = std::mem::replace(&mut values[at].1, Value::Nil);
                 values[at].1 = match f {
                     FilterFn::Rust(f) => f(value),
-                    FilterFn::Lua(_) => crate::registry::script_filter(&hook, f, value),
+                    FilterFn::Lua(_) => crate::registry::script_filter(hook, f, value),
                 };
             }
         }
@@ -238,7 +238,7 @@ fn props_filtered(element: View, entries: &Entries, own: Own) -> View {
             let (here, of) = (here.clone(), events_of.clone());
             watching = Some(runtime.effect(move || {
                 let entries = of();
-                *here.borrow_mut() = (handler_bits(&entries), Rc::from(entries));
+                *here.borrow_mut() = (handler_bits(&entries), entries);
             }));
         }
         let entries = {
@@ -571,6 +571,12 @@ pub(crate) fn host_built(build: &Rc<dyn Fn() -> View>, applied: Rc<Applied>) -> 
 /// is made once), and the replacement; and if it takes children
 /// (`inside`, and an element that holds them), what they add as its first
 /// and last child, its own children kept as they come and go.
+///
+/// One keyed region holds what goes before and after it (`Slot`), and
+/// the element (in a box that hides it) and what is in its place a box in
+/// a region of its own (`wrapped`): a point adds seven nodes (the three
+/// regions, the two boxes, and the first and last child's regions), and
+/// reads its entries once as they change (`followed`).
 pub(crate) fn mount_point(
     element: View,
     at: Rc<Selectable>,
@@ -578,94 +584,34 @@ pub(crate) fn mount_point(
     inside: bool,
 ) -> View {
     component(move |cx| {
-        // One signal per key its element has, and the one for the rest;
-        // while the runtime has no registry, the one telling it was made
-        // (a tree built before its first owner).
-        let mut keys: Vec<String> = Vec::new();
-        keys.extend(at.id.as_ref().map(|id| format!("#{id}")));
-        keys.extend(at.hook.as_ref().map(|hook| format!("hook:{hook}")));
-        keys.push(String::new());
         // The path it is built on: none in the app's own view.
         let applied = cx.try_service::<AppliedHere>().map(|here| here.0.clone());
         let at = classed(at.clone(), applied.as_deref(), &cx.runtime());
-        let runtime = cx.runtime().downgrade();
-        let entries: Entries = {
-            let (at, applied) = (at.clone(), applied.clone());
-            Rc::new(move || -> Vec<Rc<HookContribution>> {
-                let Some(runtime) = runtime.upgrade() else {
-                    return Vec::new();
-                };
-                let Some(registry) = Registry::existing(&runtime) else {
-                    crate::registry::made_signal(&runtime).get();
-                    return Vec::new();
-                };
-                for key in &keys {
-                    registry.native_signal(&runtime, key).get();
-                }
-                registry.native_at(&at, applied.as_deref())
-            })
-        };
+        let entries = followed(cx, at.clone(), applied.clone());
         // Its text reads them as it mounts, after this.
         if let Some(filtering) = &filtering {
             *filtering.borrow_mut() = Some(entries.clone());
         }
         let element = native_filtered(element, &entries, &at, cx.runtime().downgrade());
-        let placed = |place: Place| {
-            let (keys_of, built_of, applied) = (entries.clone(), entries.clone(), applied.clone());
-            zgx::compose::keyed(
-                move || {
-                    let entries = keys_of();
-                    // Of what goes in its place, the last in the registry's
-                    // order: a removal shows nothing.
-                    if place == Place::Replace {
-                        return entries
-                            .iter()
-                            .rev()
-                            .find(|hook| hook.in_place().is_some())
-                            .filter(|hook| hook.placed(Place::Replace).is_some())
-                            .map(Keyed::of)
-                            .into_iter()
-                            .collect();
-                    }
-                    entries
-                        .iter()
-                        .filter(|hook| hook.placed(place).is_some())
-                        .map(Keyed::of)
-                        .collect::<Vec<Keyed>>()
-                },
-                move |key, cx| {
-                    let entries = built_of();
-                    let hook = entries.iter().find(|hook| Keyed::of(hook) == key);
-                    match hook.and_then(|hook| Some((hook, hook.placed(place)?))) {
-                        Some((hook, Piece::Built(build))) => {
-                            host_built(build, Applied::inside(applied.as_ref(), hook))
-                        }
-                        // A script owner's node, built in its own host.
-                        Some((hook, Piece::Node(_))) => crate::registry::script_piece(
-                            &cx.runtime(),
-                            hook,
-                            Applied::inside(applied.as_ref(), hook),
-                        )
-                        .unwrap_or_else(|| div().hidden()),
-                        _ => div().hidden(),
-                    }
-                },
-            )
-            .display_contents()
-        };
         let element = match inside && element.holds_children() {
             true => element
-                .first_child(placed(Place::Prepend))
-                .child(placed(Place::Append)),
+                .first_child(placed(Place::Prepend, &entries, &applied))
+                .child(placed(Place::Append, &entries, &applied)),
             false => element,
         };
-        let replaced = entries.clone();
-        // In its place while shown (`display_contents` set by the style,
-        // which `hidden` would not override).
+        // Where the element mounted, for it to move into wraps as they
+        // come (`compose::portable_adopting`: portable from its first
+        // move, nothing before).
         let held_at: Rc<std::cell::Cell<Option<zgx::scene::NodeId>>> = Rc::default();
+        // What wraps it holds what is in its place too: the element (or
+        // what replaces it), then the wraps, as in a script's tree.
+        // In its place while shown, hidden while one replaces or removes
+        // it, or filters it hidden (`display_contents` set by the style,
+        // which `hidden` would not override).
+        let gone_of = entries.clone();
         let held = div().child(element).reactive_style(move || {
             let styles = zgx::style::Styles::new();
-            let entries = replaced();
+            let entries = gone_of();
             let gone = entries.iter().any(|hook| hook.in_place().is_some())
                 || filtered(&entries, Filtered::Hidden, crate::Value::Bool(false))
                     == crate::Value::Bool(true);
@@ -674,29 +620,175 @@ pub(crate) fn mount_point(
                 false => styles.display_contents(),
             }
         });
-        // What wraps it holds what is in its place too: the element (or
-        // what replaces it), then the wraps, as in a script's tree.
-        let base = {
+        let element = {
             let at = held_at.clone();
             div()
                 .display_contents()
                 .child(held)
-                .child(placed(Place::Replace))
+                .child(placed(Place::Replace, &entries, &applied))
                 .on_mount(move |handle| at.set(Some(handle.node())))
         };
-        div()
-            .display_contents()
-            .child(placed(Place::Before))
-            .child(wrapped(base, held_at, entries.clone(), applied.clone()))
-            .child(placed(Place::After))
+        let mut core = Some(wrapped(element, held_at, entries.clone(), applied.clone()));
+        // Before and after it, each entry's view by key; it, built once.
+        let (keys_of, built_of) = (entries.clone(), entries);
+        zgx::compose::keyed(
+            move || {
+                let entries = keys_of();
+                let at = |place: Place| {
+                    entries
+                        .iter()
+                        .filter(move |hook| hook.placed(place).is_some())
+                        .map(Keyed::of)
+                };
+                let mut slots: Vec<Slot> = at(Place::Before).map(Slot::Before).collect();
+                slots.push(Slot::Element);
+                slots.extend(at(Place::After).map(Slot::After));
+                slots
+            },
+            move |slot, cx| {
+                let (key, place) = match slot {
+                    Slot::Before(hook) => (hook, Place::Before),
+                    Slot::After(hook) => (hook, Place::After),
+                    // Built once: its key never changes.
+                    Slot::Element => return core.take().unwrap_or_else(div),
+                };
+                piece(&built_of(), &key, place, &applied, cx)
+            },
+        )
+        .display_contents()
     })
 }
 
-/// A native tree's element (`held`, made once, mounted at `held_at`) inside
-/// what owners wrap it in at its mount point, the lowest priority
-/// innermost: as wraps come and go they are built again and the element
-/// moves into them, its state kept (`compose::portable_adopting`: portable
-/// from its first move, nothing before).
+/// What a mount point's outer region shows, in order: what each entry adds
+/// before it; the element, in what wraps it (`wrapped`), built once; what
+/// each entry adds after it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Slot {
+    Before(Keyed),
+    Element,
+    After(Keyed),
+}
+
+/// Of what goes in an element's place, the last in the registry's order:
+/// a removal shows nothing.
+fn replacing(entries: &[Rc<HookContribution>]) -> Option<Keyed> {
+    entries
+        .iter()
+        .rev()
+        .find(|hook| hook.in_place().is_some())
+        .filter(|hook| hook.placed(Place::Replace).is_some())
+        .map(Keyed::of)
+}
+
+/// What entry `key` adds at `place`, built on the path `applied`.
+fn piece(
+    entries: &[Rc<HookContribution>],
+    key: &Keyed,
+    place: Place,
+    applied: &Option<Rc<Applied>>,
+    cx: &mut zgx::compose::Context,
+) -> View {
+    let hook = entries.iter().find(|hook| Keyed::of(hook) == *key);
+    match hook.and_then(|hook| Some((hook, hook.placed(place)?))) {
+        Some((hook, Piece::Built(build))) => {
+            host_built(build, Applied::inside(applied.as_ref(), hook))
+        }
+        // A script owner's node, built in its own host.
+        Some((hook, Piece::Node(_))) => crate::registry::script_piece(
+            &cx.runtime(),
+            hook,
+            Applied::inside(applied.as_ref(), hook),
+        )
+        .unwrap_or_else(|| div().hidden()),
+        _ => div().hidden(),
+    }
+}
+
+/// What entries add at `place` of a mount point (its first or last child,
+/// or in its place inside wraps), each kept by key.
+fn placed(place: Place, entries: &Entries, applied: &Option<Rc<Applied>>) -> View {
+    let (keys_of, built_of, applied) = (entries.clone(), entries.clone(), applied.clone());
+    zgx::compose::keyed(
+        move || {
+            let entries = keys_of();
+            if place == Place::Replace {
+                return replacing(&entries).into_iter().collect();
+            }
+            entries
+                .iter()
+                .filter(|hook| hook.placed(place).is_some())
+                .map(Keyed::of)
+                .collect::<Vec<Keyed>>()
+        },
+        move |key, cx| piece(&built_of(), &key, place, &applied, cx),
+    )
+    .display_contents()
+}
+
+/// The entries at a mount point (`at`, built on `applied`), looked up once
+/// as it mounts and again only as the registry tells one of its keys
+/// changed, kept while it is mounted: what reads them (its places, its
+/// props' filters, its wraps) reads that one list and follows it, changed
+/// only when its entries are, where each read looked them up again.
+fn followed(
+    cx: &mut zgx::compose::Context,
+    at: Rc<Selectable>,
+    applied: Option<Rc<Applied>>,
+) -> Entries {
+    // One signal per key its element has, and the one for the rest;
+    // while the runtime has no registry, the one telling it was made
+    // (a tree built before its first owner).
+    let mut keys: Vec<String> = Vec::new();
+    keys.extend(at.id.as_ref().map(|id| format!("#{id}")));
+    keys.extend(at.hook.as_ref().map(|hook| format!("hook:{hook}")));
+    keys.push(String::new());
+    let runtime = cx.runtime();
+    let here = runtime.signal(Same(Rc::from([])));
+    let weak = runtime.downgrade();
+    // The keys' signals, found once the registry is there (each is kept
+    // by it as it is made: never another for one key).
+    let mut told: Vec<zgx::reactive::Signal<u32>> = Vec::new();
+    let writes = here.clone();
+    let follows = runtime.effect_now(move || {
+        let Some(runtime) = weak.upgrade() else {
+            return;
+        };
+        let Some(registry) = Registry::existing(&runtime) else {
+            crate::registry::made_signal(&runtime).get();
+            return;
+        };
+        if told.is_empty() {
+            told.extend(keys.iter().map(|key| registry.native_signal(&runtime, key)));
+        }
+        for signal in &told {
+            signal.get();
+        }
+        let now = registry.native_at(&at, applied.as_deref());
+        writes.set(Same(now.into()));
+    });
+    cx.retain(follows);
+    Rc::new(move || here.with(|here| here.0.clone()))
+}
+/// A mount point's entries as it follows them: the same while each is the
+/// same entry, in the same order.
+struct Same(Rc<[Rc<HookContribution>]>);
+impl PartialEq for Same {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .zip(other.0.iter())
+                .all(|(a, b)| Rc::ptr_eq(a, b))
+    }
+}
+
+/// A mount point's element and what is in its place (`held`, a box made
+/// once, mounted at `held_at`) inside what owners wrap it in, the lowest
+/// priority innermost: as wraps come and go they are built again and the
+/// box moves into them, its state kept (`compose::portable_adopting`:
+/// portable from its first move, nothing before). In a region of its own,
+/// the box its one child: what moves it out moves nothing else.
 fn wrapped(
     held: View,
     held_at: Rc<std::cell::Cell<Option<zgx::scene::NodeId>>>,
@@ -730,9 +822,9 @@ fn wrapped(
             if wraps.is_empty() {
                 return element;
             }
-            let element = std::cell::RefCell::new(Some(element));
+            let base = std::cell::RefCell::new(Some(element));
             let mut made: crate::lower::Make =
-                Rc::new(move || element.borrow_mut().take().unwrap_or_else(div));
+                Rc::new(move || base.borrow_mut().take().unwrap_or_else(div));
             let now = entries();
             for hook in wraps
                 .iter()
