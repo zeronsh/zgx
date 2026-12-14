@@ -5205,8 +5205,8 @@ mod variable_advance_tests {
         }
     }
 
-    /// A variable instance's kerning keeps its fraction of a unit on macOS,
-    /// as HarfBuzz gives it at Chrome's font scale (16.16 pixels): SF's pairs
+    /// A variable instance's kerning keeps its fraction of a unit, as
+    /// HarfBuzz gives it at Chrome's font scale (16.16 pixels): SF's pairs
     /// vary with its optical size, 17 to 28 px, so "2" kerns into "4" by
     /// -46.3633 units at 24 px, rounded to -46, and the glyphs after it sat
     /// up to 0.02 px right of Chrome's, a stem a quarter pixel over. Below
@@ -5234,14 +5234,44 @@ mod variable_advance_tests {
             let shaped = ShapedText::with_font(&mut fonts, text, size, None, &style);
             let run = shaped.buffer.layout_runs().next().expect("a line");
             let units = run.glyphs[0].w * 2048. / size;
-            let advance = if cfg!(target_os = "macos") {
-                advance
-            } else {
-                f32::round(advance)
-            };
             assert!(
                 (units - advance).abs() < 0.01,
                 "{text} of SF at {size} px: {units} units, HarfBuzz's {advance}"
+            );
+        }
+    }
+
+    /// Geist's kerning between its masters keeps its fraction too, on every
+    /// platform, as Chrome's HarfBuzz gives it on each: "AV" at weight 300
+    /// kerns by -100.667 units, rounded to -101 (HarfBuzz 14.5's at 1000 px
+    /// x 65536, its advance with the pair less its advance alone).
+    #[test]
+    fn a_variable_instances_kerning_keeps_its_fraction_everywhere() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        for (pair, weight, kern) in [
+            ("AV", 300, -100.667),
+            ("AT", 300, -96.6663),
+            ("LT", 200, -153.3337),
+            ("AV", 600, -111.6003),
+            ("Va", 600, -55.0006),
+        ] {
+            let style = FontStyle {
+                family: FontFamily::Named("Geist".into()),
+                weight,
+                ..Default::default()
+            };
+            let mut advance = |text| {
+                let shaped = ShapedText::with_font(&mut fonts, text, 1000., None, &style);
+                let run = shaped.buffer.layout_runs().next().expect("a line");
+                run.glyphs[0].w
+            };
+            let kerned = advance(pair) - advance(&pair[..1]);
+            assert!(
+                (kerned - kern).abs() < 0.01,
+                "{pair} of Geist {weight}: kerned by {kerned} units, HarfBuzz's {kern}"
             );
         }
     }

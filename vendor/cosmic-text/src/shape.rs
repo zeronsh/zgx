@@ -332,9 +332,10 @@ fn shape_fallback(
         0.0
     };
     // zgx: and a variable instance's kerning as HarfBuzz gives it at
-    // Chrome's font scale there: its variation's delta not rounded to a
-    // whole unit either (`zgx_delta_fraction`; SF's pairs from 18 px).
-    let deltas = cfg!(target_os = "macos") && !shaper.coords().is_empty();
+    // Chrome's font scale (16.16 pixels) on every platform: its variation's
+    // delta not rounded to a whole unit (`zgx_delta_fraction`; SF's pairs
+    // from 18 px, Geist's at weights between its masters).
+    let deltas = !shaper.coords().is_empty();
     let glyph_infos = glyph_buffer.glyph_infos();
     let glyph_positions = glyph_buffer.glyph_positions();
 
