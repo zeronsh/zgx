@@ -1129,12 +1129,18 @@ impl Entry {
         256 + self.key.spans.len() * 32 + self.compact.as_ref().map_or(0, Compact::bytes)
     }
     fn lay_out(&mut self, fonts: &mut FontSystem, width: Option<f32>) {
-        if self.laid == Some(width) {
+        self.lay_out_lines(fonts, width, usize::MAX);
+    }
+    /// `lay_out`, plain text's glyphs placed on its first `count` lines
+    /// alone (`Words::lay_out_lines`, which knows what it holds); shaped
+    /// lines all laid out.
+    fn lay_out_lines(&mut self, fonts: &mut FontSystem, width: Option<f32>, count: usize) {
+        if let Some(words) = &mut self.words {
+            words.lay_out_lines(crate::text::wrap_width(width), count);
+            self.laid = Some(width);
             return;
         }
-        if let Some(words) = &mut self.words {
-            words.lay_out(crate::text::wrap_width(width));
-            self.laid = Some(width);
+        if self.laid == Some(width) {
             return;
         }
         let lines = self.lines.as_mut().expect("shaped lines");
@@ -1552,7 +1558,8 @@ impl TextCache {
             return crate::text::ShapedText::with_runs(fonts, rich, width).size();
         };
         let hash = self.entry(fonts, Source::Rich(rich), false, Need::Layout);
-        let laid = self.laid_out(fonts, hash, width);
+        // Its lines past the clamp's next are neither measured nor cut.
+        let laid = self.laid_out_lines(fonts, hash, width, limit.saturating_add(1));
         let size = |w: f32, h: f32, run: cosmic_text::LayoutRun<'_>| {
             (w.max(run.line_w), h.max(run.line_top + run.line_height))
         };
@@ -1949,7 +1956,18 @@ impl TextCache {
         size
     }
     fn laid_out(&mut self, fonts: &mut FontSystem, hash: u64, width: Option<f32>) -> Laid<'_> {
-        self.update(hash, |entry| entry.lay_out(fonts, width));
+        self.laid_out_lines(fonts, hash, width, usize::MAX)
+    }
+    /// `laid_out`, plain text's first `count` lines alone placed
+    /// (`Entry::lay_out_lines`).
+    fn laid_out_lines(
+        &mut self,
+        fonts: &mut FontSystem,
+        hash: u64,
+        width: Option<f32>,
+        count: usize,
+    ) -> Laid<'_> {
+        self.update(hash, |entry| entry.lay_out_lines(fonts, width, count));
         self.evict(hash);
         let entry = &self.entries[&hash];
         Laid {
@@ -2991,6 +3009,65 @@ mod tests {
                             "{text:?} {options:?} at {width:?}: {measured:?} vs {shaped:?}"
                         );
                     }
+                }
+            }
+        }
+    }
+    /// A clamped text measured at a width that breaks it a glyph a line (a
+    /// min-content probe) places the clamp's lines and the next alone, and
+    /// measures as shaped text does; laid out whole at that width after,
+    /// it has every line, as a cache that never measured it lays them out.
+    #[test]
+    fn a_clamped_text_measured_narrow_places_its_clamp_and_lays_out_whole_after() {
+        use zgx::text_layout::{TextOptions, TextOverflow};
+        let mut fonts = FontSystem::new();
+        let font = FontStyle::default();
+        for text in [
+            "Grace Hopper wrote",
+            "deep learning theory paper",
+            "ab cd ef gh",
+        ] {
+            let runs = [(text.len(), font.clone(), 14.)];
+            for (clamp, overflow) in [
+                (1, TextOverflow::Clip),
+                (1, TextOverflow::Ellipsis),
+                (2, TextOverflow::Ellipsis),
+            ] {
+                let options = TextOptions {
+                    overflow,
+                    line_clamp: std::num::NonZeroU32::new(clamp),
+                };
+                let clamped = rich(text, &runs).with_options(options);
+                for width in [Some(0.), Some(2.5), Some(7.85), Some(40.29)] {
+                    let mut cache = TextCache::default();
+                    let placed = || words::WORK.with(|w| w.get().placed);
+                    let before = placed();
+                    let measured = cache.measure(&mut fonts, &clamped, width);
+                    // At 0 a line a word: the clamp's lines and the next, not all.
+                    if width == Some(0.) {
+                        let glyphs = text.chars().filter(|c| *c != ' ').count();
+                        assert!(
+                            placed() - before < glyphs,
+                            "{text:?} clamped to {clamp}: {} glyphs placed of {glyphs}",
+                            placed() - before
+                        );
+                    }
+                    let shaped = ShapedText::with_runs(&mut fonts, &clamped, width).size();
+                    assert_eq!(
+                        (measured.0.to_bits(), measured.1.to_bits()),
+                        (shaped.0.to_bits(), shaped.1.to_bits()),
+                        "{text:?} clamped to {clamp} at {width:?}"
+                    );
+                    let lines = |cache: &mut TextCache, fonts: &mut FontSystem| {
+                        cache
+                            .layout(fonts, &clamped, width)
+                            .runs(None)
+                            .map(|run| (run.glyphs.len(), run.line_w.to_bits()))
+                            .collect::<Vec<_>>()
+                    };
+                    let whole = lines(&mut cache, &mut fonts);
+                    let fresh = lines(&mut TextCache::default(), &mut fonts);
+                    assert_eq!(whole, fresh, "{text:?} clamped to {clamp} at {width:?}");
                 }
             }
         }

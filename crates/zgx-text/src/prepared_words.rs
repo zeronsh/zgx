@@ -81,6 +81,9 @@ pub(super) struct Words {
     glyphs: usize,
     /// Laid out at this wrap width (`lay_out`), into `lines`.
     laid: Option<Option<f32>>,
+    /// The lines of it `lines` holds at most (`lay_out_lines`): `usize::MAX`
+    /// for all.
+    laid_lines: usize,
     pub lines: Vec<LayoutLine>,
     /// What a paragraph long enough to stream into keeps, to be laid out
     /// and measured from where a chunk changes it; none for a short one,
@@ -361,6 +364,7 @@ impl WordCache {
                     align: None,
                     glyphs: 0,
                     laid: None,
+                    laid_lines: usize::MAX,
                     lines: Vec::new(),
                     stream: None,
                 })
@@ -841,11 +845,25 @@ impl Words {
     /// the first line its new words can change (`resume_line`), the lines
     /// before kept: a chunk lays out its own lines, however long the
     /// paragraph.
+    #[cfg(test)]
     pub fn lay_out(&mut self, width: Option<f32>) {
-        if self.laid == Some(width) {
+        self.lay_out_lines(width, usize::MAX);
+    }
+    /// `lay_out`, its glyphs placed on its first `count` lines alone (its
+    /// lines broken all the same): what a text clamped to fewer lines is
+    /// measured from (`clamped_measure`), which a narrow width (a
+    /// min-content probe, a line a glyph) would otherwise place across
+    /// dozens of lines, each a list of its own. All of a stream's.
+    pub fn lay_out_lines(&mut self, width: Option<f32>, count: usize) {
+        if self.laid == Some(width) && self.laid_lines >= count {
             return;
         }
+        let count = match self.stream.is_some() || self.words.len() >= STREAM_WORDS {
+            true => usize::MAX,
+            false => count,
+        };
         self.laid = Some(width);
+        self.laid_lines = count;
         let grown = self.stream.as_mut().and_then(|stream| stream.grown.take());
         let (kept, from) = match grown {
             Some((laid, at)) if laid == width => self.resume_line(at, width),
@@ -864,7 +882,7 @@ impl Words {
         // Room for as many lines as it lays out (an empty text one), at
         // once: a first push would make room for four, and most texts are
         // a line, kept laid out as long as they show.
-        let wanted = (kept + visual.len()).max(1);
+        let wanted = (kept + visual.len().min(count)).max(1);
         if lines.capacity() < wanted {
             lines.reserve_exact(wanted - lines.len());
         }
@@ -876,7 +894,7 @@ impl Words {
             bounds
         });
         let mut made = kept;
-        for (start, end, w) in visual {
+        for (start, end, w) in visual.into_iter().take(count) {
             if let Some(bounds) = &mut bounds {
                 bounds.push((start, end));
             }
