@@ -974,13 +974,17 @@ fn fallback_spans<'a>(
     if faces[0].is_none() && !matches!(font.family, zgx::text_layout::FontFamily::Named(_)) {
         faces[0] = fonts.primary_font(&base);
     }
-    let mut ranges: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
-    for (start, grapheme) in text.grapheme_indices(true) {
-        let selected = faces
+    // Each face's character map, read once: read for each grapheme, it was
+    // nearly half of what finding a terminal's rows' spans cost.
+    let charmaps: smallvec::SmallVec<[_; 4]> = faces
+        .iter()
+        .map(|face| face.as_ref().map(|face| face.as_swash().charmap()))
+        .collect();
+    let selected = |grapheme: &str| {
+        charmaps
             .iter()
-            .position(|face| {
-                face.as_ref().is_some_and(|face| {
-                    let map = face.as_swash().charmap();
+            .position(|map| {
+                map.as_ref().is_some_and(|map| {
                     grapheme.chars().all(|c| {
                         c.is_control()
                             || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}')
@@ -988,13 +992,39 @@ fn fallback_spans<'a>(
                     })
                 })
             })
-            .unwrap_or(0);
-        if let Some((range, previous)) = ranges.last_mut()
-            && *previous == selected
-        {
-            range.end = start + grapheme.len();
-        } else {
-            ranges.push((start..start + grapheme.len(), selected));
+            .unwrap_or(0)
+    };
+    let mut ranges: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    if text.is_ascii() && charmaps.len() < usize::from(u8::MAX) {
+        // ASCII: each byte a grapheme of its own, but for a CR LF pair, whose
+        // two take the same face (controls, the first face there is), and
+        // each byte's face found once.
+        let mut chosen = [u8::MAX; 128];
+        for (start, byte) in text.bytes().enumerate() {
+            let face = &mut chosen[usize::from(byte)];
+            if *face == u8::MAX {
+                *face = selected(&text[start..start + 1]) as u8;
+            }
+            add_span(&mut ranges, start..start + 1, usize::from(*face));
+        }
+    } else {
+        // A grapheme of one character takes the face found for it last
+        // (by its low bits): a terminal's pictures are a few characters
+        // over and over.
+        let mut chosen = [(u32::MAX, 0_u8); 64];
+        for (start, grapheme) in text.grapheme_indices(true) {
+            let mut chars = grapheme.chars();
+            let face = match (chars.next(), chars.next()) {
+                (Some(c), None) if charmaps.len() < usize::from(u8::MAX) => {
+                    let kept = &mut chosen[c as usize & 63];
+                    if kept.0 != u32::from(c) {
+                        *kept = (u32::from(c), selected(grapheme) as u8);
+                    }
+                    usize::from(kept.1)
+                }
+                _ => selected(grapheme),
+            };
+            add_span(&mut ranges, start..start + grapheme.len(), face);
         }
     }
     // A fallback family's spans keep the first's face's ascent and descent:
@@ -1012,6 +1042,22 @@ fn fallback_spans<'a>(
             )
         })
         .collect()
+}
+/// `range` in the face at `selected` (`fallback_spans`), one span with the
+/// last where that is in the same face.
+#[inline]
+fn add_span(
+    ranges: &mut Vec<(std::ops::Range<usize>, usize)>,
+    range: std::ops::Range<usize>,
+    selected: usize,
+) {
+    if let Some((last, previous)) = ranges.last_mut()
+        && *previous == selected
+    {
+        last.end = range.end;
+    } else {
+        ranges.push((range, selected));
+    }
 }
 /// Whether the buffer's last line ends in a line break, leaving no row for a
 /// caret after it.
@@ -4031,6 +4077,63 @@ mod rich_tests {
             "reordered fallback must shape actual glyphs"
         );
         assert!(glyphs.iter().all(|g| g.font_id == second));
+    }
+    /// Each character takes the first family that has it, a control the
+    /// first there is, and neighbours in one family make one span: ASCII
+    /// text (looked up byte by byte) as any other.
+    #[test]
+    fn fallback_spans_take_the_first_family_with_each_character() {
+        use zgx::text_layout::FontFamily;
+        let mut fonts = bundled_test_fonts();
+        // A face with "A" alone.
+        fonts.db_mut().load_font_data(
+            include_bytes!("../../zgx-gpu/tests/fonts/NoSpace-subset.ttf").to_vec(),
+        );
+        let font = FontStyle {
+            family: FontFamily::from("Zgx NoSpace"),
+            fallbacks: vec![FontFamily::from("zgx test first")].into(),
+            ..Default::default()
+        };
+        let spans = |fonts: &mut FontSystem, text: &str| {
+            fallback_spans(fonts, text, &font, attrs(&font, 20.))
+                .into_iter()
+                .map(|(text, attrs)| match attrs.family {
+                    Family::Name(name) => (text.to_owned(), name.to_owned()),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let span = |text: &str, family: &str| (text.to_owned(), family.to_owned());
+        assert_eq!(
+            spans(&mut fonts, "AxA\r\nA b"),
+            [
+                span("A", "Zgx NoSpace"),
+                span("x", "zgx test first"),
+                span("A\r\nA", "Zgx NoSpace"),
+                span(" b", "zgx test first"),
+            ]
+        );
+        assert_eq!(
+            spans(&mut fonts, "AxA\r\nA b\u{e9}"),
+            [
+                span("A", "Zgx NoSpace"),
+                span("x", "zgx test first"),
+                span("A\r\nA", "Zgx NoSpace"),
+                span(" b\u{e9}", "zgx test first"),
+            ]
+        );
+        // "A" and "Á" (0x41, 0xc1) found in turn where each is kept, and a
+        // grapheme of two characters.
+        assert_eq!(
+            spans(&mut fonts, "A\u{c1}A\u{c1}e\u{301}A"),
+            [
+                span("A", "Zgx NoSpace"),
+                span("\u{c1}", "zgx test first"),
+                span("A", "Zgx NoSpace"),
+                span("\u{c1}e\u{301}", "zgx test first"),
+                span("A", "Zgx NoSpace"),
+            ]
+        );
     }
     #[test]
     fn opentype_features_change_actual_ligatures_and_share_canonical_keys() {
