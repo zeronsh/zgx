@@ -5363,6 +5363,30 @@ impl FromLua for StackNumber {
         Ok(Self(number))
     }
 }
+/// An SVG's text as its source (`code:` and the text), the one made lately
+/// for the same text given again: a list's rows show the same few icons.
+/// `None` for text that is not UTF-8.
+fn svg_code(code: &[u8]) -> Option<crate::Str> {
+    /// The sources kept, each of an SVG no longer than `KEPT_LEN`.
+    const KEPT: usize = 8;
+    const KEPT_LEN: usize = 16 << 10;
+    thread_local! {
+        static RECENT: RefCell<Vec<crate::Str>> = const { RefCell::new(Vec::new()) };
+    }
+    RECENT.with_borrow_mut(|recent| {
+        if let Some(src) = recent.iter().find(|src| src.as_bytes()[5..] == *code) {
+            return Some(src.clone());
+        }
+        let src = crate::Str::joined("code:", std::str::from_utf8(code).ok()?);
+        if code.len() <= KEPT_LEN {
+            if recent.len() == KEPT {
+                recent.remove(0);
+            }
+            recent.push(src.clone());
+        }
+        Some(src)
+    })
+}
 /// As `fill`, in place (a node is large to move), keeping a text's own
 /// fields in `text`.
 fn fill_from(
@@ -6635,9 +6659,13 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                         mlua::Value::Nil => {
                             return Err(mlua::Error::runtime(format!("ui.{name} needs `src`")));
                         }
+                        mlua::Value::String(code) if let Some(src) = svg_code(&code.as_bytes()) => {
+                            Source::Lit(Lit::Str(src))
+                        }
+                        // A number, or text that is not UTF-8 (refused).
                         code => {
                             let code: String = lua.unpack(code)?;
-                            Source::Lit(Lit::Str(format!("code:{code}").into()))
+                            Source::Lit(Lit::Str(crate::Str::joined("code:", &code)))
                         }
                     },
                     // A bitmap (`ui.bitmap`, a pasted image) shown as it is.
@@ -8971,6 +8999,37 @@ mod tests {
             ["w"],
             "size is no style property on anything else"
         );
+    }
+
+    /// `ui.svg { code = ... }`'s source is made once for each text lately
+    /// given (a list's rows show the same icons), and is that text after
+    /// `code:` whichever way it was made.
+    #[test]
+    fn an_svg_code_given_again_shares_its_source() {
+        use super::svg_code;
+        let icon = |i: usize| format!("<svg id='{i}'/>");
+        let first = svg_code(icon(0).as_bytes()).unwrap();
+        assert_eq!(&*first, "code:<svg id='0'/>");
+        let again = svg_code(icon(0).as_bytes()).unwrap();
+        assert!(crate::Str::ptr_eq(&first, &again), "made again");
+        // Eight others since: the first is made anew, the same text.
+        for i in 1..=8 {
+            assert_eq!(svg_code(icon(i).as_bytes()).unwrap()[5..], icon(i));
+        }
+        let anew = svg_code(icon(0).as_bytes()).unwrap();
+        assert!(!crate::Str::ptr_eq(&first, &anew));
+        assert_eq!(anew, first);
+        // Text that is not UTF-8 is left to `String`, which refuses it.
+        assert!(svg_code(b"<svg>\xff</svg>").is_none());
+        // Long text is not kept, but read alike.
+        let long = format!("<svg>{}</svg>", " ".repeat(16 << 10));
+        let (a, b) = (
+            svg_code(long.as_bytes()).unwrap(),
+            svg_code(long.as_bytes()).unwrap(),
+        );
+        assert!(!crate::Str::ptr_eq(&a, &b));
+        assert_eq!(a, b);
+        assert_eq!(&a[5..], long);
     }
 
     /// A style key read by its atom keeps the same numeric bits and fallback
