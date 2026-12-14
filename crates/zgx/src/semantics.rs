@@ -64,6 +64,7 @@ pub enum Role {
     Toolbar,
     /// A window's row of menus (`role="menubar"`), each a `MenuItem` that
     /// opens its `Menu`: the arrows move along it, as along a `Toolbar`.
+    #[doc(hidden)]
     MenuBar,
     /// Advisory text that changes, such as a count or a saved state
     /// (`role="status"`, politely live).
