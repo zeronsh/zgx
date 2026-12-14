@@ -126,7 +126,8 @@ pub mod extra {
     /// `a` its offset (an `f64`'s bits).
     pub const PLACEMENT: u16 = AT + 3;
     /// Where a modal sits: `word` across (start, center, end: 0 to 2) and
-    /// down times 16, `a` its inset from the window's edges.
+    /// down times 16, `a` its inset from the window's edges (a number), or
+    /// its insets from each, top, right, bottom and left (`CORNERS`).
     pub const MODAL_PLACEMENT: u16 = AT + 4;
     /// A popover's arrow toward its anchor, this many points (a number).
     pub const ARROW: u16 = AT + 5;
@@ -300,11 +301,25 @@ unsafe fn read(own: &[RawProp]) -> Read {
                 r.open_over = Some(Box::new(move || id.get()));
             }
             extra::MODAL_PLACEMENT => {
-                let inset = f64::from_bits(p.a) as f32;
+                // One inset for every edge, or each its own (top, right,
+                // bottom, left: `CORNERS`' four).
+                let side = |w: u64, high: bool| {
+                    f32::from_bits(if high { (w >> 32) as u32 } else { w as u32 })
+                };
+                let insets = if p.tag == tag::CORNERS {
+                    [
+                        side(p.a, false),
+                        side(p.a, true),
+                        side(p.b, false),
+                        side(p.b, true),
+                    ]
+                } else {
+                    [f64::from_bits(p.a) as f32; 4]
+                };
                 r.modal_placement = Some(ModalPlacement {
                     x: edge(p.word & 15),
                     y: edge(p.word >> 4),
-                    insets: [if inset.is_finite() { inset } else { 0. }; 4],
+                    insets: insets.map(|inset| if inset.is_finite() { inset } else { 0. }),
                 });
             }
             extra::ARROW if p.tag == tag::NUM => r.arrow = Some(f64::from_bits(p.a) as f32),

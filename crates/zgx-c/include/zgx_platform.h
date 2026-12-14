@@ -54,6 +54,10 @@ bool zgx_badge(const uint8_t *at, size_t len);
 typedef void (*zgx_notified_fn)(void *data, void *user, uint32_t outcome, const uint8_t *why, size_t why_len);
 void zgx_notify(const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len,
                 const uint8_t *tag, size_t tag_len, zgx_notified_fn done, void *data, void *user);
+/* From now on a click on the notification tagged `tag` calls `f` (with
+ * `data` and `user`), the app brought forward first, in place of the tag's
+ * last handler. */
+void zgx_notification_clicked(const uint8_t *tag, size_t tag_len, zgx_callback f, void *data, void *user);
 
 /* File dialogs: what one shows (empty texts for none; each filter's
  * extensions split by commas), and what the person picked (none if they
@@ -202,6 +206,9 @@ void zgx_headless_clipboard_files(zgx_headless *headless, const zgx_str *paths, 
  * showing exactly `text`, as a file manager's drag does; false if no text
  * shows it. */
 bool zgx_headless_drop_files(zgx_headless *headless, const uint8_t *text, size_t len, const zgx_str *paths, size_t count);
+
+/* As if the person clicked the notification tagged `tag`. */
+void zgx_headless_click_notification(zgx_headless *headless, zgx_str tag);
 void *zgx_headless_download(zgx_text_fn f, void *data, void *user);
 /* Sockets opened from now on reach a peer echoing each message (the text
  * "end" ends the connection, "fail" fails it), not the network; false: the

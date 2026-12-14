@@ -42,6 +42,48 @@ a_notification_says_how_it_went :: proc(t: ^testing.T) {
 	testing.expect_value(t, notified, ui.Notified.Unsupported)
 }
 
+Notice_Clicks :: struct {
+	chat, newer: int,
+}
+saved_notice_clicks: int
+
+@(test)
+a_notifications_click_runs_its_on_click :: proc(t: ^testing.T) {
+	h := ui.headless()
+	ui.mount(h, ui.text({"x"}))
+	c := Notice_Clicks{}
+	ui.notify("Ada", proc(_: ui.Notified, _: string, _: ^Notice_Clicks) {}, &c, body = "lunch?", tag = "chat-ada", on_click = proc(c: ^Notice_Clicks) {
+		c.chat += 1
+	})
+	ui.notify("Saved", tag = "saved", on_click = proc() {saved_notice_clicks += 1})
+	ui.click_notification(h, "chat-ada")
+	ui.wait(h, 0)
+	testing.expect_value(t, c.chat, 1)
+	testing.expect_value(t, saved_notice_clicks, 0)
+	ui.click_notification(h, "saved")
+	ui.click_notification(h, "someone else's")
+	ui.wait(h, 0)
+	testing.expect_value(t, saved_notice_clicks, 1)
+	testing.expect_value(t, c.chat, 1)
+	// One with the same tag takes its clicks.
+	ui.notify("Ada", proc(_: ui.Notified, _: string, _: ^Notice_Clicks) {}, &c, tag = "chat-ada", on_click = proc(c: ^Notice_Clicks) {
+		c.newer += 1
+	})
+	ui.click_notification(h, "chat-ada")
+	ui.wait(h, 0)
+	testing.expect_value(t, c.chat, 1)
+	testing.expect_value(t, c.newer, 1)
+	ui.destroy(h)
+	// The next interface listens again.
+	h = ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	ui.notify("Saved", tag = "saved", on_click = proc() {saved_notice_clicks += 1})
+	ui.click_notification(h, "saved")
+	ui.wait(h, 0)
+	testing.expect_value(t, saved_notice_clicks, 2)
+}
+
 dialog_paths: int
 // Whether each said it has no dialogs (what it said is lent for the call).
 dialog_refused, save_refused: bool
@@ -412,4 +454,45 @@ the_clipboard_holds_html_types_and_images :: proc(t: ^testing.T) {
 	testing.expect_value(t, clip_heard.told, 4)
 	// Bytes that aren't a PNG's aren't asked.
 	testing.expect(t, !ui.clipboard_write_content({text = "x", image = {1, 2, 3}}))
+}
+
+// What a document heard back from the platform, handed to its handlers.
+Asking_Document :: struct {
+	name:     string,
+	notified: ui.Notified,
+	answer:   ui.Prompt_Response,
+	refused:  [dynamic]string,
+}
+refused_as :: proc(doc: ^Asking_Document, what, err: string) {
+	if err != "" {append(&doc.refused, what)}
+}
+
+// Each platform call's `done` hears its own data back: two documents
+// asking at once are told apart.
+@(test)
+platform_replies_come_back_with_their_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	notes, plans := Asking_Document{name = "notes", notified = .Shown, answer = .Ok}, Asking_Document{name = "plans", notified = .Shown, answer = .Ok}
+	defer delete(notes.refused)
+	defer delete(plans.refused)
+	ui.notify("Saved", proc(outcome: ui.Notified, _: string, doc: ^Asking_Document) {doc.notified = outcome}, &notes, body = "All changes")
+	ui.open_files({title = "Open"}, proc(_: []string, err: string, doc: ^Asking_Document) {refused_as(doc, "open", err)}, &notes)
+	ui.save_file({file_name = "plans.txt"}, proc(_: string, err: string, doc: ^Asking_Document) {refused_as(doc, "save", err)}, &plans)
+	ui.open_folder({}, proc(_: string, err: string, doc: ^Asking_Document) {refused_as(doc, "folder", err)}, &plans)
+	ui.prompt({title = "Discard changes?", buttons = .Yes_No}, proc(r: ui.Prompt_Response, _: string, doc: ^Asking_Document) {doc.answer = r}, &plans)
+	ui.wait(h, 0)
+	testing.expect_value(t, notes.notified, ui.Notified.Unsupported)
+	testing.expect_value(t, plans.notified, ui.Notified.Shown)
+	testing.expect_value(t, plans.answer, ui.Prompt_Response.Failed)
+	testing.expect_value(t, notes.answer, ui.Prompt_Response.Ok)
+	testing.expect_value(t, len(notes.refused), 1)
+	testing.expect_value(t, len(plans.refused), 2)
+	if len(plans.refused) == 2 {testing.expect(t, plans.refused[0] == "save" && plans.refused[1] == "folder")}
+	// Outside a window's build these say no, as their plain forms do.
+	testing.expect(t, !ui.on_close_request(proc(doc: ^Asking_Document) -> bool {return doc.name == ""}, &notes))
+	testing.expect(t, !ui.on_window_closed(proc(doc: ^Asking_Document) {doc.name = ""}, &notes))
+	ui.on_menu_action(proc(_: string, doc: ^Asking_Document) {doc.name = ""}, &plans)
+	ui.on_menu_action(nil)
 }

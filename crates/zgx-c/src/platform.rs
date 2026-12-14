@@ -372,6 +372,66 @@ pub unsafe extern "C" fn zgx_notify(
     });
 }
 
+/// A notification's click handler, with its data and the caller's.
+type Clicked = (zgx_script::native::Callback, *mut c_void, *mut c_void);
+
+thread_local! {
+    /// Each notification's click handler, by its tag; and whether the
+    /// platform's clicks are listened for (from the first handler, as long
+    /// as the interface that listens).
+    static CLICKS: std::cell::RefCell<std::collections::HashMap<String, Clicked>> =
+        std::cell::RefCell::default();
+    static LISTENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// From now on a click on the notification tagged `tag` (`zgx_notify`'s)
+/// calls `f` with `data` and `user`, the app's window brought forward
+/// first, in place of the tag's last handler: as `ui.notify`'s `on_click`.
+/// Clicks are heard while the app runs.
+///
+/// # Safety
+/// `tag` is live for the call; `f` may be called with `data` and `user`
+/// on a click, until another handler takes the tag.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_notification_clicked(
+    tag: *const u8,
+    tag_len: usize,
+    f: zgx_script::native::Callback,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let Some(tag) = (unsafe { text(tag, tag_len) }) else {
+        return;
+    };
+    CLICKS.with_borrow_mut(|clicks| clicks.insert(tag.to_owned(), (f, data, user)));
+    if LISTENING.replace(true) {
+        return;
+    }
+    /// Listening ends with the task: an interface gone, or its platform
+    /// telling no clicks.
+    struct Listening;
+    impl Drop for Listening {
+        fn drop(&mut self) {
+            LISTENING.set(false);
+        }
+    }
+    let listening = Listening;
+    spawn(async move {
+        let _listening = listening;
+        loop {
+            let Some(next) = platform().map(|p| p.0.next_notification_click()) else {
+                return;
+            };
+            let Some(tag) = next.await else { return };
+            if let Some((f, data, user)) = CLICKS.with_borrow(|clicks| clicks.get(&tag).copied()) {
+                // SAFETY: the caller's (`zgx_notification_clicked`'s).
+                unsafe { f(data, user) }
+            }
+        }
+    });
+}
+
 pub use zgx_script::native::RawStr;
 
 /// A file dialog's filter: its name, and its extensions (without the dot)
