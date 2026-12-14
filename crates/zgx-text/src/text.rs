@@ -2372,6 +2372,33 @@ mod visual_line_tests {
         assert!(shaped.hit_test(0., 0.).is_some());
     }
 
+    /// A paragraph said to run right to left (`FontFeatures::RTL`, CSS's
+    /// `direction: rtl`) of English, ASCII or not: its full stop, taking the
+    /// paragraph's direction, is drawn at its left, before its words, as a
+    /// browser draws it; said nothing, after them.
+    #[test]
+    fn a_right_to_left_paragraph_of_english_ends_at_its_left() {
+        use zgx::text_layout::{FontFeatures, FontStyle};
+        let mut fonts = crate::font_cache::system_fonts();
+        for text in ["Lines align as asked.", "Lines align as asked\u{a0}café."] {
+            let stop = text.len() - 1;
+            let x_of = |shaped: &ShapedText, at: usize| {
+                let run = shaped.buffer.layout_runs().next().unwrap();
+                let glyph = run.glyphs.iter().find(|g| g.start == at).unwrap();
+                glyph.x
+            };
+            for rtl in [false, true] {
+                let font = FontStyle {
+                    features: FontFeatures::default().with_rtl(rtl),
+                    ..FontStyle::default()
+                };
+                let shaped = ShapedText::with_font(&mut fonts, text, 16., Some(400.), &font);
+                let (first, last) = (x_of(&shaped, 0), x_of(&shaped, stop));
+                assert_eq!(last < first, rtl, "{text:?} rtl {rtl}: {first} {last}");
+            }
+        }
+    }
+
     /// A word that fills the line, then spaces: they hang past its end, as
     /// AppKit's text views hang them, and the caret after them stays at the
     /// line's end (it went to the text's start once the second space had no

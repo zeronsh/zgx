@@ -210,19 +210,24 @@ fn bytes(shape: &Shape, word: &str) -> usize {
 
 /// Whether text in `font` can be laid out from its words: its attributes
 /// are one span (no fallback families), nothing changes its glyphs after
-/// shaping (masking, letter spacing, hyphenation), and its lines aren't
-/// justified.
+/// shaping (masking, letter spacing, hyphenation), its lines aren't
+/// justified, and its paragraphs run as their letters do (a right-to-left
+/// one, `FontFeatures::RTL`, orders its words by the paragraph).
 pub(super) fn qualifies(font: &FontStyle) -> bool {
     font.fallbacks.is_empty()
         && !font.masked
         && font.letter_spacing == zgx::text_layout::LetterSpacing::ZERO
         // Justified lines widen at their blanks: laid out by the buffer.
         && font.align != zgx::text_layout::TextAlign::Justify
-        && !font
-            .features
-            .settings()
-            .iter()
-            .any(|(tag, _)| *tag == FontFeatures::HYPHENS)
+        && (font.features.settings().is_empty() || features_qualify(font.features.settings()))
+}
+/// Whether text with `features` can be laid out from its words
+/// (`qualifies`): neither hyphenated nor in a right-to-left paragraph. Out
+/// of line, as most text has none.
+#[cold]
+#[inline(never)]
+fn features_qualify(features: &[([u8; 4], u32)]) -> bool {
+    !(features.iter()).any(|(tag, _)| matches!(*tag, FontFeatures::HYPHENS | FontFeatures::RTL))
 }
 
 impl WordCache {

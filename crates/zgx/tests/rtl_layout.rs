@@ -161,6 +161,51 @@ fn a_wrapping_row_mirrors_its_lines_and_absolute_insets_are_physical() {
     assert_eq!(rect(&ui, &view, "logical").x, 285.);
 }
 
+/// Text in a right-to-left box says so to its shaper (`FontFeatures::RTL`),
+/// its paragraphs running right to left whatever their letters, as CSS's
+/// `direction: rtl` runs them; turned back, it stops saying so, and keeps
+/// the features it was given.
+#[test]
+fn text_says_its_paragraphs_run_as_its_box_does() {
+    use zgx::text_layout::FontFeatures;
+    let hyphens = FontFeatures::default().with_hyphens(true);
+    let (ui, view) = mount(
+        column()
+            .id("column")
+            .w(300.)
+            .rtl()
+            .child(text("Lines align as asked.").id("plain"))
+            .child(
+                text("Hyphenated words.")
+                    .id("hyphens")
+                    .font_features(hyphens.clone()),
+            )
+            .child(text("Left to right.").id("ltr").direction(Direction::Ltr)),
+    );
+    let features = |id: &str| {
+        ui.scene
+            .borrow()
+            .font(view.find(id).unwrap())
+            .features
+            .clone()
+    };
+    assert!(features("plain").rtl());
+    assert!(features("hyphens").rtl() && features("hyphens").hyphens());
+    assert_eq!(features("ltr"), FontFeatures::default());
+    let column = view.find("column").unwrap();
+    ui.scene
+        .borrow_mut()
+        .set_direction(column, Some(Direction::Ltr));
+    ui.prepare_frame();
+    assert_eq!(features("plain"), FontFeatures::default());
+    assert_eq!(features("hyphens"), hyphens);
+    ui.scene
+        .borrow_mut()
+        .set_direction(column, Some(Direction::Rtl));
+    ui.prepare_frame();
+    assert!(features("plain").rtl());
+}
+
 #[test]
 fn the_style_read_back_is_the_one_given() {
     let (ui, view) = mount(column().w(300.).rtl().child(row().id("row").pl(20.).mr(4.)));
