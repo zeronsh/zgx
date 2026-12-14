@@ -126,6 +126,126 @@ fn reverse_basis_grow_and_self_alignment() {
     near(two.x, 0.);
     near(one.y, 60.);
 }
+/// A basis of `content` starts from the content's size, as CSS's
+/// `flex-basis: content` does, where an `auto` basis takes the width.
+#[test]
+fn a_content_basis_passes_over_the_width() {
+    let mut ui = Ui::new(500., 200.);
+    let boxed = |id: &'static str, inner: f32| div().id(id).w(200.).child(div().w(inner).h(10.));
+    let view = ui.mount(
+        column()
+            .w(400.)
+            .child(
+                row()
+                    .child(boxed("content", 50.).flex_basis_content())
+                    .child(boxed("auto", 50.)),
+            )
+            .child(
+                row()
+                    .child(boxed("grown_a", 50.).flex_basis_content().grow())
+                    .child(boxed("grown_b", 100.).flex_basis_content().grow()),
+            ),
+    );
+    ui.prepare_frame();
+    let content = bounds(&ui, &view, "content");
+    near(content.width, 50.);
+    let auto = bounds(&ui, &view, "auto");
+    near(auto.x, 50.);
+    near(auto.width, 200.);
+    // 250 left over, half each.
+    near(bounds(&ui, &view, "grown_a").width, 175.);
+    near(bounds(&ui, &view, "grown_b").width, 225.);
+}
+/// A basis of `content` given after layout and taken back, twice: the item
+/// starts from its content's size each time it has one, and from its width
+/// each time it hasn't.
+#[test]
+fn a_content_basis_comes_and_goes() {
+    let mut ui = Ui::new(500., 200.);
+    let content = ui.runtime.signal(false);
+    let given = content.clone();
+    let view = ui.mount(
+        row()
+            .w(400.)
+            .child(
+                div()
+                    .id("item")
+                    .w(200.)
+                    .reactive_style(move || match given.get() {
+                        true => Styles::new().flex_basis_content(),
+                        false => Styles::new().flex_basis(Length::Auto),
+                    })
+                    .child(div().w(50.).h(10.)),
+            )
+            .child(div().id("next").w(20.).h(10.)),
+    );
+    let set = |on: bool| {
+        content.set(on);
+        ui.prepare_frame();
+        let width = match on {
+            true => 50.,
+            false => 200.,
+        };
+        near(bounds(&ui, &view, "item").width, width);
+        near(bounds(&ui, &view, "next").x, width);
+    };
+    set(false);
+    for _ in 0..2 {
+        set(true);
+        set(false);
+    }
+}
+/// A content basis passes over the width for the basis alone: shrunk
+/// below its content, the item stops at its automatic minimum, no more than
+/// its width (CSS's specified size suggestion), as in Chrome: 60, not its
+/// content's 150.
+#[test]
+fn a_content_basis_shrinks_to_its_width_at_least() {
+    let mut ui = Ui::new(500., 200.);
+    let view = ui.mount(
+        row()
+            .w(100.)
+            .child(
+                div()
+                    .id("item")
+                    .w(60.)
+                    .flex_basis_content()
+                    .child(div().w(150.).h(10.)),
+            )
+            .child(div().w(100.).h(10.).flex_shrink(0.)),
+    );
+    ui.prepare_frame();
+    near(bounds(&ui, &view, "item").width, 60.);
+}
+/// A content basis set aside along a row, then the row a grid and a row
+/// again: a grid item keeps its width, a flex item of a content basis takes
+/// its content's.
+#[test]
+fn a_content_basis_follows_its_parent_from_flex_to_grid() {
+    let mut ui = Ui::new(500., 200.);
+    let grid = ui.runtime.signal(false);
+    let given = grid.clone();
+    let view = ui.mount(
+        row()
+            .w(400.)
+            .reactive_style(move || match given.get() {
+                true => Styles::new().grid(),
+                false => Styles::new(),
+            })
+            .child(
+                div()
+                    .id("item")
+                    .w(200.)
+                    .flex_basis_content()
+                    .child(div().w(50.).h(10.)),
+            ),
+    );
+    for (on, width) in [(false, 50.), (true, 200.), (false, 50.)] {
+        grid.set(on);
+        ui.prepare_frame();
+        near(bounds(&ui, &view, "item").width, width);
+    }
+}
 #[test]
 fn absolute_insets_aspect_and_auto_margins() {
     let mut ui = Ui::new(400., 300.);
@@ -531,4 +651,76 @@ fn an_accepted_grid_span_does_not_panic_in_layout() {
             "{column_start:?} {column_span:?}: {bounds:?}"
         );
     }
+}
+#[test]
+fn a_content_basis_keeps_the_cross_size_and_lays_out_through_contents() {
+    // Down a column a basis of `content` sets aside the item's height, not
+    // its width, and lays out the same wrapped in a contents node (whose
+    // box, its child, gave a probe's height of the full column: 146, not
+    // 70).
+    let laid = |wrapped: bool| {
+        let mut ui = Ui::new(400., 300.);
+        let item = text("word word word word word word")
+            .id("t")
+            .text_wrap(true)
+            .w_percent(50.)
+            .h_percent(100.)
+            .flex_basis_content()
+            .grow();
+        let item = match wrapped {
+            true => column().contents().child(item),
+            false => item,
+        };
+        let view = ui.mount(
+            column().w(200.).items_end().child(
+                column()
+                    .h(148.)
+                    .p(1.)
+                    .gap(3.)
+                    .child(div().h(73.))
+                    .child(item),
+            ),
+        );
+        ui.prepare_frame();
+        bounds(&ui, &view, "t")
+    };
+    let (plain, wrapped) = (laid(false), laid(true));
+    near(wrapped.width, plain.width);
+    near(wrapped.height, plain.height);
+}
+
+/// `order` lays children out lower first, equal ones in document order, in
+/// a flex row and in a grid's automatic placement (CSS `order`).
+#[test]
+fn order_lays_children_out_lower_first() {
+    let mut ui = Ui::new(400., 200.);
+    let view = ui.mount(
+        column()
+            .w(300.)
+            .child(
+                row()
+                    .child(div().id("a").w(10.).h(10.).order(2))
+                    .child(div().id("b").w(20.).h(10.))
+                    .child(div().id("c").w(30.).h(10.).order(-1))
+                    .child(div().id("d").w(40.).h(10.)),
+            )
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(3)
+                    .child(div().id("g1").h(10.).order(1))
+                    .child(div().id("g2").h(10.))
+                    .child(div().id("g3").h(10.)),
+            ),
+    );
+    ui.prepare_frame();
+    let x = |id| bounds(&ui, &view, id).x;
+    // c, then b and d in document order, then a.
+    near(x("c"), 0.);
+    near(x("b"), 30.);
+    near(x("d"), 50.);
+    near(x("a"), 90.);
+    near(x("g2"), 0.);
+    near(x("g3"), 100.);
+    near(x("g1"), 200.);
 }

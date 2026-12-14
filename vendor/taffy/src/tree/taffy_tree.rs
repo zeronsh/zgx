@@ -709,6 +709,10 @@ impl<NodeContext> TaffyTree<NodeContext> {
     }
 
     /// Directly sets the `children` of the supplied `parent`
+    ///
+    /// zgx: inline, as it was at its one call before `order` gave it a
+    /// second (ZGX_PATCH.md).
+    #[inline(always)]
     pub fn set_children(&mut self, parent: NodeId, children: &[NodeId]) -> TaffyResult<()> {
         let parent_key = parent.into();
 
