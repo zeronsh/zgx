@@ -153,7 +153,8 @@ static ANIMATING: Animating = Animating {
     engine: || SHOWN.with(|s| !s.borrow().is_empty()),
 };
 
-/// `view` as an element anime animates, if its node has an id or classes:
+/// `view` as an element anime animates, if its node has an id, classes or
+/// a ref:
 /// on the runtime built for (the interface shown's; a tree built as
 /// another showed is built again in its own as it mounts, `native::keep`),
 /// registered with its engine as it mounts, or as that is made.
@@ -163,12 +164,17 @@ static ANIMATING: Animating = Animating {
 unsafe fn element(view: View, raw: &RawNode, own: &[RawProp]) -> View {
     let mut id = None;
     let mut classes: Vec<Rc<str>> = Vec::new();
-    for p in own.iter().filter(|p| p.tag == tag::STR) {
+    for p in own {
         match p.prop {
             // SAFETY: the caller's.
-            extra::ID => id = Some(Rc::from(unsafe { str_of(p) })),
+            extra::ID if p.tag == tag::STR => id = Some(Rc::from(unsafe { str_of(p) })),
             // SAFETY: the caller's.
-            extra::CLASS => classes.push(Rc::from(unsafe { str_of(p) })),
+            extra::CLASS if p.tag == tag::STR => classes.push(Rc::from(unsafe { str_of(p) })),
+            // Its ref's class, held for animations (`c`, and the node
+            // named for it): what an animation of the ref names.
+            super::super::reactive::extra::REF if p.a != 0 && p.c & 1 != 0 => {
+                classes.push(ref_class(p.a));
+            }
             _ => {}
         }
     }
@@ -212,6 +218,14 @@ unsafe fn element(view: View, raw: &RawNode, own: &[RawProp]) -> View {
                     .push((Rc::downgrade(&element), handle)),
             }
         })
+}
+
+/// The class an element holding the ref at `at` has, while anime runs:
+/// `zgx-ref-` and the address in hex, so an animation of a ref (Odin's
+/// `animate(r, …)`) names its elements as a selector does, wherever one is
+/// taken.
+fn ref_class(at: u64) -> Rc<str> {
+    Rc::from(format!("zgx-ref-{at:x}"))
 }
 
 /// A scroll view's element told its offset, for animations following the

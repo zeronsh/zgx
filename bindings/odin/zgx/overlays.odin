@@ -78,9 +78,20 @@ placement :: proc(side: Placement_Side, align := Edge.Center, offset := f32(4)) 
 	return {prop = in_overlays(EXTRA_PLACEMENT), tag = TAG_NUM, word = u32(side) | u32(align) << 4, a = transmute(u64)f64(offset)}
 }
 // Where a modal sits, across and down, `inset` points in from the window's
-// edges.
-modal_placement :: proc(x := Edge.Center, y := Edge.Center, inset := f32(0)) -> Prop {
+// edges, or `insets` from each: top, right, bottom, left (a side sheet
+// clear of a toolbar).
+modal_placement :: proc {modal_placement_inset, modal_placement_sides}
+modal_placement_inset :: proc(x := Edge.Center, y := Edge.Center, inset := f32(0)) -> Prop {
 	return {prop = in_overlays(EXTRA_MODAL_PLACEMENT), tag = TAG_NUM, word = u32(x) | u32(y) << 4, a = transmute(u64)f64(inset)}
+}
+modal_placement_sides :: proc(x, y: Edge, insets: [4]f32) -> Prop {
+	return {
+		prop = in_overlays(EXTRA_MODAL_PLACEMENT),
+		tag = TAG_CORNERS,
+		word = u32(x) | u32(y) << 4,
+		a = u64(transmute(u32)insets[0]) | u64(transmute(u32)insets[1]) << 32,
+		b = u64(transmute(u32)insets[2]) | u64(transmute(u32)insets[3]) << 32,
+	}
 }
 // A popover's arrow toward its anchor, `size` points.
 arrow :: proc(size: f32) -> Prop {return area_num(in_overlays(EXTRA_ARROW), size)}
@@ -125,9 +136,13 @@ shortcut :: proc(keys: string) -> Prop {return Prop(string_prop(in_overlays(EXTR
 // Text shown as the pointer rests on it (any element).
 tooltip :: proc(text: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_TOOLTIP), text))}
 // The menu a secondary click on it opens (any element): `items` returns an
-// element whose children are the menu's items, made as it opens.
-context_menu :: proc(items: proc() -> Node) -> Prop {
-	return {prop = in_overlays(EXTRA_CONTEXT_MENU), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(items)))}
+// element whose children are the menu's items, made as it opens, with
+// `context.user_ptr` set to `data` if given (which row, of many sharing
+// one proc). Given a `Menu_Event`, `items` is told where it was asked for,
+// as `context_menu_span`.
+context_menu :: proc {context_menu_items, context_menu_span}
+context_menu_items :: proc(items: proc() -> Node, data: rawptr = nil) -> Prop {
+	return {prop = in_overlays(EXTRA_CONTEXT_MENU), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(items))), c = u64(uintptr(data))}
 }
 // Its context menu opens below it, as a button's would.
 context_menu_below :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_CONTEXT_MENU_BELOW), on)}
@@ -142,23 +157,25 @@ Menu_Event :: struct {
 // `context_menu`, told where and on which run it was asked for. A link run
 // with no menu of its own asks it too: nothing back shows its Open Link and
 // Copy Link.
-context_menu_span :: proc(items: proc(e: Menu_Event) -> Node) -> Prop {
-	return {prop = in_overlays(EXTRA_CONTEXT_MENU_SPAN), tag = TAG_FN, a = u64(uintptr(rawptr(call_span_menu))), b = u64(uintptr(rawptr(items)))}
+context_menu_span :: proc(items: proc(e: Menu_Event) -> Node, data: rawptr = nil) -> Prop {
+	return {prop = in_overlays(EXTRA_CONTEXT_MENU_SPAN), tag = TAG_FN, a = u64(uintptr(rawptr(call_span_menu))), b = u64(uintptr(rawptr(items))), c = u64(uintptr(data))}
 }
 @(private, thread_local)
 menu_asked: Menu_Event
 @(private)
-call_span_menu :: proc "c" (data, _: rawptr, at: ^[4]f32, span: i64, href: [^]u8, href_len: uint, text: [^]u8, text_len: uint, out: ^Raw_Tree) {
+call_span_menu :: proc "c" (data, user: rawptr, at: ^[4]f32, span: i64, href: [^]u8, href_len: uint, text: [^]u8, text_len: uint, out: ^Raw_Tree) {
 	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
 	menu_asked = {at[0], at[1], at[2], at[3], int(span), string(href[:href_len]), string(text[:text_len])}
 	row_tree(proc(r: Row) -> Node {return (cast(proc(e: Menu_Event) -> Node)r.data)(menu_asked)}, {data = data}, out)
 }
 
 // A modal's or popover's content, made each time it opens (a form starting
 // from what it edits, its state new) and kept while it closes: `content`
-// is given how many times it has opened.
-build :: proc(content: proc(opened: int) -> Node) -> Prop {
-	return {prop = in_overlays(EXTRA_BUILD), tag = TAG_FN, a = u64(uintptr(rawptr(call_case))), b = u64(uintptr(rawptr(content)))}
+// is given how many times it has opened, and runs with `context.user_ptr`
+// set to `data` if given (the record it edits).
+build :: proc(content: proc(opened: int) -> Node, data: rawptr = nil) -> Prop {
+	return {prop = in_overlays(EXTRA_BUILD), tag = TAG_FN, a = u64(uintptr(rawptr(call_case))), b = u64(uintptr(rawptr(content))), c = u64(uintptr(data))}
 }
 // A submenu's trigger's id: what `open_over` and selectors find it by.
 trigger_id :: proc(id: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_TRIGGER_ID), id))}
@@ -273,10 +290,12 @@ Toast :: struct {
 	// How long it stays, in milliseconds: 0, its kind's default (5 s, 7 for
 	// a warning, an error's until dismissed).
 	duration_ms:  f64,
-	// A button on it ("Undo", "Retry"): what it says and runs; the toast
-	// goes after.
+	// A button on it ("Undo", "Retry"): what it says and runs, with
+	// `context.user_ptr` set to `data` (what it undoes); the toast goes
+	// after.
 	action_label: string,
 	action:       proc(),
+	data:         rawptr,
 }
 @(private)
 Raw_Toast :: struct {
@@ -296,10 +315,17 @@ toast :: proc(t: Toast) -> u64 {
 		kind         = u32(t.kind),
 		duration_ms  = t.duration_ms if t.duration_ms > 0 else -1,
 		action_label = raw_str(t.action_label),
-		action       = call_plain if t.action != nil else nil,
+		action       = call_toast_action if t.action != nil else nil,
 		data         = rawptr(t.action),
+		user         = t.data,
 	}
 	return zgx_toast(current_runtime, &raw)
+}
+@(private)
+call_toast_action :: proc "c" (data, user: rawptr) {
+	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
+	(cast(proc())data)()
 }
 // Takes the toast `id` away, if it still shows.
 dismiss_toast :: proc(id: u64) {zgx_dismiss_toast(current_runtime, id)}

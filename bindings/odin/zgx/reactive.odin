@@ -431,8 +431,10 @@ Ref :: distinct rawptr
 
 // A ref, for elements to hold with `ref(r)`; it lives until `release_ref`.
 make_ref :: proc() -> Ref {return Ref(zgx_ref_new(current_runtime))}
-// The element holds `r` while it is mounted.
-ref_prop :: proc(r: Ref) -> Prop {return {prop = EXTRA_REF, a = u64(uintptr(r))}}
+// The element holds `r` while it is mounted; `animated`: animations of
+// `r` move it too (`ui.animate(r, …)`), as one of an id or class does,
+// costing what a named element does.
+ref_prop :: proc(r: Ref, animated := false) -> Prop {return {prop = EXTRA_REF, a = u64(uintptr(r)), c = u64(animated)}}
 ref :: proc {
 	make_ref,
 	ref_prop,

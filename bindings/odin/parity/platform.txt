@@ -32,8 +32,8 @@ Download.name                        Download
 Download.save_temp                   luau-only: internal to Luau and subject to change (the host's own download folder); Odin saves where it names (save_download)
 Download.save_to                     save_download
 Download.url                         Download
-DownloadOptions.on_finish            save_download.status
-DownloadOptions.on_progress          save_download.status
+DownloadOptions.on_finish            save_download_plain.status
+DownloadOptions.on_progress          save_download_plain.status
 FetchOptions.body                    Fetch_Options.body
 FetchOptions.file                    Fetch_Options.file
 FetchOptions.headers                 Fetch_Options.headers

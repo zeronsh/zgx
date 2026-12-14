@@ -136,7 +136,11 @@ node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 			// What selectors match: a mount point.
 			if v.prop >= EXTRA_ID && v.prop <= EXTRA_LABEL {flags |= NODE_NAMED}
 			// An area's (`events.odin`'s handlers, say): read by its area.
-			if v.prop >= EXTRA_AREA {flags |= NODE_AREA}
+			if v.prop >= EXTRA_AREA {
+				flags |= NODE_AREA
+				// A ref animations move: what they match.
+				if v.prop == EXTRA_REF && v.c != 0 {flags |= NODE_NAMED}
+			}
 		case Group:
 			// Interaction styles or a variant: styled apart.
 			append(&b.props, ..b.staged[v.start:v.start + v.len])
@@ -1489,6 +1493,9 @@ echo_sockets :: proc(h: Headless, on := true) {zgx_headless_sockets(Raw_Headless
 // Save dialogs answer as if the person took the suggested name in folder
 // `dir` ("": none again, each saying there are no dialogs).
 answer_saves_in :: proc(h: Headless, dir: string) {zgx_headless_save_into(Raw_Headless(h), raw_str(dir))}
+// As if the person clicked the notification tagged `tag`: its `on_click`
+// runs as the interface next runs its tasks (`ui.wait`).
+click_notification :: proc(h: Headless, tag: string) {zgx_headless_click_notification(Raw_Headless(h), raw_str(tag))}
 @(private)
 call_saved :: proc "c" (data: rawptr, _: rawptr, at: [^]u8, len: uint) {
 	context = handler_context
