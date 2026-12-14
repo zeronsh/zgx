@@ -407,6 +407,8 @@ fn a_select_chooses_from_its_menu_and_by_typing_while_closed() {
         key(&mut ui, Key::End);
         assert_eq!(value.get(), "d");
         assert_eq!(read(&ui).2, Some(false), "the arrows leave it closed");
+        key(&mut ui, Key::Space);
+        assert_eq!(read(&ui).2, Some(false), "Space leaves it closed");
         let alt = Modifiers {
             alt: true,
             ..Default::default()

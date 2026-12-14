@@ -2127,6 +2127,103 @@ mod tests {
         };
         assert!(bar.is_some(), "its items are in a menu bar");
     }
+    /// A menu opened from the keyboard under a resting pointer opens none of
+    /// its submenus and keeps focus on its first item, as Win32's and WPF's
+    /// do until the pointer moves; moving it then acts.
+    #[test]
+    fn a_menu_opened_under_a_resting_pointer_waits_for_it_to_move() {
+        use zgx::{
+            input::{InputEvent, Key, Modifiers},
+            widgets::Ui,
+        };
+        let mut ui = Ui::new(600., 400.);
+        let menus = vec![AppMenu::new(
+            "File",
+            [
+                AppMenuEntry::item("New", "new"),
+                AppMenuEntry::Submenu(AppMenu::new(
+                    "Recent",
+                    [AppMenuEntry::item("First", "first")],
+                )),
+            ],
+        )];
+        let elsewhere = std::rc::Rc::new(std::cell::Cell::new(None));
+        let mounted = elsewhere.clone();
+        let _view = ui.mount(
+            compose::column()
+                .child(app_menu_bar(menus, |_| {}).unwrap())
+                .child(
+                    compose::button()
+                        .h(200.)
+                        .child("Elsewhere")
+                        .on_mount(move |handle| mounted.set(Some(handle.node()))),
+                ),
+        );
+        ui.prepare_frame();
+        let press = |ui: &mut Ui, key: Key| {
+            ui.dispatch(InputEvent::KeyDown {
+                key,
+                modifiers: Modifiers::default(),
+                repeat: false,
+            });
+            ui.prepare_frame();
+        };
+        let focused = |ui: &Ui| {
+            let focused = ui.input.focused()?;
+            Some(ui.semantics.borrow().get(focused)?.label.clone())
+        };
+        // Where Recent shows, its menu open; then closed again.
+        ui.input.focus(&ui.scene, elsewhere.get());
+        press(&mut ui, Key::Function(10));
+        press(&mut ui, Key::ArrowDown);
+        assert_eq!(focused(&ui).as_deref(), Some("New"));
+        let recent = {
+            let scene = ui.scene.borrow();
+            let semantics = ui.semantics.borrow();
+            let mut pending = vec![scene.root()];
+            let mut found = None;
+            while let Some(node) = pending.pop() {
+                if semantics.get(node).is_some_and(|n| n.label == "Recent") {
+                    found = Some(scene.transformed_bounds(node));
+                }
+                pending.extend(scene.children(node).iter().copied());
+            }
+            found.expect("Recent, its menu open")
+        };
+        let (x, y) = (recent.x + 10., recent.y + recent.height / 2.);
+        press(&mut ui, Key::Escape);
+        ui.input.focus(&ui.scene, elsewhere.get());
+        ui.prepare_frame();
+        // The pointer rests there, the menu closed; the keyboard opens it.
+        ui.dispatch(InputEvent::PointerMove { x, y });
+        ui.prepare_frame();
+        press(&mut ui, Key::Function(10));
+        press(&mut ui, Key::ArrowDown);
+        ui.prepare_frame();
+        assert_eq!(focused(&ui).as_deref(), Some("New"), "not Recent's First");
+        // Moved, it acts: off it and back over Recent, Recent's menu opens.
+        ui.dispatch(InputEvent::PointerMove { x, y: y - 30. });
+        ui.prepare_frame();
+        ui.dispatch(InputEvent::PointerMove { x, y });
+        ui.prepare_frame();
+        let opened = {
+            let scene = ui.scene.borrow();
+            let semantics = ui.semantics.borrow();
+            let mut pending = vec![scene.root()];
+            let mut open = None;
+            while let Some(node) = pending.pop() {
+                if let Some(n) = semantics
+                    .get(node)
+                    .filter(|n| n.label == "Recent" && n.role == zgx::semantics::Role::MenuItem)
+                {
+                    open = n.expanded;
+                }
+                pending.extend(scene.children(node).iter().copied());
+            }
+            open
+        };
+        assert_eq!(opened, Some(true), "moved over it, Recent opens");
+    }
     #[test]
     fn rendered_items_show_their_shortcut_and_check_as_menus_do() {
         use zgx::{

@@ -9492,10 +9492,20 @@ fn open_element(
                 && (cx.target == root || matches!(cx.event, InputEvent::PointerDown { .. }))
                 && let Some(menu) = &item_menu
             {
-                menu.close_children(menu_trigger.as_ref());
+                // Not where the menu came up under a resting pointer: only
+                // the pointer moving (or pressing) over an item acts, as on
+                // Win32 and WPF.
+                let rested = matches!(cx.event, InputEvent::PointerEnter)
+                    && weak_ui
+                        .upgrade()
+                        .is_some_and(|ui| ui.input.hover_by_layout());
+                if !rested {
+                    menu.close_children(menu_trigger.as_ref());
+                }
                 // (A press opens it on activation, as a click always has.)
                 if let Some(open) = &menu_trigger
                     && matches!(cx.event, InputEvent::PointerEnter)
+                    && !rested
                 {
                     open.set(true);
                 }

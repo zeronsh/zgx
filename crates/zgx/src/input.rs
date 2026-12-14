@@ -986,6 +986,9 @@ struct State {
     hover_told: Vec<NodeId>,
     /// Where the pointer last was over the window (None: outside it).
     pointer: Option<(f32, f32)>,
+    /// Whether the enters and leaves being told are layout's, the pointer
+    /// resting (`refresh_hover`), not its moving.
+    hover_by_layout: bool,
     /// What files dragged in from outside are over (the hit target), then
     /// its ancestors as they were: their leave goes to the first of them
     /// still in the scene, so a zone round a node made again meanwhile
@@ -1965,7 +1968,18 @@ impl InputDispatcher {
             return;
         };
         let hit = self.hit_target(&scene.borrow(), x, y);
+        let was = std::mem::replace(&mut self.state.borrow_mut().hover_by_layout, true);
         self.set_hover(scene, hit);
+        self.state.borrow_mut().hover_by_layout = was;
+    }
+    /// Whether the `PointerEnter` or `PointerLeave` being told came from
+    /// layout moving under a resting pointer (`refresh_hover`), not from
+    /// the pointer moving: a menu opened from the keyboard under the pointer
+    /// opens none of its submenus, as Win32's and WPF's don't until the
+    /// pointer moves.
+    #[doc(hidden)]
+    pub fn hover_by_layout(&self) -> bool {
+        self.state.borrow().hover_by_layout
     }
     /// Hover where the pointer passed (`Ui::try_pointer_passed`): what a
     /// move to `x, y` does to hover, its enters and leaves, and nothing more.

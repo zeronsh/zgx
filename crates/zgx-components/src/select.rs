@@ -4,7 +4,7 @@
 //! option starting with what was typed, Up and Down and Enter and Space
 //! open it; open, it is a menu (arrows, typeahead, Enter, Escape). On
 //! Windows, closed, Up, Down, Home and End choose as a Win32 or WPF combo
-//! box's do, and Alt+Down, Alt+Up or F4 open it.
+//! box's do, Alt+Down, Alt+Up or F4 open it, and Space does nothing.
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -178,6 +178,8 @@ fn build(label: String, value: Signal<String>, options: Options, placeholder: St
                     Key::Function(4) if windows && !modifiers.alt => {
                         key_open.set(true);
                     }
+                    // Space opens no Win32 or WPF combo box.
+                    Key::Space if windows => {}
                     // Typing chooses, closed, as a native select does.
                     Key::Character(typed)
                         if !(modifiers.meta || modifiers.control || modifiers.alt) =>
