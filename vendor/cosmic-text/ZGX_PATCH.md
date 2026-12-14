@@ -698,3 +698,12 @@ whose graph fails, is swash's as before. Both `swash_image` and
 `swash_image_transformed` take it, fake italic slant included. The 0.11
 tiny-skia dev-dependency, unused, is dropped for the 0.12 one zgx-gpu
 already has.
+
+## A slanted glyph, unhinted (zgx-cosmic-text 0.20.1)
+
+A glyph slanted for italic asked of a face without one (`FAKE_ITALIC`) is
+drawn from its unhinted outline (`hinted_glyph`; under a transform too,
+`swash_image_transformed`), as Skia hints no glyph
+that isn't axis aligned (its FreeType typeface's `onFilterRec`: fake
+italic's skew counts). Hinted then slanted, DejaVu Sans's x-height at 15 px
+snapped to 9 whole rows; Chrome's is 8.2, its top row part covered.
