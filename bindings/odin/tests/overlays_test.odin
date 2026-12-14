@@ -1,6 +1,7 @@
 // The overlays area: modal, popover, menu, menu items, layer, tooltip.
 package zgx_test
 
+import "core:fmt"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -364,4 +365,43 @@ an_overlay_made_eager_builds_its_panel_as_it_mounts :: proc(t: ^testing.T) {
 	ui.set(lazy_open, true)
 	ui.wait(h, 0)
 	testing.expect_value(t, panel_builds, [2]int{1, 1})
+}
+
+// Which row a shared menu proc serves: its `data`.
+Menu_Row :: struct {
+	name: string,
+}
+rename_menu :: proc() -> ui.Node {
+	row := cast(^Menu_Row)context.user_ptr
+	return ui.column({ui.menu_item(fmt.tprintf("Rename %s", row.name))})
+}
+delete_menu :: proc(e: ui.Menu_Event) -> ui.Node {
+	row := cast(^Menu_Row)context.user_ptr
+	return ui.column({ui.menu_item(fmt.tprintf("Delete %s (%d)", row.name, e.span))})
+}
+
+// Rows sharing one menu proc each open theirs, built with their own data;
+// told the event, it is the same.
+@(test)
+a_context_menu_builds_with_its_rows_data :: proc(t: ^testing.T) {
+	alpha, beta := Menu_Row{"alpha"}, Menu_Row{"beta"}
+	for row, i in ([]^Menu_Row{&alpha, &beta}) {
+		h := ui.headless()
+		defer ui.destroy(h)
+		ui.mount(h, ui.column({
+			ui.text({ui.context_menu(rename_menu, &alpha), "Alpha"}),
+			ui.text({ui.context_menu(rename_menu, &beta), "Beta"}),
+			ui.text({ui.context_menu(delete_menu, row), "Gamma"}),
+		}))
+		testing.expect(t, ui.click_button(h, "Beta" if i == 1 else "Alpha", 2))
+		ui.wait(h, 0)
+		testing.expect(t, ui.has_text(h, fmt.tprintf("Rename %s", row.name)))
+		testing.expect(t, !ui.has_text(h, fmt.tprintf("Rename %s", "alpha" if i == 1 else "beta")))
+	}
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.text({ui.context_menu(delete_menu, &beta), "Gamma"})}))
+	testing.expect(t, ui.click_button(h, "Gamma", 2))
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Delete beta (-1)"))
 }
