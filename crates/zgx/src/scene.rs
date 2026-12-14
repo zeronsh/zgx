@@ -10852,7 +10852,9 @@ impl Scene {
         }
     }
     /// How far below its place `id` holds to stay `top` below its scroll
-    /// view's top, its box staying inside its parent's content box.
+    /// view's top, inside the view's padding (which scrolls with its
+    /// content, as Chrome holds it inside a scroll container's), its box
+    /// staying inside its parent's content box.
     fn sticky_offset(&self, id: NodeId, top: f32) -> f32 {
         let Some(content) = self.ancestors(id).find(|node| self.node(*node).scroll_copy) else {
             return 0.;
@@ -10869,7 +10871,13 @@ impl Scene {
         let room = inside.y + inside.height - padding - own.y - own.height - style.margin.bottom;
         let scrolled = -self.node(content).transform.y;
         let natural = own.y - self.node(content).bounds.y;
-        (scrolled + top - natural).min(room).max(0.)
+        let content_style = self.style(content);
+        let inside_padding = content_style
+            .padding_edges
+            .map_or(content_style.padding, |edges| edges.top);
+        (scrolled + top + inside_padding - natural)
+            .min(room)
+            .max(0.)
     }
     /// `id`'s `z` (0 unless raised).
     pub fn z(&self, id: NodeId) -> i32 {
@@ -20390,6 +20398,39 @@ impl Scene {
             snapped.width,
             snapped.height,
         )
+    }
+    /// Node `id`'s box as laid out, in the points of its box as a walk that
+    /// snaps paints it (`snapped_bounds`), where that moved it and it has
+    /// layered backgrounds (`Background::Layers`): Blink lays a background's
+    /// boxes out from the box as laid out, each edge then on its own pixel.
+    /// Plumbing for zgx-gpu, not a stable API.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn background_laid_out(&self, id: NodeId) -> Option<Rect> {
+        let node = self.node(id);
+        let (NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }) = &node.kind else {
+            return None;
+        };
+        let layered = (quad.decoration.as_ref()).is_some_and(|detail| {
+            matches!(
+                detail.background,
+                Some(crate::decoration::Background::Layers(_))
+            )
+        });
+        if !layered || node.boxed & OFF_GRID == 0 || !self.kept_snaps(id) {
+            return None;
+        }
+        let snapped = self.snapped_bounds(node, node.bounds);
+        let laid = node.bounds;
+        (snapped != laid).then(|| {
+            Rect::new(
+                laid.x - snapped.x,
+                laid.y - snapped.y,
+                laid.width,
+                laid.height,
+            )
+        })
     }
     /// A kept frame's item (`item_in`) on whole device pixels, as the walk
     /// that recorded it put its boxes (`snap_items`). A renderer calls it
