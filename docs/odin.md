@@ -165,6 +165,12 @@ What's the same:
   `ui.effect`, `ui.batch`, `ui.after`, `ui.every`. A state given to an
   element *is* its binding: `ui.text({"Clicked ", count, " times"})`
   updates as `count` changes, with no proc run, as a Luau template does.
+- **Components.** `ui.component(card, Card{title = "Disk"}, {ui.id("disk"),
+  child})` is Luau's `Card { title = "Disk", id = "disk", child }`: an
+  instance of `card :: proc(c: ^Card) -> ui.Node`, built as it mounts with
+  its own copy of the props (freed as it goes), its `use_*` its own, named
+  by `id` and `class` for selectors, and its child nodes shown where its
+  tree puts `ui.children()`. `ui.component(build)` takes no props.
 - **What a build owns.** `ui.use_state`, `ui.use_effect`, `ui.use_computed`
   and `ui.use_new(T)` (a `T` on the heap) made in a component's build, a
   row's, or what `show`, `switch_view` and `tabs` build, are that
@@ -212,9 +218,8 @@ the job itself; each line in `parity/` says which and why:
   `ui.override`, `ui.highlighter`): an Odin app is the host, holding its
   states and procs itself, and calls native code directly.
 - **What Lua tables need** (`ui.json`, `ui.null`, `ui.object`,
-  `JsonData`, `State.patch`, `ui.component`): Odin has
-  `core:encoding/json` and its own types; an Odin state holds one value,
-  and a proc returning a `Node` already is a component.
+  `JsonData`, `State.patch`): Odin has `core:encoding/json` and its own
+  types, and an Odin state holds one value.
 - **Script conveniences Rust has no API for either** (`ui.persist`,
   `ui.sorted`, `ui.debounced`, `ui.zip`, `ui.sleep`, `ui.try`): they keep a
   script's work out of the VM; Odin writes its files (`core:os`), sorts

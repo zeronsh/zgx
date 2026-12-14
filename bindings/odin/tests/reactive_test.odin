@@ -304,6 +304,54 @@ a_component_reads_what_the_nearest_node_above_provided :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(other, "no theme"))
 }
 
+// A component's props: this test's alone.
+Card_Props :: struct {
+	title: string,
+}
+titled_card :: proc(c: ^Card_Props) -> ui.Node {
+	n := ui.use_state(0)
+	return ui.column({ui.button({ui.on_click(bump_card, n), ui.text({c.title, ": ", n})}), ui.children()})
+}
+bump_card :: proc(s: ui.Int) {ui.add(s, 1)}
+card_note :: proc() -> ui.Node {return ui.text({"Card note"})}
+
+@(test)
+a_component_is_luaus_an_instance_with_its_props_children_and_name :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	disk := Card_Props{"Disk"}
+	ui.mount(h, ui.column({
+		ui.component(titled_card, disk, {ui.id("disk"), ui.text({"3 GB free"})}),
+		ui.component(titled_card, Card_Props{"Net"}),
+		ui.component(proc() -> ui.Node {return ui.text({"No props"})}),
+	}))
+	// Its own copy of the props.
+	disk.title = "Changed"
+	testing.expect(t, ui.has_text(h, "Disk: 0"))
+	testing.expect(t, ui.has_text(h, "Net: 0"))
+	testing.expect(t, ui.has_text(h, "No props"))
+	// Its children, where its tree puts them.
+	shown, _ := ui.bounds(h, "Disk: 0")
+	child, _ := ui.bounds(h, "3 GB free")
+	testing.expect(t, child[1] > shown[1])
+	// Each instance's own state.
+	testing.expect(t, ui.click(h, "Disk: 0"))
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Disk: 1"))
+	testing.expect(t, ui.has_text(h, "Net: 0"))
+	// Its id names it for selectors. The thread's first owner builds the
+	// tree again in its place (as any tree naming an element), each
+	// instance with its props, which the first build doesn't free.
+	notes := ui.owner("card notes")
+	testing.expect_value(t, ui.contribute(notes, "#disk", .After, card_note), ui.Compose_Error.None)
+	testing.expect(t, ui.has_text(h, "Card note"))
+	note, _ := ui.bounds(h, "Card note")
+	testing.expect(t, note[1] > child[1])
+	testing.expect(t, ui.has_text(h, "Disk: 0"))
+	testing.expect(t, ui.has_text(h, "Net: 0"))
+	testing.expect_value(t, ui.retract(notes), ui.Compose_Error.None)
+}
+
 @(test)
 a_label_follows_its_state :: proc(t: ^testing.T) {
 	h := ui.headless()
