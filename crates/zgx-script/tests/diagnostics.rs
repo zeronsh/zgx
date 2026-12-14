@@ -402,7 +402,7 @@ fn a_span_label_is_the_runs_accessible_name() {
             .borrow()
             .iter()
             .filter(|(_, s)| s.role == zgx::semantics::Role::Button)
-            .map(|(_, s)| s.label.clone())
+            .map(|(_, s)| s.label.to_string())
             .collect();
     assert_eq!(names, vec!["Citation 1, Sleep study.pdf".to_string()]);
 }
