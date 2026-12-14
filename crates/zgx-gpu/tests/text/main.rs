@@ -78,9 +78,10 @@ mod span_box;
 mod span_corners;
 #[path = "../strike_scaled.rs"]
 mod strike_scaled;
-#[cfg(target_os = "macos")]
 #[path = "../synthetic_bold.rs"]
 mod synthetic_bold;
+#[path = "../synthetic_bold_at_scale.rs"]
+mod synthetic_bold_at_scale;
 #[path = "../synthetic_bold_key.rs"]
 mod synthetic_bold_key;
 #[path = "../text_scripts.rs"]
