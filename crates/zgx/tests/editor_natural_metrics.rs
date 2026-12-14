@@ -5,7 +5,7 @@ use zgx::{
     rich_text::RichText,
     scene::Color,
     text_layout::{FallbackTextLayout, FontStyle, LetterSpacing},
-    widgets::{EditorHandle, SpanStyle, Ui},
+    widgets::{EditorHandle, LineInset, SpanStyle, Ui},
 };
 
 fn fixture(text: &str) -> (Ui, EditorHandle, Rc<Cell<usize>>) {
@@ -115,6 +115,52 @@ fn span_weights_and_mentions_use_the_displayed_rich_shaper() {
     editor.rehighlight();
     ui.prepare_frame();
     assert!(editor.text_metrics(80.).unwrap().revision > styled.revision);
+}
+
+/// An editor's line caches for its metrics are made the first time it is
+/// measured: a highlighter and lines' room given before then shape what it
+/// measures as they would once it has been.
+#[test]
+fn spans_and_room_given_before_the_first_measure_count() {
+    let style = |editor: &EditorHandle| {
+        editor.set_span_highlighter(Some(Rc::new(|line, _| {
+            (vec![(0..line.len(), SpanStyle::default().weight(600))], 0)
+        })));
+        editor.set_line_insets(Some(Rc::new(|i, _, _| {
+            LineInset::new(if i == 1 { 30. } else { 0. }, 5., 0.)
+        })));
+    };
+    let text = "@mention and bold text\nan indented line of words\n";
+    let wide = |rich: &RichText, width| -> Box<dyn zgx::text_layout::TextLayout> {
+        let runs: Vec<_> = (rich.runs().iter().cloned())
+            .map(|mut run| {
+                if run.font.weight >= 600 {
+                    run.font.letter_spacing = LetterSpacing::px(3.);
+                }
+                run
+            })
+            .collect();
+        Box::new(FallbackTextLayout::with_rich(
+            &RichText::new(rich.text(), runs).unwrap(),
+            width,
+        ))
+    };
+    let (ui, before, _) = fixture(text);
+    ui.scene.borrow_mut().set_rich_text_shaper(wide);
+    let plain = before.text_metrics(80.).unwrap();
+    style(&before);
+    ui.prepare_frame();
+    let measured_first = before.text_metrics(80.).unwrap();
+    assert!(measured_first.unwrapped_width > plain.unwrapped_width);
+    assert!(measured_first.wrapped_height > plain.wrapped_height);
+
+    let (ui, after, _) = fixture(text);
+    ui.scene.borrow_mut().set_rich_text_shaper(wide);
+    style(&after);
+    ui.prepare_frame();
+    let styled_first = after.text_metrics(80.).unwrap();
+    assert_eq!(styled_first.unwrapped_width, measured_first.unwrapped_width);
+    assert_eq!(styled_first.wrapped_height, measured_first.wrapped_height);
 }
 
 #[test]

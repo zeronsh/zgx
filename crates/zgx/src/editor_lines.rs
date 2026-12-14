@@ -1508,6 +1508,14 @@ impl LineCache {
         self.tall.get() || self.has_insets()
     }
     /// Whether its lines have room of their own (`set_insets`).
+    /// Its highlighter (`set_highlighter`).
+    pub(crate) fn highlighter(&self) -> Option<SpanHighlighter> {
+        self.highlighter.borrow().clone()
+    }
+    /// Its lines' room (`set_insets`).
+    pub(crate) fn insets(&self) -> Option<LineInsets> {
+        (self.rare.borrow().as_ref()).and_then(|rare| rare.insets.clone())
+    }
     pub(crate) fn has_insets(&self) -> bool {
         self.rare_set.get()
             && (self.rare.borrow().as_ref()).is_some_and(|rare| rare.insets.is_some())
