@@ -517,62 +517,117 @@ call_case_str :: proc "c" (data: rawptr, user: rawptr, value: u64, out: ^Raw_Tre
 // last plays `exit` over it and goes once that ends, both as `opts` says
 // (anime's properties: `{{"opacity", ui.Tween{from = 0, to = 1}}}`). With
 // `wait`, the new content mounts once the last has left; with `initial`,
-// the first content enters too.
+// the first content enters too. `args` size the box its content fills
+// (`ui.w`, `ui.grow`, `ui.absolute`…).
 Presence :: struct {
-	value:       Int,
-	content:     proc(value: int) -> Node,
-	enter, exit: []Anime_Prop,
-	opts:        Animate,
-	wait:        bool,
-	initial:     bool,
+	// An Int's value is made by `content`, a Str's by `text_content`: ""
+	// shows nothing, as Luau's nil (a form's error until there is one).
+	value:        union {
+		Int,
+		Str,
+	},
+	content:      proc(value: int) -> Node,
+	text_content: proc(value: string) -> Node,
+	enter, exit:  []Anime_Prop,
+	opts:         Animate,
+	wait:         bool,
+	initial:      bool,
+	// `context.user_ptr` while its content is made: which one, of several
+	// sharing a proc.
+	data:         rawptr,
 }
-presence :: proc(p: Presence) -> Node {
+// A presence's value, read: a Str's cloned for as long as it shows.
+@(private)
+Presence_Value :: union {
+	int,
+	string,
+}
+@(private)
+presence_value :: proc(v: union {
+		Int,
+		Str,
+	}) -> Presence_Value {
+	switch s in v {
+	case Int:
+		return get(s)
+	case Str:
+		return get_str(s)
+	}
+	return nil
+}
+@(private)
+presence_shows :: proc(v: Presence_Value) -> bool {
+	text, is_text := v.(string)
+	return v != nil && (!is_text || text != "")
+}
+@(private)
+presence_keep :: proc(v: Presence_Value) -> Presence_Value {
+	if text, ok := v.(string); ok {return strings.clone(text)}
+	return v
+}
+@(private)
+presence_drop :: proc(v: Presence_Value) {
+	if text, ok := v.(string); ok {delete(text)}
+}
+presence :: proc(p: Presence, args: []Arg = nil) -> Node {
 	s := new(Presence_State)
 	s.p = p
 	s.p.enter = slice.clone(p.enter)
 	s.p.exit = slice.clone(p.exit)
 	s.count = state(0)
 	// Its first content now; each change after through the effect.
-	append(&s.entries, Presence_Entry{key = next_presence_key(), value = get(p.value)})
-	set(s.count, 1)
-	if p.initial {presence_enter(s)}
+	if first := presence_value(p.value); presence_shows(first) {
+		append(&s.entries, Presence_Entry{key = next_presence_key(), value = presence_keep(first)})
+		set(s.count, 1)
+		if p.initial {presence_enter(s)}
+	}
 	s.watch = effect(proc(s: ^Presence_State) {
-		v := get(s.p.value)
+		v := presence_value(s.p.value)
 		if !s.started {
 			s.started = true
 			return
 		}
 		untracked_presence_change(s, v)
 	}, s)
-	return overlay({
-		on_cleanup(proc(data: rawptr) {
-				s := cast(^Presence_State)data
-				release_effect(s.watch)
-				if s.enter_timer != nil {stop(s.enter_timer)}
-				gone := make([dynamic]Animation, context.temp_allocator)
-				for a, owner in presence_leaving {
-					if owner == s {append(&gone, a)}
-				}
-				for a in gone {delete_key(&presence_leaving, a)}
-				delete(s.p.enter)
-				delete(s.p.exit)
-				delete(s.entries)
-				free(s)
-			}, s),
-		each({count = s.count, data = s, key = proc(r: Row) -> u64 {
-				return (cast(^Presence_State)r.data).entries[r.index].key
-			}, row = proc(r: Row) -> Node {
-				s := cast(^Presence_State)r.data
-				e := s.entries[r.index]
-				return column({id(presence_id(e.key)), s.p.content(e.value)})
-			}}),
-	})
+	own := make([]Arg, len(args) + 2, context.temp_allocator)
+	copy(own, args)
+	own[len(args)] = on_cleanup(proc(data: rawptr) {
+			s := cast(^Presence_State)data
+			release_effect(s.watch)
+			if s.enter_timer != nil {stop(s.enter_timer)}
+			gone := make([dynamic]Animation, context.temp_allocator)
+			for a, owner in presence_leaving {
+				if owner == s {append(&gone, a)}
+			}
+			for a in gone {delete_key(&presence_leaving, a)}
+			for e in s.entries {presence_drop(e.value)}
+			if v, ok := s.waiting.?; ok {presence_drop(v)}
+			delete(s.p.enter)
+			delete(s.p.exit)
+			delete(s.entries)
+			free(s)
+		}, s)
+	own[len(args) + 1] = each({count = s.count, data = s, key = proc(r: Row) -> u64 {
+			return (cast(^Presence_State)r.data).entries[r.index].key
+		}, row = proc(r: Row) -> Node {
+			s := cast(^Presence_State)r.data
+			e := s.entries[r.index]
+			context.user_ptr = s.p.data if s.p.data != nil else context.user_ptr
+			switch v in e.value {
+			case int:
+				return column({id(presence_id(e.key)), s.p.content(v)})
+			case string:
+				return column({id(presence_id(e.key)), s.p.text_content(v)})
+			}
+			return column({id(presence_id(e.key))})
+		}})
+	return overlay(own)
 }
 
 @(private)
 Presence_Entry :: struct {
 	key:     u64,
-	value:   int,
+	value:   Presence_Value,
 	leaving: bool,
 }
 @(private)
@@ -582,8 +637,8 @@ Presence_State :: struct {
 	count:    Int,
 	watch:    Effect,
 	started:  bool,
-	// With `wait`: the value to show once what leaves has gone.
-	waiting:  Maybe(int),
+	// With `wait`: the value to show once what leaves has gone (kept).
+	waiting:  Maybe(Presence_Value),
 	// The entry to play `enter` on once it has mounted, and the timer
 	// that does (stopped by the next, or as it goes: fired or not).
 	entering:    u64,
@@ -599,7 +654,7 @@ presence_id :: proc(key: u64) -> string {return fmt.tprintf("zgx-presence-%d", k
 presence_leaving: map[Animation]^Presence_State
 
 @(private)
-untracked_presence_change :: proc(s: ^Presence_State, v: int) {
+untracked_presence_change :: proc(s: ^Presence_State, v: Presence_Value) {
 	leaving := false
 	for &e in s.entries {
 		if e.leaving {
@@ -608,6 +663,7 @@ untracked_presence_change :: proc(s: ^Presence_State, v: int) {
 		}
 		e.leaving, leaving = true, true
 		a := animate(fmt.tprintf("#%s", presence_id(e.key)), s.p.exit, s.p.opts)
+		on_heap(&presence_leaving)
 		presence_leaving[a] = s
 		animation_then(a, proc(a: Animation) {
 			s, ok := presence_leaving[a]
@@ -618,10 +674,11 @@ untracked_presence_change :: proc(s: ^Presence_State, v: int) {
 		})
 	}
 	if s.p.wait && leaving {
-		s.waiting = v
+		if was, ok := s.waiting.?; ok {presence_drop(was)}
+		s.waiting = presence_keep(v)
 		return
 	}
-	presence_add(s, v)
+	presence_add(s, presence_keep(v))
 }
 
 // Takes out what has left (each exit ended), then adds what waited.
@@ -630,6 +687,7 @@ presence_gone :: proc(s: ^Presence_State) {
 	// Exits end in the order they began: the first leaving entry is done.
 	for e, i in s.entries {
 		if e.leaving {
+			presence_drop(e.value)
 			ordered_remove(&s.entries, i)
 			break
 		}
@@ -642,7 +700,12 @@ presence_gone :: proc(s: ^Presence_State) {
 }
 
 @(private)
-presence_add :: proc(s: ^Presence_State, v: int) {
+presence_add :: proc(s: ^Presence_State, v: Presence_Value) {
+	// Nothing ("") enters nothing: what showed has left.
+	if !presence_shows(v) {
+		presence_drop(v)
+		return
+	}
 	append(&s.entries, Presence_Entry{key = next_presence_key(), value = v})
 	set(s.count, len(s.entries))
 	presence_enter(s)

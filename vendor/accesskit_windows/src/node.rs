@@ -623,7 +623,19 @@ impl NodeWrapper<'_> {
         if self.node.supports_url() {
             return true;
         }
-        self.node.has_value() && !self.node.label_comes_from_value()
+        // zgx patch: a heading's text is its name and its Text, not a value:
+        // a static text has no Value pattern on Win32 or in WPF (as a
+        // browser's heading has none), and Narrator read the text twice.
+        self.node.has_value()
+            && !self.node.label_comes_from_value()
+            && self.node.role() != Role::Heading
+    }
+
+    // zgx patch: a password field's value is refused, as a Win32 password
+    // edit's and WPF's PasswordBox's are (UIA_E_INVALIDOPERATION), and its
+    // changes aren't told: only its Text, which is bullets.
+    fn value_is_told(&self) -> bool {
+        self.node.role() != Role::PasswordInput
     }
 
     fn is_range_value_pattern_supported(&self) -> bool {
@@ -722,11 +734,14 @@ impl NodeWrapper<'_> {
             .and_then(|s| s.try_into().ok())
     }
 
+    // zgx patch: zgx gives ARIA's levels, 1 for the top, so UIA's Level is
+    // the level itself (upstream adds 1 to AccessKit's zero-based one). A
+    // heading's level is its HeadingLevel alone, as Core-AAM maps it.
     fn level(&self) -> Option<i32> {
-        self.node
-            .level()
-            .and_then(|level| level.checked_add(1))
-            .and_then(|level| level.try_into().ok())
+        if self.node.role() == Role::Heading {
+            return None;
+        }
+        self.node.level().and_then(|level| level.try_into().ok())
     }
 
     // zgx patch: a heading's level as UIA's HeadingLevel1..9, which
@@ -791,6 +806,25 @@ impl NodeWrapper<'_> {
     ) {
         self.enqueue_simple_property_changes(queue, context, element, old);
         self.enqueue_pattern_property_changes(queue, element, old);
+        // zgx patch: the value's changes, out of `patterns!` (see
+        // value_is_told).
+        if self.is_value_pattern_supported()
+            && old.is_value_pattern_supported()
+            && self.value_is_told()
+            && old.value_is_told()
+        {
+            let old_value = old.value();
+            let new_value = self.value();
+            if old_value != new_value {
+                enqueue_property_change(
+                    queue,
+                    element,
+                    UIA_ValueValuePropertyId,
+                    old_value.into(),
+                    new_value.into(),
+                );
+            }
+        }
         self.enqueue_property_implied_events(queue, element, old);
     }
 
@@ -1478,9 +1512,19 @@ patterns! {
         }
     )),
     (UIA_ValuePatternId, IValueProvider, IValueProvider_Impl, is_value_pattern_supported, (
-        (UIA_ValueValuePropertyId, Value, value, BSTR),
         (UIA_ValueIsReadOnlyPropertyId, IsReadOnly, is_read_only, BOOL)
     ), (
+        // zgx patch: see value_is_told.
+        fn Value(&self) -> Result<BSTR> {
+            self.resolve(|node| {
+                let mut buffer = StringBuffer::acquire();
+                let mut wrapper = NodeWrapper { node: &node, string_buffer: &mut buffer };
+                if !wrapper.value_is_told() {
+                    return Err(invalid_operation());
+                }
+                Ok(wrapper.value().into())
+            })
+        },
         fn SetValue(&self, value: &PCWSTR) -> Result<()> {
             self.do_action(|| {
                 let value = unsafe { value.to_string() }.unwrap();

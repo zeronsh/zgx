@@ -921,7 +921,7 @@ impl Words {
                 };
                 for glyph in included {
                     let glyph_font_size = glyph.metrics_opt.map_or(font_size, |m| m.font_size);
-                    let x_advance = glyph_font_size.mul_add(glyph.x_advance, 0.0);
+                    let x_advance = cosmic_text::skia_advance(glyph_font_size * glyph.x_advance);
                     let mut laid = glyph.laid(
                         glyph_font_size,
                         glyph.metrics_opt.map(|m| m.line_height),
@@ -1024,5 +1024,25 @@ mod grid_tests {
             letter_spacing: LetterSpacing::ZERO,
             ..grid
         }));
+    }
+}
+
+#[cfg(test)]
+mod shape_room_tests {
+    use cosmic_text::{Attrs, AttrsList, Family, FontSystem, ShapeWord};
+
+    /// A word's glyphs are shaped into room for exactly them: boxed for the
+    /// cache (`WordCache::words`), a word of a glyph or two isn't moved.
+    #[test]
+    fn a_words_glyphs_take_the_room_they_need() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let attrs = AttrsList::new(&Attrs::new().family(Family::Name("DejaVu Sans")));
+        for word in ["a", "ab", "abc", "abcde"] {
+            let shaped = ShapeWord::plain(&mut fonts, word, &attrs, false);
+            assert_eq!(shaped.glyphs.len(), word.len(), "{word}");
+            assert_eq!(shaped.glyphs.capacity(), word.len(), "{word}");
+        }
     }
 }

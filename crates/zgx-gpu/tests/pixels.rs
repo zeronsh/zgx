@@ -1677,18 +1677,21 @@ fn declarative_scroll_clips_children_and_repairs_damage_without_relayout() {
             "scroll={position}, height={allocation}"
         );
         let pixel = |x: usize, y: usize| &partial[(y * 128 + x) * 4..(y * 128 + x) * 4 + 4];
-        assert_eq!(pixel(64, 4), &[16, 32, 48, 255]);
-        assert_eq!(pixel(64, allocation as usize - 4), &[16, 32, 48, 255]);
-        let row = ((offset.get() + 2.) / 20.).floor() as usize;
-        assert_eq!(
-            pixel(64, 10),
-            if row.is_multiple_of(2) {
-                &[238, 51, 34, 255]
-            } else {
-                &[34, 68, 238, 255]
+        // Its padding scrolls with its rows, as a CSS scroll container's:
+        // down `y`, the background in the padding before and after them,
+        // otherwise the row there.
+        let shown = |y: usize| {
+            let along = y as f32 + offset.get() - 8.;
+            match (0. ..160.).contains(&along) {
+                false => [16, 32, 48, 255],
+                true if ((along / 20.).floor() as usize).is_multiple_of(2) => [238, 51, 34, 255],
+                true => [34, 68, 238, 255],
             }
-        );
-        assert!(offset.get() <= (160. - (allocation - 16.)).max(0.));
+        };
+        for y in [4, 10, allocation as usize - 4] {
+            assert_eq!(pixel(64, y), &shown(y), "scroll={position}, y={y}");
+        }
+        assert!(offset.get() <= (176. - allocation).max(0.));
     }
 }
 
@@ -1798,19 +1801,22 @@ fn horizontal_scroll_clips_padding_and_repairs_compositor_damage() {
             "offset={position} width={allocation}"
         );
         let pixel = |x: usize, y: usize| &partial[(y * 176 + x) * 4..(y * 176 + x) * 4 + 4];
-        assert_eq!(pixel(4, 40), &[16, 32, 48, 255]);
-        assert_eq!(pixel(allocation as usize - 4, 40), &[16, 32, 48, 255]);
-        assert_eq!(pixel(12, 4), &[16, 32, 48, 255]);
-        let cell = ((offset.get() + 2.) / 40.).floor() as usize;
-        assert_eq!(
-            pixel(10, 40),
-            if cell.is_multiple_of(2) {
-                &[238, 51, 34, 255]
-            } else {
-                &[34, 68, 238, 255]
+        // Its padding scrolls across with its cells (CSS's): across `x`,
+        // the background in the padding before and after them, otherwise
+        // the cell there. Above them its padding stays.
+        let shown = |x: usize| {
+            let along = x as f32 + offset.get() - 8.;
+            match (0. ..320.).contains(&along) {
+                false => [16, 32, 48, 255],
+                true if ((along / 40.).floor() as usize).is_multiple_of(2) => [238, 51, 34, 255],
+                true => [34, 68, 238, 255],
             }
-        );
-        assert!(offset.get() <= 320. - (allocation - 16.));
+        };
+        for x in [4, 10, allocation as usize - 4] {
+            assert_eq!(pixel(x, 40), &shown(x), "offset={position}, x={x}");
+        }
+        assert_eq!(pixel(12, 4), &[16, 32, 48, 255]);
+        assert!(offset.get() <= 336. - allocation);
     }
 }
 
@@ -1836,20 +1842,23 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
             ),
     );
     let mut previous_extent = 0.;
-    // The platform's thumb at rest, in a track at the content's edge (120):
-    // zgx's 7 across an 11 track, 2 short of each end and at least 22 long
+    // The platform's thumb at rest, in a track at the padding box's edge
+    // (128), its padding scrolling with its content as CSS's: zgx's 7
+    // across an 11 track, 2 short of each end and at least 22 long
     // (Chrome's on macOS), drawn whole; GNOME's 8 across a 12 track and at
-    // least 40; Windows' 6 across a 12 track and at least 30, between arrow
-    // buttons 12 long at each end. Each rounded; GNOME's and Windows' ends
-    // drawn 2 in. (track, across, least, arrows, ends, inset)
+    // least 40, its ends drawn 2 in; Windows' (scrollbars always shown:
+    // Chrome's classic Fluent one) 9 across a 15 track and at least 17,
+    // between arrow buttons 18 long at each end, in Chrome's dark grey (the
+    // built-in theme is dark). Each rounded. (track, across, least, arrows,
+    // ends, inset)
     let (track, across, least, arrows, ends, inset) = if cfg!(target_os = "linux") {
         (12, 8, 40, 0, 0, 2)
     } else if cfg!(windows) {
-        (12, 6, 30, 12, 0, 2)
+        (15, 9, 17, 18, 0, 0)
     } else {
         (11, 7, 22, 0, 2, 0)
     };
-    let left = 120 - track + (track - across) / 2;
+    let left = 128 - track + (track - across) / 2;
     for (position, height, shown) in [
         (0., 400., true),
         (168., 400., true),
@@ -1870,8 +1879,12 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
         gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., 128., 96.)])
             .unwrap();
         assert_eq!(partial, gpu.readback().unwrap());
-        let accent = [94, 165, 255, 255];
-        // (Its arrows' carets, in the accent too, left out.)
+        let accent = if cfg!(windows) {
+            [0x9f, 0x9f, 0x9f, 255]
+        } else {
+            [94, 165, 255, 255]
+        };
+        // (Its arrows' carets, in the thumb's colour too, left out.)
         let visible: Vec<_> = partial
             .as_chunks::<4>()
             .0
@@ -1879,13 +1892,13 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
             .enumerate()
             .filter(|(_, p)| **p == accent)
             .map(|(i, _)| (i % 128, i / 128))
-            .filter(|(_, row)| *row >= 8 + arrows && *row < 8 + 64 - arrows)
+            .filter(|(_, row)| *row >= arrows && *row < 80 - arrows)
             .collect();
         if shown {
-            // Along the 64 the padding leaves (less its arrows or ends),
-            // over the 336 it scrolls.
-            let along = 64 - 2 * (arrows + ends);
-            let y = 8 + arrows + ends + ((along - least) as f32 * position / 336.) as usize;
+            // Along its 80 (less its arrows or ends), over the 336 it
+            // scrolls (its 400 and its padding's 16, less its 80).
+            let along = 80 - 2 * (arrows + ends);
+            let y = arrows + ends + ((along - least) as f32 * position / 336.) as usize;
             assert!(
                 visible.contains(&(left + across / 2, y + least / 2)),
                 "thumb at {y}: {visible:?}"
@@ -6829,27 +6842,20 @@ fn text_lands_on_whole_device_pixels() {
     };
     let on = draw(10., 10.);
     assert!(on.chunks(4).any(|p| p[3] == 255), "drawn");
-    // On macOS and Linux a text keeps its place along the line within the
-    // pixel, each glyph on the nearest quarter, as Chrome's there does: only
-    // its line snaps. Windows puts its glyphs on whole pixels below 2x.
-    #[cfg(windows)]
-    {
-        assert!(on == draw(10.3, 10.3), "0.3 off draws as on the pixel");
-        assert!(draw(11., 11.) == draw(10.7, 10.7), "0.7 off as on the next");
-    }
-    #[cfg(not(windows))]
-    {
-        assert!(on == draw(10., 10.3), "0.3 down draws as on the pixel");
-        assert!(draw(10., 11.) == draw(10., 10.7), "0.7 down as on the next");
-        assert!(on != draw(10.25, 10.), "a quarter along is drawn so");
-        // Each glyph on the quarter nearest its own place: a pixel along,
-        // the same picture a column on.
-        let next = draw(11., 10.);
-        let row = 80 * 4;
-        for y in 0..40 {
-            let (on, next) = (&on[y * row..][..row], &next[y * row..][..row]);
-            assert!(on[..row - 4] == next[4..], "a pixel along, row {y}");
-        }
+    // A text keeps its place along the line within the pixel, each glyph on
+    // the nearest quarter, as Chrome's does on macOS, Linux and Windows
+    // (where DirectWrite draws the quarters at its sixths): only its line
+    // snaps.
+    assert!(on == draw(10., 10.3), "0.3 down draws as on the pixel");
+    assert!(draw(10., 11.) == draw(10., 10.7), "0.7 down as on the next");
+    assert!(on != draw(10.25, 10.), "a quarter along is drawn so");
+    // Each glyph on the quarter nearest its own place: a pixel along,
+    // the same picture a column on.
+    let next = draw(11., 10.);
+    let row = 80 * 4;
+    for y in 0..40 {
+        let (on, next) = (&on[y * row..][..row], &next[y * row..][..row]);
+        assert!(on[..row - 4] == next[4..], "a pixel along, row {y}");
     }
 }
 
@@ -8216,16 +8222,11 @@ fn a_fields_line_is_its_texts_at_a_device_scale() {
     // 31 at 1.5x, 36 at 1.75x and 41 at 2x (the field's was 21 points at
     // each), centred in the field's 34 points from 11 down.
     for before in [true, false] {
-        for (scale, top, height) in [
-            (1., 17.5, 21.),
-            (1.25, 22., 26.),
-            (1.5, 26.5, 31.),
-            (1.75, 31., 36.),
-            (2., 35.5, 41.),
-        ] {
-            let (at, tall, text) = caret(scale, before);
+        for (scale, height) in [(1., 21.), (1.25, 26.), (1.5, 31.), (1.75, 36.), (2., 41.)] {
+            let (_, tall, text) = caret(scale, before);
             let case = format!("{scale}x, scale before mount {before}");
-            assert!((at - top).abs() < 1e-3, "caret top {at}, {case}");
+            // Where the caret is drawn, its rect on device pixels as Blink
+            // snaps it, is `caret_place.rs`'s, against Chrome's rows.
             assert!((tall - height).abs() < 1e-3, "caret height {tall}, {case}");
             assert!((text - height).abs() < 1e-3, "text height {text}, {case}");
         }

@@ -938,7 +938,7 @@ fn a_tree_opens_loads_lazily_and_activates() {
     h.frames(2);
     let labels: Vec<String> = with_role(&mut h, Role::TreeItem)
         .iter()
-        .map(|n| h.ui.semantics.borrow().get(*n).unwrap().label.clone())
+        .map(|n| h.ui.semantics.borrow().get(*n).unwrap().label.to_string())
         .collect();
     assert!(
         labels.contains(&"guide.md".to_owned()),

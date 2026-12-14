@@ -1,6 +1,7 @@
 // The overlays area: modal, popover, menu, menu items, layer, tooltip.
 package zgx_test
 
+import "core:fmt"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -364,4 +365,124 @@ an_overlay_made_eager_builds_its_panel_as_it_mounts :: proc(t: ^testing.T) {
 	ui.set(lazy_open, true)
 	ui.wait(h, 0)
 	testing.expect_value(t, panel_builds, [2]int{1, 1})
+}
+
+// Which row a shared menu proc serves: its `data`.
+Menu_Row :: struct {
+	name: string,
+}
+rename_menu :: proc() -> ui.Node {
+	row := cast(^Menu_Row)context.user_ptr
+	return ui.column({ui.menu_item(fmt.tprintf("Rename %s", row.name))})
+}
+delete_menu :: proc(e: ui.Menu_Event) -> ui.Node {
+	row := cast(^Menu_Row)context.user_ptr
+	return ui.column({ui.menu_item(fmt.tprintf("Delete %s (%d)", row.name, e.span))})
+}
+
+// Rows sharing one menu proc each open theirs, built with their own data;
+// told the event, it is the same.
+@(test)
+a_context_menu_builds_with_its_rows_data :: proc(t: ^testing.T) {
+	alpha, beta := Menu_Row{"alpha"}, Menu_Row{"beta"}
+	for row, i in ([]^Menu_Row{&alpha, &beta}) {
+		h := ui.headless()
+		defer ui.destroy(h)
+		ui.mount(h, ui.column({
+			ui.text({ui.context_menu(rename_menu, &alpha), "Alpha"}),
+			ui.text({ui.context_menu(rename_menu, &beta), "Beta"}),
+			ui.text({ui.context_menu(delete_menu, row), "Gamma"}),
+		}))
+		testing.expect(t, ui.click_button(h, "Beta" if i == 1 else "Alpha", 2))
+		ui.wait(h, 0)
+		testing.expect(t, ui.has_text(h, fmt.tprintf("Rename %s", row.name)))
+		testing.expect(t, !ui.has_text(h, fmt.tprintf("Rename %s", "alpha" if i == 1 else "beta")))
+	}
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.text({ui.context_menu(delete_menu, &beta), "Gamma"})}))
+	testing.expect(t, ui.click_button(h, "Gamma", 2))
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Delete beta (-1)"))
+}
+
+// What a toast's action undoes: its `data`.
+Undoable :: struct {
+	name:   string,
+	undone: int,
+}
+undo_this :: proc() {(cast(^Undoable)context.user_ptr).undone += 1}
+
+// Two toasts sharing one action proc each undo their own edit.
+@(test)
+a_toasts_action_runs_with_its_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.text({"content"})}))
+	renamed, moved := Undoable{name = "renamed"}, Undoable{name = "moved"}
+	ui.toast({title = "Renamed", action_label = "Undo rename", action = undo_this, data = &renamed})
+	ui.toast({title = "Moved", action_label = "Undo move", action = undo_this, data = &moved})
+	ui.wait(h, 0)
+	testing.expect(t, ui.click(h, "Undo move"))
+	testing.expect_value(t, moved.undone, 1)
+	testing.expect_value(t, renamed.undone, 0)
+	testing.expect(t, ui.click(h, "Undo rename"))
+	testing.expect_value(t, renamed.undone, 1)
+	testing.expect_value(t, moved.undone, 1)
+}
+
+// The record a modal edits: its `data`.
+Edited :: struct {
+	title: string,
+}
+@(private = "file")
+edit_form :: proc(opened: int) -> ui.Node {
+	return ui.text({fmt.tprintf("Editing %s", (cast(^Edited)context.user_ptr).title)})
+}
+
+// Modals sharing one build proc each make their content from their own
+// record.
+@(test)
+a_modals_content_is_made_with_its_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	first_open, second_open := ui.state(false), ui.state(false)
+	first, second := Edited{"Groceries"}, Edited{"Taxes"}
+	ui.mount(h, ui.column({
+		ui.modal(first_open, {ui.label("First"), ui.build(edit_form, &first)}),
+		ui.modal(second_open, {ui.label("Second"), ui.build(edit_form, &second)}),
+	}))
+	ui.set(second_open, true)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Editing Taxes"))
+	testing.expect(t, !ui.has_text(h, "Editing Groceries"))
+	ui.set(second_open, false)
+	ui.set(first_open, true)
+	ui.wait(h, 1000)
+	testing.expect(t, ui.has_text(h, "Editing Groceries"))
+}
+
+// Where a sheet's text lands, placed at the window's top right.
+@(private = "file")
+sheet_at :: proc(placed: ui.Prop) -> [4]f32 {
+	h := ui.headless()
+	defer ui.destroy(h)
+	open := ui.state(true)
+	ui.mount(h, ui.column({ui.modal(open, {ui.label("Sheet"), placed, ui.text({"Sheet body"})})}))
+	ui.wait(h, 1000)
+	r, _ := ui.headless_bounds(h, "Sheet body")
+	return r
+}
+
+// A modal's insets may differ by edge: top, right, bottom, left.
+@(test)
+a_modal_is_inset_from_each_edge_its_own :: proc(t: ^testing.T) {
+	flush := sheet_at(ui.modal_placement(.End, .Start, 0))
+	even := sheet_at(ui.modal_placement(.End, .Start, 12))
+	sides := sheet_at(ui.modal_placement(.End, .Start, [4]f32{40, 8, 0, 0}))
+	testing.expect(t, flush[2] > 0)
+	testing.expect_value(t, even[0], flush[0] - 12)
+	testing.expect_value(t, even[1], flush[1] + 12)
+	testing.expect_value(t, sides[0], flush[0] - 8)
+	testing.expect_value(t, sides[1], flush[1] + 40)
 }
