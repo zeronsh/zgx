@@ -333,9 +333,9 @@ The controls scenes compare zgx's controls with the same controls written in CSS
 - `clip_rounded_nested`: rounded `overflow: hidden` inside rounded clips and inside a thick border, with uneven corners. 0.05, 0.17 and 0.01.
 - `layout_rtl`: rows, spreads and columns laid out right to left, with a left-to-right box inside one. 0.02, 0.02 and 0.01.
 - `layout_wrap`: wrapped flex rows of chips and of growing tiles, and `aspect-ratio`. 0.01 at each scale.
-- `text_ellipsis`: ellipses in centred, right-aligned, right-to-left and clamped text. 3.1 to 3.4.
+- `text_ellipsis`: ellipses in centred, right-aligned, right-to-left and clamped text. 0.10, 0.09 and 0.09.
 
-A line cut by its ellipsis is set from its start, as CSS sets an overflowing line. That took `text_ellipsis` down from 5.8. What remains is left-to-right text in a right-to-left box: Chrome cuts it at its visual end (the left) and shows its last words, while zgx keeps its first words.
+A line cut by its ellipsis is set from its start, as CSS sets an overflowing line, which took `text_ellipsis` from 5.8 to 3.1. In a right-to-left box, English keeps its last words, as Chrome's does: the line's start edge is the right, where English ends. The last row of a clamp is cut at its start the same way. That took it the rest of the way.
 
 ```sh
 cargo build -p zgx-gpu --example chrome_parity

@@ -1237,7 +1237,9 @@ impl ShapedText {
         rich: &zgx::rich_text::RichText,
         width: Option<f32>,
     ) -> Self {
-        let (mut buffer, has_ellipsis) = rich_buffer_with_ellipsis(fonts, rich, width, None);
+        // A last line cut at its start (`truncated`) begins where it says.
+        let (mut buffer, has_ellipsis, cut_start) =
+            rich_buffer_with_ellipsis(fonts, rich, width, None);
         let line_height = rich
             .runs()
             .first()
@@ -1271,7 +1273,7 @@ impl ShapedText {
             buffer.shape_until_scroll(fonts, false);
         }
         let mut offset = 0;
-        let line_offsets = buffer
+        let mut line_offsets: Box<[usize]> = buffer
             .lines
             .iter()
             .map(|line| {
@@ -1280,6 +1282,9 @@ impl ShapedText {
                 start
             })
             .collect();
+        if let (Some(start), Some(last)) = (cut_start, line_offsets.last_mut()) {
+            *last = start;
+        }
         let size = runs_size(&buffer);
         let size = match rich.options() == Default::default() {
             true => (layout_width(size.0, buffer.size().0), size.1),
@@ -3251,18 +3256,23 @@ fn rich_buffer_with_ellipsis(
     rich: &zgx::rich_text::RichText,
     width: Option<f32>,
     height: Option<f32>,
-) -> (Buffer, bool) {
+) -> (Buffer, bool, Option<usize>) {
     let Some(limit) = clamp(rich) else {
-        return (rich_buffer_raw(fonts, rich, width, height, false), false);
+        return (
+            rich_buffer_raw(fonts, rich, width, height, false),
+            false,
+            None,
+        );
     };
     let original = rich_buffer_raw(fonts, rich, width, None, false);
     let rows = Rows::of(original.layout_runs(), &original.lines, limit);
     match truncated(fonts, rich, width, limit, &rows) {
-        Some(buffer) => (
+        Some((buffer, start)) => (
             buffer,
             rich.options().overflow == zgx::text_layout::TextOverflow::Ellipsis,
+            start,
         ),
-        None => (original, false),
+        None => (original, false, None),
     }
 }
 /// The lines a clamped or ellipsized text keeps at most (`rich_buffer`),
@@ -3282,6 +3292,9 @@ pub(crate) struct Rows {
     rows: Vec<(usize, usize, usize, f32)>,
     starts: Vec<usize>,
     kept: Vec<(usize, f32, f32, bool)>,
+    /// The last row kept has its glyphs all running against its paragraph:
+    /// left to right in a right-to-left box.
+    against: bool,
 }
 impl Rows {
     /// From `runs`, the layout of `lines`, keeping at most `limit` rows.
@@ -3290,8 +3303,12 @@ impl Rows {
         lines: &[cosmic_text::BufferLine],
         limit: usize,
     ) -> Self {
-        let (mut rows, mut kept) = (Vec::new(), Vec::new());
+        let (mut rows, mut kept, mut against) = (Vec::new(), Vec::new(), false);
         for run in runs {
+            if rows.len() < limit {
+                against = !run.glyphs.is_empty()
+                    && run.glyphs.iter().all(|g| g.level.is_rtl() != run.rtl);
+            }
             rows.push((
                 run.line_i,
                 run.glyphs.iter().map(|g| g.start).min().unwrap_or(0),
@@ -3315,7 +3332,12 @@ impl Rows {
                 at
             })
             .collect();
-        Self { rows, starts, kept }
+        Self {
+            rows,
+            starts,
+            kept,
+            against,
+        }
     }
 }
 /// `rich` cut to `limit` lines at `width` with an ellipsis, from its
@@ -3325,14 +3347,20 @@ impl Rows {
 /// alignment, as CSS sets a line whose content overflows, and is then cut
 /// at its end: a centred or right-aligned label cut by an ellipsis starts
 /// where a left-aligned one does.
+///
+/// The last row kept, where it runs against a box that runs right to left
+/// (English there), has its end at the box's start edge: it keeps its end
+/// and is cut at its start, as Chrome does, on a line of its own. Where
+/// that line starts in `rich`'s text is given with it (None: where its
+/// lines say).
 pub(crate) fn truncated(
     fonts: &mut FontSystem,
     rich: &zgx::rich_text::RichText,
     width: Option<f32>,
     limit: usize,
     rows: &Rows,
-) -> Option<Buffer> {
-    let mut buffer = cut(fonts, rich, width, limit, rows)?;
+) -> Option<(Buffer, Option<usize>)> {
+    use zgx::text_layout::TextOverflow;
     // Its one line goes on past its width: wider than it uncut, or wrapped
     // onto a row of the same line (a new line's row is cut below it, not
     // across it).
@@ -3341,6 +3369,20 @@ pub(crate) fn truncated(
             width.is_some_and(|w| row.3 > w + 0.001)
                 || rows.rows.get(1).is_some_and(|next| next.0 == row.0)
         });
+    let cut_off = rows.rows.len() > limit
+        || width.is_some_and(|w| rows.rows.iter().take(limit).any(|r| r.3 > w));
+    let (mut buffer, start) = match width {
+        Some(width)
+            if cut_off
+                && rows.against
+                && rich.rtl()
+                && rich.options().overflow == TextOverflow::Ellipsis =>
+        {
+            let (buffer, start) = cut_start(fonts, rich, width, limit, rows);
+            (buffer, Some(start))
+        }
+        _ => (cut(fonts, rich, width, limit, rows)?, None),
+    };
     if overflows
         && let [line] = &mut buffer.lines[..]
         && line.align().is_some()
@@ -3348,7 +3390,108 @@ pub(crate) fn truncated(
         line.set_align(None);
         buffer.shape_until_scroll(fonts, false);
     }
-    Some(buffer)
+    Some((buffer, start))
+}
+/// `rich` cut to `limit` rows, its last kept from as late a grapheme as
+/// lets it and an ellipsis after it fit on one row of `width`, on a line
+/// of its own (`truncated`, for a row running against its paragraph), and
+/// where in `rich`'s text that line starts.
+#[cold]
+fn cut_start(
+    fonts: &mut FontSystem,
+    rich: &zgx::rich_text::RichText,
+    width: f32,
+    limit: usize,
+    rows: &Rows,
+) -> (Buffer, usize) {
+    let text = rich.text();
+    let row = rows.rows[limit.min(rows.rows.len()) - 1];
+    let offset = rows.starts.get(row.0).copied().unwrap_or(0);
+    // One line keeps up to its end, a clamp up to its row's.
+    let end = match limit {
+        1 => (rows.rows.iter())
+            .filter(|r| r.0 == row.0)
+            .map(|r| offset + r.2)
+            .max()
+            .unwrap_or(offset),
+        _ => offset + row.2,
+    }
+    .min(text.len());
+    let start = (offset + row.1).min(end);
+    // The rows before it as they were; a break before it where it doesn't
+    // start a line.
+    let before = match start > offset {
+        true => format!("{}\n", &text[..start]),
+        false => text[..offset].to_owned(),
+    };
+    let make = |fonts: &mut FontSystem, from: usize| {
+        // Where a kept byte lands: after the rows before it.
+        let shift = |at: usize| before.len() + at - from;
+        let mut content = before.clone();
+        content.push_str(&text[from..end]);
+        let mut runs: Vec<_> = (rich.runs().iter())
+            .filter(|r| r.range.start < end && (r.range.start < start || r.range.end > from))
+            .cloned()
+            .flat_map(|r| {
+                // A run across the cut: its part before, its part kept.
+                let head = (r.range.start < start).then(|| {
+                    let mut head = r.clone();
+                    head.range = r.range.start..r.range.end.min(start);
+                    head
+                });
+                let tail = (r.range.start.max(from) < r.range.end.min(end)).then(|| {
+                    let mut tail = r.clone();
+                    tail.range = shift(r.range.start.max(from))..shift(r.range.end.min(end));
+                    tail
+                });
+                head.into_iter().chain(tail)
+            })
+            .collect();
+        // The break joins the run before it.
+        if start > offset
+            && let Some(run) = runs.iter_mut().find(|r| r.range.end == start)
+        {
+            run.range.end += 1;
+        }
+        let mut run = (runs.last())
+            .or(rich.runs().last())
+            .cloned()
+            .unwrap_or_default();
+        let at = content.len();
+        content.push('…');
+        run.range = at..content.len();
+        run.background = None;
+        run.underline = None;
+        run.strikethrough = None;
+        if run.font.features.is_inline_box() {
+            run.font.features = run.font.features.without_inline_box();
+            run.padding = [0.; 2];
+        }
+        runs.push(run);
+        let cut = rich.remade(content, runs).unwrap();
+        rich_buffer_raw(fonts, &cut, Some(width), None, true)
+    };
+    // The last line fits on one row: the rows before it are as they were.
+    let fits = |probe: &Buffer| {
+        probe.layout_runs().count() <= limit
+            && (probe.layout_runs().last()).is_some_and(|r| r.line_w <= width + 0.001)
+    };
+    // The first boundary whose rest fits: a later one keeps less.
+    let boundaries: Vec<usize> = (text[start..end].grapheme_indices(true))
+        .map(|(i, _)| start + i)
+        .chain(std::iter::once(end))
+        .collect();
+    let (mut low, mut high) = (0, boundaries.len() - 1);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if fits(&make(fonts, boundaries[mid])) {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let from = boundaries[low];
+    (make(fonts, from), from)
 }
 /// `truncated`'s cut, aligned as `rich` says.
 fn cut(
@@ -4016,6 +4159,165 @@ mod rich_tests {
         let (short, cut) = set(&mut fonts, "Short", TextAlign::Center);
         assert!(!cut);
         assert!(short > left + 20., "{short}");
+    }
+    #[test]
+    fn english_cut_by_an_ellipsis_in_a_right_to_left_box_keeps_its_end() {
+        use zgx::text_layout::{TextOptions, TextOverflow};
+        let mut fonts = FontSystem::new();
+        let text = "Retained views lay out once and repaint only what changed";
+        let set = |fonts: &mut FontSystem, rtl: bool| {
+            let rich = RichText::new(
+                text,
+                vec![TextRun {
+                    range: 0..text.len(),
+                    font_size: 14.,
+                    ..Default::default()
+                }],
+            )
+            .unwrap()
+            .with_options(TextOptions {
+                overflow: TextOverflow::Ellipsis,
+                line_clamp: std::num::NonZeroU32::new(1),
+            })
+            .with_rtl(rtl);
+            ShapedText::with_runs(fonts, &rich, Some(120.))
+        };
+        let shown = |layout: &ShapedText| layout.buffer.lines[0].text().to_owned();
+        // Left to right, its start is kept, as before.
+        let ltr = set(&mut fonts, false);
+        assert!(shown(&ltr).starts_with("Retained"), "{:?}", shown(&ltr));
+        // In a right-to-left box its start edge is its right, where English
+        // ends: Chrome keeps its end, the ellipsis at the left.
+        let rtl = set(&mut fonts, true);
+        assert!(rtl.has_ellipsis);
+        let kept = shown(&rtl);
+        let kept = kept
+            .strip_suffix('…')
+            .expect("an ellipsis after what it keeps");
+        assert!(
+            text.ends_with(kept) && kept.len() < text.len() && kept.len() > 5,
+            "{kept:?}"
+        );
+        let from = text.len() - kept.len();
+        // Its rows fit, set from the right; the ellipsis is the left glyph.
+        let run = rtl.buffer.layout_runs().next().unwrap();
+        assert!(run.line_w <= 120.001, "{}", run.line_w);
+        let left = run
+            .glyphs
+            .iter()
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap();
+        assert_eq!(left.metadata, usize::MAX, "the ellipsis at the left");
+        // Carets, hits and selections speak of the source text it keeps.
+        let caret = |at: usize| {
+            rtl.caret(TextCursor {
+                byte_index: at,
+                affinity: Affinity::After,
+            })
+        };
+        let end = caret(text.len()).expect("a caret at the text's end");
+        assert!(end.x > 110., "the end at the right: {}", end.x);
+        // Its first word's caret is just right of the ellipsis (a space
+        // before it, at the paragraph's level, sits at the right).
+        let word = text.len() - kept.trim_start().len();
+        let first = caret(word).expect("a caret where its first word starts");
+        assert!(
+            first.x > left.x + left.w - 0.5 && first.x < 60.,
+            "{}",
+            first.x
+        );
+        let mid = rtl.hit_test(90., 5.).expect("a hit on its text");
+        assert!(
+            (from..=text.len()).contains(&mid.byte_index),
+            "{} not in {from}..",
+            mid.byte_index
+        );
+        let selected = rtl.selection(from..text.len());
+        assert!(!selected.is_empty());
+        for rect in selected {
+            assert!(
+                rect.x >= left.x + left.w - 0.5 && rect.x + rect.width <= 120.5,
+                "{rect:?}"
+            );
+        }
+    }
+    #[test]
+    fn a_clamp_in_a_right_to_left_box_keeps_its_last_rows_end() {
+        use zgx::text_layout::{TextOptions, TextOverflow};
+        let mut fonts = FontSystem::new();
+        let text = "Retained views lay out once and repaint only what changed, so an idle window does no work at all while it waits.";
+        let rich = |options| {
+            RichText::new(
+                text,
+                vec![TextRun {
+                    range: 0..text.len(),
+                    font_size: 14.,
+                    ..Default::default()
+                }],
+            )
+            .unwrap()
+            .with_options(options)
+            .with_rtl(true)
+        };
+        let rows = |layout: &ShapedText| -> Vec<String> {
+            let mut out = Vec::new();
+            for run in layout.buffer.layout_runs() {
+                let offset = layout.line_offsets[run.line_i];
+                let (a, b) = (run.glyphs.iter())
+                    .filter(|g| g.metadata != usize::MAX)
+                    .fold((usize::MAX, 0), |(a, b), g| (a.min(g.start), b.max(g.end)));
+                out.push(text[offset + a..offset + b].trim().to_owned());
+            }
+            out
+        };
+        let mut cut_short = 0;
+        for width in (130..=200).step_by(7).map(|w| w as f32) {
+            let uncut =
+                ShapedText::with_runs(&mut fonts, &rich(TextOptions::default()), Some(width));
+            let clamped = ShapedText::with_runs(
+                &mut fonts,
+                &rich(TextOptions {
+                    overflow: TextOverflow::Ellipsis,
+                    line_clamp: std::num::NonZeroU32::new(3),
+                }),
+                Some(width),
+            );
+            let (whole, cut) = (rows(&uncut), rows(&clamped));
+            assert!(clamped.has_ellipsis, "{width}");
+            assert_eq!(cut.len(), 3, "{width}: {cut:?}");
+            // The rows before the last are as they were.
+            assert_eq!(cut[..2], whole[..2], "{width}");
+            // The last keeps its row's end, cut at its start where the
+            // ellipsis needs the room.
+            assert!(
+                whole[2].ends_with(&cut[2]),
+                "{width}: {:?} against {:?}",
+                cut[2],
+                whole[2]
+            );
+            cut_short += usize::from(cut[2].len() < whole[2].len());
+            let run = clamped.buffer.layout_runs().last().unwrap();
+            assert!(run.line_w <= width + 0.001, "{width}: {}", run.line_w);
+            let left = run
+                .glyphs
+                .iter()
+                .min_by(|a, b| a.x.total_cmp(&b.x))
+                .unwrap();
+            assert_eq!(
+                left.metadata,
+                usize::MAX,
+                "{width}: the ellipsis at the left"
+            );
+            // A hit on the last row speaks of the source text it keeps.
+            let at = text.find(cut[2].as_str()).unwrap();
+            let hit = clamped.hit_test(width - 10., run.line_top + 2.).unwrap();
+            assert!(
+                (at..=at + cut[2].len()).contains(&hit.byte_index),
+                "{width}: {} not in {at}..",
+                hit.byte_index
+            );
+        }
+        assert!(cut_short > 0, "some width cuts the last row");
     }
     #[test]
     fn a_clamp_of_several_lines_ends_its_ellipsis_at_a_word() {

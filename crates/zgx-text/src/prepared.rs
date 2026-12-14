@@ -1570,7 +1570,7 @@ impl TextCache {
             .runs(None)
             .fold((0., 0.), |(w, h), run| size(w, h, run));
         match crate::text::truncated(fonts, rich, width, limit, &rows) {
-            Some(cut) => cut
+            Some((cut, _)) => cut
                 .layout_runs()
                 .fold((0., 0.), |(w, h), run| size(w, h, run)),
             None => uncut,
