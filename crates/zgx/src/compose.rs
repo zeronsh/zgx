@@ -3937,8 +3937,19 @@ fn mount_ancestor_list(
     let root = ui.container(parent, Layout::Overlay, size);
     ui.semantics
         .borrow_mut()
-        .set(root, SemanticNode::new(Role::ScrollView, ""));
+        .set(root, SemanticNode::new(list_role(keyboard_navigation), ""));
     (root, region)
+}
+/// What a virtual list is to assistive technology: with keyboard
+/// navigation its rows are list items (`compose_virtual_keyboard`), so it
+/// is their list, as a GtkListView is (and ARIA's `listitem` needs its
+/// `list`); without, a scroll view of what it holds.
+fn list_role(keyboard_navigation: bool) -> Role {
+    if keyboard_navigation {
+        Role::List
+    } else {
+        Role::ScrollView
+    }
 }
 /// A virtual list's size where nothing sizes it, 320 by 240: unlike a
 /// `scroll`, it is not as tall as what it holds, which would build every row.
@@ -9316,7 +9327,7 @@ fn open_element(
                 let root = ui.container(parent, Layout::Overlay, list_default_size());
                 ui.semantics
                     .borrow_mut()
-                    .set(root, SemanticNode::new(Role::ScrollView, ""));
+                    .set(root, SemanticNode::new(list_role(keyboard_navigation), ""));
                 root
             }
         }
