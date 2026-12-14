@@ -3636,6 +3636,55 @@ fn hover_backgrounds_take_derived_tokens() {
 }
 
 #[test]
+fn a_hover_table_applies_its_styles_and_names_its_mistakes() {
+    let mut h = Harness::inline(
+        r##"return ui.div { id = "b", w = 20, h = 20, bg = "#000000", hover = { bg = "#ff0000", rounded = 4 } }"##,
+    );
+    let fill = |h: &mut Harness| {
+        let node = h.find("b").unwrap();
+        let scene = h.ui.scene.borrow();
+        match scene.kind(node) {
+            zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => q.fill,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(fill(&mut h), zgx::scene::Color(0, 0, 0, 255));
+    let node = h.find("b").unwrap();
+    let b = h.ui.scene.borrow().bounds(node);
+    h.ui.dispatch(zgx::input::InputEvent::PointerMove {
+        x: b.x + 5.,
+        y: b.y + 5.,
+    });
+    h.frame();
+    assert_eq!(fill(&mut h), zgx::scene::Color(255, 0, 0, 255));
+    for (given, error) in [
+        ("hover = { nope = 1 }", "unknown style `nope` in `hover`"),
+        ("hover = { [1] = 2 }", "unknown style `1` in `hover`"),
+        (
+            "active = { bg = function() return \"#ffffff\" end }",
+            "`active.bg` must be a plain value; animate the base style instead",
+        ),
+        (
+            "context_menu_style = { nope = 1 }",
+            "unknown style `nope` in `context_menu_style`",
+        ),
+        (
+            "context_menu_style = { bg = ui.state(\"c\", \"#ffffff\") }",
+            "`context_menu_style.bg` must be a plain value",
+        ),
+    ] {
+        let code = format!("return ui.div {{ {given} }}");
+        let got = match zgx_script::testing::TestApp::try_new(|runtime| {
+            zgx_script::ScriptHost::inline(runtime, "app", &code)
+        }) {
+            Ok(app) => app.error().unwrap_or_default(),
+            Err(error) => error,
+        };
+        assert!(got.contains(error), "{given}: {got}");
+    }
+}
+
+#[test]
 fn tweens_ease_between_theme_colours() {
     let mut h = common::Harness::inline(
         r##"ui.theme.tokens { app = { rest = "#000000", hot = "#ffffff" } }

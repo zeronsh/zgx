@@ -5290,6 +5290,44 @@ fn style_key(name: &str) -> Option<Prop> {
     // As `fill_from`'s walk would: widget fields are read by their widgets.
     Prop::parse(name).filter(|_| !WIDGET_FIELDS.contains(&name) && !RARE_FIELDS.contains(&name))
 }
+/// A table of plain styles (`hover = { bg = … }`, a menu's or a query's),
+/// each key found by its atom as `fill_from` finds a node's (by its name
+/// for the few styles without one): no string is made for a key. `unknown`
+/// and `not_plain` word the error for a key that is no style, or a style
+/// given a state or function.
+fn plain_styles(
+    lua: &Lua,
+    styles: &Table,
+    unknown: impl Fn(&str) -> String,
+    not_plain: impl Fn(&str) -> String,
+) -> mlua::Result<Vec<(Prop, Lit)>> {
+    let mut lits = Vec::new();
+    styles.for_each_borrowed(|key, value| {
+        let name = key
+            .as_bytes()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok());
+        let Some((prop, name)) = key
+            .atom()
+            .and_then(Prop::of_atom)
+            .or_else(|| name.and_then(Prop::parse))
+            .zip(name)
+        else {
+            let shown = match key.to_value()? {
+                mlua::Value::String(text) => text.to_string_lossy(),
+                mlua::Value::Integer(n) => n.to_string(),
+                mlua::Value::Number(n) => n.to_string(),
+                other => other.type_name().to_string(),
+            };
+            return Err(mlua::Error::runtime(unknown(&shown)));
+        };
+        let Source::Lit(lit) = source(lua, prop.ty(), name, value.to_value()?)? else {
+            return Err(mlua::Error::runtime(not_plain(name)));
+        };
+        lits.push((prop, lit));
+        Ok(())
+    })?;
+    Ok(lits)
+}
 /// Style properties a node keeps in `NodeRare`, read by name (an atom of
 /// their own would put them in `props`).
 const RARE_FIELDS: &[&str] = &["bg_layers", "border_image"];
@@ -5728,21 +5766,12 @@ fn fill_from(
                         "`context_menu_style` takes a table of styles",
                     ));
                 };
-                let mut lits = Vec::new();
-                for pair in styles.pairs::<String, mlua::Value>() {
-                    let (name, value) = pair?;
-                    let prop = Prop::parse(&name).ok_or_else(|| {
-                        mlua::Error::runtime(format!(
-                            "unknown style `{name}` in `context_menu_style`"
-                        ))
-                    })?;
-                    let Source::Lit(lit) = source(lua, prop.ty(), &name, value)? else {
-                        return Err(mlua::Error::runtime(format!(
-                            "`context_menu_style.{name}` must be a plain value"
-                        )));
-                    };
-                    lits.push((prop, lit));
-                }
+                let lits = plain_styles(
+                    lua,
+                    &styles,
+                    |name| format!("unknown style `{name}` in `context_menu_style`"),
+                    |name| format!("`context_menu_style.{name}` must be a plain value"),
+                )?;
                 node.events.get_or_insert_default().context_menu_style = Some(lits.into());
             }
             "provide" => node.rare_mut().provide = Some(provided(lua, value)?),
@@ -5775,19 +5804,12 @@ fn fill_from(
                         "`{key}` takes a table of styles"
                     )));
                 };
-                let mut lits = Vec::new();
-                for pair in styles.pairs::<String, mlua::Value>() {
-                    let (name, value) = pair?;
-                    let prop = Prop::parse(&name).ok_or_else(|| {
-                        mlua::Error::runtime(format!("unknown style `{name}` in `{key}`"))
-                    })?;
-                    let Source::Lit(lit) = source(lua, prop.ty(), &name, value)? else {
-                        return Err(mlua::Error::runtime(format!(
-                            "`{key}.{name}` must be a plain value; animate the base style instead"
-                        )));
-                    };
-                    lits.push((prop, lit));
-                }
+                let mut lits = plain_styles(
+                    lua,
+                    &styles,
+                    |name| format!("unknown style `{name}` in `{key}`"),
+                    |name| format!("`{key}.{name}` must be a plain value; animate the base style instead"),
+                )?;
                 lits.sort_by_key(|(prop, _)| specificity(*prop));
                 node.pseudo.push((pseudo, lits.into()));
             }
@@ -8569,18 +8591,12 @@ fn query_styles(lua: &Lua, entry: &Table) -> mlua::Result<Styles> {
     }
     let mut lits = Vec::new();
     if let Some(styles) = entry.raw_get::<Option<Table>>("style")? {
-        for pair in styles.pairs::<String, mlua::Value>() {
-            let (name, value) = pair?;
-            let prop = Prop::parse(&name).ok_or_else(|| {
-                mlua::Error::runtime(format!("unknown style `{name}` in a query"))
-            })?;
-            let Source::Lit(lit) = source(lua, prop.ty(), &name, value)? else {
-                return Err(mlua::Error::runtime(format!(
-                    "a query's `{name}` must be a plain value, as `hover`'s are"
-                )));
-            };
-            lits.push((prop, lit));
-        }
+        lits = plain_styles(
+            lua,
+            &styles,
+            |name| format!("unknown style `{name}` in a query"),
+            |name| format!("a query's `{name}` must be a plain value, as `hover`'s are"),
+        )?;
     }
     lits.sort_by_key(|(prop, _)| specificity(*prop));
     lits.insert(0, query_lit(bounds));
