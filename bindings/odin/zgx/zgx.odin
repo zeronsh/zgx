@@ -928,6 +928,13 @@ call_estimate :: proc "c" (data: rawptr, user: rawptr, index: u64, key: u64, wid
 call_keys :: proc "c" (data: rawptr, user: rawptr, count: u64, out: [^]u64) {
 	context = handler_context
 	key := cast(proc(r: Row) -> u64)data
+	// A list of records' keys (`record_key`): its ids, read in one copy
+	// rather than one call an item.
+	if key == record_key {
+		held := min(int(zgx_list_read(rawptr((^Items)(user)^), out, count)), int(count))
+		for i in held ..< int(count) {out[i] = 0}
+		return
+	}
 	for i in 0 ..< int(count) {
 		out[i] = key({index = i, data = user})
 	}

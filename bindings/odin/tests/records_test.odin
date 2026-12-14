@@ -234,12 +234,18 @@ date_less :: proc(a, b: ^Mail) -> bool {
 read_only :: proc(m: ^Mail) -> bool {return !m.unread}
 
 // What a sorted view holds, worked out from scratch: the list's records
-// `keep` is true for, stably sorted (equal ones in the list's order).
+// (by its ids, as a list reads them) `keep` is true for, stably sorted
+// (equal ones in the list's order); unsorted, reversed if `descending`.
 @(private = "file")
-sorted_from_scratch :: proc(r: ^ui.Records(Mail), keep: proc(m: ^Mail) -> bool, descending: bool) -> []u64 {
+sorted_from_scratch :: proc(r: ^ui.Records(Mail), keep: proc(m: ^Mail) -> bool, descending: bool, sorted := true) -> []u64 {
 	out := make([dynamic]u64, context.temp_allocator)
-	for rec in ui.record_list(r) {
+	for id in ui.read_items(r.ids, context.temp_allocator) {
+		rec := ui.record(r, id)
 		if keep == nil || keep(&rec.value) {append(&out, rec.id)}
+	}
+	if !sorted {
+		if descending {slice.reverse(out[:])}
+		return out[:]
 	}
 	// Insertion sort: stable, and asks no `less` of the view's.
 	for i in 1 ..< len(out) {
@@ -295,6 +301,9 @@ sorted_records_hold_what_a_sort_from_scratch_would_through_every_change :: proc(
 	defer ui.release_sorted_records(up)
 	down := ui.sorted_records(churned, proc(a, b: ^Mail) -> bool {return a.date < b.date}, descending = true)
 	defer ui.release_sorted_records(down)
+	// A filter alone, last first: the list's order, as its records move.
+	kept := ui.sorted_records(churned, keep = read_only, descending = true)
+	defer ui.release_sorted_records(kept)
 	seed: u64 = 0x2545F4914F6CDD1D
 	next :: proc(seed: ^u64, n: int) -> int {
 		seed^ = seed^ * 6364136223846793005 + 1442695040888963407
@@ -317,7 +326,23 @@ sorted_records_hold_what_a_sort_from_scratch_would_through_every_change :: proc(
 		case 4:
 			if n > 1 {ui.remove_record(churned, ui.record_at(churned, next(&seed, n)).id)}
 		case 5:
-			ui.move_record(churned, next(&seed, n), next(&seed, n))
+			// Now and then past the end: moved last, as the list moves it.
+			ui.move_record(churned, next(&seed, n), next(&seed, n + 4))
+		}
+		// Every record, in the list's order, as its ids are.
+		ids := ui.read_items(churned.ids, context.temp_allocator)
+		in_order := ui.record_list(churned)
+		testing.expect_value(t, len(in_order), len(ids))
+		for rec, i in in_order {
+			if i >= len(ids) || rec.id != ids[i] {
+				testing.expectf(t, false, "step %d: the records' order differs from their ids'", step)
+				return
+			}
+		}
+		want_kept := sorted_from_scratch(churned, read_only, true, sorted = false)
+		if !slice.equal(ui.read_items(kept.items, context.temp_allocator), want_kept) {
+			testing.expectf(t, false, "step %d: a filter differs from one from scratch", step)
+			return
 		}
 		want_up := sorted_from_scratch(churned, read_only, false)
 		want_down := sorted_from_scratch(churned, nil, true)

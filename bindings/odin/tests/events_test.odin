@@ -230,6 +230,43 @@ a_focus_group_is_one_tab_stop_its_arrows_moving_inside :: proc(t: ^testing.T) {
 	testing.expect(t, !ui.press_key(h, "NoSuchKey"))
 }
 
+// What focus and blur told, in order (which, and whose): this test's alone.
+@(private = "file")
+heard_focus: [dynamic][2]string
+
+// Focus and blur alone need nothing of the element's node (where a pointer
+// is on it): each is told as Tab moves on, the blur first.
+@(test)
+focus_and_blur_alone_are_told_as_focus_moves :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	defer delete(heard_focus)
+	first := ui.ref()
+	defer ui.release_ref(first)
+	names := [?]string{"First", "Second"}
+	focus :: proc(e: ui.Event, data: rawptr) -> bool {
+		append(&heard_focus, [2]string{"focus", (cast(^string)data)^})
+		return false
+	}
+	blur :: proc(e: ui.Event, data: rawptr) -> bool {
+		append(&heard_focus, [2]string{"blur", (cast(^string)data)^})
+		return false
+	}
+	ui.mount(h, ui.column({
+		ui.button({ui.ref(first), ui.on_focus(focus, &names[0]), ui.on_blur(blur, &names[0]), names[0]}),
+		ui.button({ui.on_focus(focus, &names[1]), ui.on_blur(blur, &names[1]), names[1]}),
+	}))
+	testing.expect(t, ui.focus(first))
+	ui.wait(h, 0)
+	testing.expect(t, ui.press_key(h, "Tab"))
+	testing.expect_value(t, len(heard_focus), 3)
+	if len(heard_focus) == 3 {
+		testing.expect_value(t, heard_focus[0], [2]string{"focus", "First"})
+		testing.expect_value(t, heard_focus[1], [2]string{"blur", "First"})
+		testing.expect_value(t, heard_focus[2], [2]string{"focus", "Second"})
+	}
+}
+
 @(test)
 a_zoomable_element_holds_its_zoom_in_a_state :: proc(t: ^testing.T) {
 	h := ui.headless()

@@ -33,6 +33,10 @@ Records :: struct($T: typeid) {
 	// The records' ids in order: what a list makes its rows by. (First:
 	// `record_key` reads it.)
 	ids:     Items,
+	// The records in `ids`'s order: what a pass over them all reads (a
+	// sorted view's, `record_list`), with no copy of the list and no
+	// lookup an id. Written as `ids` is, by these procs alone.
+	order:   [dynamic]^Record(T),
 	// How many it holds: a virtual list's `count`.
 	count:   Int,
 	// Bumped by every write: what follows every record (`record_list`).
@@ -66,6 +70,7 @@ records :: proc($T: typeid, free: proc(value: ^T) = nil) -> ^Records(T) {
 add_record :: proc(r: ^Records($T), value: T) -> ^Record(T) {
 	rec := made_record(r, value)
 	push(r.ids, rec.id)
+	append(&r.order, rec)
 	set(r.count, len(r.at))
 	for s in r.views {place_record(s, rec)}
 	return rec
@@ -74,6 +79,7 @@ add_record :: proc(r: ^Records($T), value: T) -> ^Record(T) {
 insert_record :: proc(r: ^Records($T), index: int, value: T) -> ^Record(T) {
 	rec := made_record(r, value)
 	insert_at(r.ids, index, rec.id)
+	inject_at(&r.order, clamp(index, 0, len(r.order)), rec)
 	set(r.count, len(r.at))
 	for s in r.views {place_record(s, rec)}
 	return rec
@@ -147,6 +153,7 @@ remove_record :: proc(r: ^Records($T), id: u64) -> bool {
 	delete_key(&r.at, id)
 	append(&r.dead, rec)
 	remove_at(r.ids, at)
+	ordered_remove(&r.order, at)
 	set(r.count, len(r.at))
 	set(r.written, peek(r.written) + 1)
 	for s in r.views {place_record(s, rec, gone = true)}
@@ -156,6 +163,12 @@ remove_record :: proc(r: ^Records($T), id: u64) -> bool {
 // view. (Sorted views sort again: equal records follow the list's order.)
 move_record :: proc(r: ^Records($T), from, to: int) {
 	move_item(r.ids, from, to)
+	// As the list moves it (`zgx_list_move`): `to` past the end, last.
+	to := len(r.order) - 1 if to < 0 || to >= len(r.order) else to
+	if from < 0 || from >= len(r.order) || from == to {return}
+	rec := r.order[from]
+	ordered_remove(&r.order, from)
+	inject_at(&r.order, to, rec)
 	for s in r.views {sort_records_again(s)}
 }
 
@@ -164,10 +177,8 @@ move_record :: proc(r: ^Records($T), from, to: int) {
 // of the unread, a total).
 record_list :: proc(r: ^Records($T), allocator := context.temp_allocator) -> []^Record(T) {
 	_ = get(r.written)
-	ids := read_items(r.ids, context.temp_allocator)
-	out := make([]^Record(T), len(ids), allocator)
-	for id, i in ids {out[i] = r.at[id]}
-	return out
+	_ = count_items(r.ids)
+	return slice.clone(r.order[:], allocator)
 }
 
 @(private)
@@ -188,6 +199,7 @@ release_records :: proc(r: ^Records($T)) {
 	let_go_dead(r)
 	for _, rec in r.at {let_go_record(r, rec)}
 	delete(r.at)
+	delete(r.order)
 	delete(r.dead)
 	delete(r.views)
 	release_items(r.ids)
@@ -248,29 +260,44 @@ sorted_records :: proc(r: ^Records($T), less: proc(a, b: ^T) -> bool = nil, keep
 @(private)
 sort_records_again :: proc(s: ^Sorted_Records($T)) {
 	if s.before != nil {s.before()}
-	ids := ids_now(s.records.ids)
-	kept := make([]^Record(T), len(ids), context.temp_allocator)
+	order := s.records.order[:]
+	sorted := make([]u64, len(order), context.temp_allocator)
 	n := 0
-	for id in ids {
-		rec := s.records.at[id]
-		if s.keep == nil || s.keep(&rec.value) {
-			kept[n] = rec
-			n += 1
+	if s.less == nil {
+		// A filter alone: the ids kept, in the list's order (last first,
+		// descending), with nothing to sort.
+		if keep := s.keep; keep != nil {
+			for rec in order {
+				if keep(&rec.value) {
+					sorted[n] = rec.id
+					n += 1
+				}
+			}
+		} else {
+			for rec, i in order {sorted[i] = rec.id}
+			n = len(order)
 		}
-	}
-	kept = kept[:n]
-	// Last first, equal ones still in the list's order: sorted reversed,
-	// and turned back.
-	if s.descending {slice.reverse(kept)}
-	if s.less != nil {
+		if s.descending {slice.reverse(sorted[:n])}
+	} else {
+		kept := make([]^Record(T), len(order), context.temp_allocator)
+		for rec in order {
+			if s.keep == nil || s.keep(&rec.value) {
+				kept[n] = rec
+				n += 1
+			}
+		}
+		kept = kept[:n]
+		// Last first, equal ones still in the list's order: sorted
+		// reversed, and turned back.
+		if s.descending {slice.reverse(kept)}
 		context.user_ptr = s
 		slice.stable_sort_by(kept, proc(a, b: ^Record(T)) -> bool {
 			return (^Sorted_Records(T))(context.user_ptr).less(&a.value, &b.value)
 		})
 		if s.descending {slice.reverse(kept)}
+		for rec, i in kept {sorted[i] = rec.id}
 	}
-	sorted := make([]u64, n, context.temp_allocator)
-	for rec, i in kept {sorted[i] = rec.id}
+	sorted = sorted[:n]
 	if slice.equal(sorted, s.shown[:]) {return}
 	clear(&s.shown)
 	append(&s.shown, ..sorted)
@@ -296,9 +323,9 @@ place_record :: proc(s: ^Sorted_Records($T), rec: ^Record(T), gone := false) {
 		// In the list's order: after those shown before it there (the
 		// shown are in that order), last first descending.
 		now = 0
-		order := ids_now(s.records.ids)
-		if s.descending {slice.reverse(order)}
-		for id in order {
+		order := s.records.order[:]
+		for k in 0 ..< len(order) {
+			id := order[len(order) - 1 - k].id if s.descending else order[k].id
 			if id == rec.id {break}
 			if now < len(s.shown) && s.shown[now] == id {now += 1}
 		}
