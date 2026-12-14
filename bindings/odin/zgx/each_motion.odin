@@ -150,6 +150,7 @@ each_change :: proc(s: ^Each_Motion, keys: []u64) {
 				no_below = state(true),
 				heard    = state(""),
 			}
+			on_heap(&each_entries)
 			each_entries[en] = {}
 			if len(s.e.enter) > 0 && (s.started || s.e.initial) {append(&s.entering, en.gen)}
 		}
@@ -163,6 +164,7 @@ each_change :: proc(s: ^Each_Motion, keys: []u64) {
 		if len(s.e.exit) > 0 && zgx_ref_hold_out(rawptr(en.r)) {
 			en.leaving = true
 			a := animate(fmt.tprintf("#zgx-each-%d", en.gen), s.e.exit, s.e.opts)
+			on_heap(&each_leaving)
 			each_leaving[a] = en
 			animation_then(a, proc(a: Animation) {
 				en, ok := each_leaving[a]

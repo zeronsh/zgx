@@ -297,6 +297,30 @@ owned: [dynamic]Owned
 @(private, thread_local)
 builds: int
 
+// A thread's buffer or table, kept from call to call, given the heap to
+// grow in: the allocator of the call it first grew in (a test's, an
+// arena's) may be gone by a later call's.
+@(private)
+on_heap :: proc {
+	on_heap_array,
+	on_heap_map,
+}
+@(private)
+on_heap_array :: proc(a: ^[dynamic]$T) {
+	if a.allocator.procedure == nil {a.allocator = runtime.heap_allocator()}
+}
+@(private)
+on_heap_map :: proc(m: ^map[$K]$V) {
+	raw := (^runtime.Raw_Map)(m)
+	if raw.allocator.procedure == nil {raw.allocator = runtime.heap_allocator()}
+}
+// `a` emptied for a call to fill, on the heap (`on_heap`).
+@(private)
+scratch :: proc(a: ^[dynamic]$T) {
+	on_heap(a)
+	clear(a)
+}
+
 @(private)
 own :: proc(kind: Owned_Kind, handle: rawptr) {
 	if builds == 0 {
@@ -885,6 +909,7 @@ resource :: proc(load: proc(l: Load)) -> ^Resource {
 	loads_made += 1
 	r^ = {loading = state(true), status = state(int(Load_Status.Loading)), error = state("")}
 	r.id, r.load, r.trigger, r.owner = loads_made, load, state(0), r
+	on_heap(&loading_now)
 	loading_now[r.id] = &r.loads
 	r.effect = effect(load_again, r)
 	return r
@@ -973,6 +998,7 @@ paged :: proc(load: proc(l: Page_Load, cursor: string)) -> ^Paged {
 	loads_made += 1
 	p^ = {items = items_of(), loading = state(true), status = state(int(Load_Status.Loading)), done = state(false), error = state(""), pages = load}
 	p.id, p.trigger, p.owner = loads_made, state(0), p
+	on_heap(&loading_now)
 	loading_now[p.id] = &p.loads
 	p.effect = effect(first_page, p)
 	return p
@@ -1072,7 +1098,8 @@ writes_made: u64
 @(private)
 write_out :: proc(state: rawptr, before: Write_Before) -> Optimistic {
 	writes_made += 1
-	if state not_in writes_out {writes_out[state] = {}}
+	on_heap(&writes_out)
+	if state not_in writes_out {writes_out[state] = make([dynamic]Written, runtime.heap_allocator())}
 	append(&writes_out[state], Written{writes_made, before})
 	return {state, writes_made}
 }
