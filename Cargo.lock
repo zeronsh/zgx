@@ -5561,6 +5561,7 @@ dependencies = [
  "fontdb",
  "linebender_resource_handle",
  "log",
+ "memchr",
  "rangemap",
  "rustc-hash 2.1.3",
  "self_cell",
@@ -5925,6 +5926,7 @@ version = "0.3.0"
 dependencies = [
  "fontconfig-parser",
  "hypher",
+ "memchr",
  "rustc-hash 2.1.3",
  "smallvec",
  "unicode-script",

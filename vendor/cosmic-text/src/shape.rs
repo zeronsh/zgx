@@ -1765,7 +1765,7 @@ impl ShapeWord {
             {
                 font_system.shape_buffer.run_key_line = 0;
             }
-            return Self::new(
+            let shaped = Self::new(
                 font_system,
                 word,
                 attrs_list,
@@ -1774,10 +1774,19 @@ impl ShapeWord {
                 blank,
                 Shaping::Advanced,
             );
+            if word.as_bytes().last().is_some_and(|&last| crate::may_end_in_break(last)) {
+                font_system.shaped_break(&shaped.glyphs);
+            }
+            return shaped;
         }
         let mut glyphs = Vec::new();
-        if !word.is_empty() {
+        if let Some(&last) = word.as_bytes().last() {
             shape_unkept(&mut glyphs, font_system, word, attrs_list);
+            // A word ending in a break its face kerns, which may need
+            // shaping again with the word after it (the caller's `respace`).
+            if crate::may_end_in_break(last) {
+                font_system.shaped_break(&glyphs);
+            }
         }
         Self { blank, glyphs }
     }
@@ -2243,9 +2252,14 @@ pub struct ShapeSpan {
 /// last glyph is one its face kerns into a space
 /// (`FontSystem::kerns_into_space`), shaped again with that space and its
 /// own glyphs kept: a pair kerning a last glyph into a space (SF's ", ")
-/// closes as in a run shaped whole.
+/// closes as in a run shaped whole. So is a word before another with no
+/// space between (a line may break after its hyphen), shaped again with the
+/// next word's first character, where its last glyph is a break its face
+/// kerns: "-B" closes in DejaVu Sans as in Blink, which shapes the words
+/// between spaces whole.
 #[cold]
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn respace(
     words: &mut [ShapeWord],
     font_system: &mut FontSystem,
@@ -2253,12 +2267,14 @@ fn respace(
     attrs_list: &AttrsList,
     level: unicode_bidi::Level,
     shaping: Shaping,
+    spaces: bool,
+    breaks: bool,
 ) {
     for at in 1..words.len() {
         let [word, after] = &mut words[at - 1..=at] else {
             continue;
         };
-        if word.blank || !after.blank {
+        if word.blank || !(if after.blank { spaces } else { breaks }) {
             continue;
         }
         let last = match level.is_rtl() {
@@ -2268,7 +2284,11 @@ fn respace(
         let Some(glyph) = last else {
             continue;
         };
-        if !font_system.kerns_into_space(glyph.font_id, glyph.glyph_id) {
+        let kerns = match after.blank {
+            true => font_system.kerns_into_space(glyph.font_id, glyph.glyph_id),
+            false => font_system.kerns_from_break(glyph.font_id, glyph.glyph_id),
+        };
+        if !kerns {
             continue;
         }
         let (Some(start), Some(end)) = (
@@ -2277,14 +2297,14 @@ fn respace(
         ) else {
             continue;
         };
-        let Some(space) = line[end..].chars().next() else {
+        let Some(next) = line[end..].chars().next() else {
             continue;
         };
         word.build(
             font_system,
             line,
             attrs_list,
-            start..end + space.len_utf8(),
+            start..end + next.len_utf8(),
             level,
             false,
             shaping,
@@ -2505,10 +2525,17 @@ impl ShapeSpan {
         }
 
         // zgx: a word before a space, ending in a glyph its face kerns into
-        // one, is shaped with it (`FontSystem::space_kerned`): looked at
-        // after the words, once a loaded face kerns into a space.
-        if font_system.space_kerning() {
-            respace(&mut words, font_system, line, attrs_list, level, shaping);
+        // one, is shaped with it (`FontSystem::space_kerned`), a word before
+        // another ending in a break its face kerns with the next one's
+        // first character: looked at after the words, once a loaded face
+        // kerns into a space or where the span holds a break.
+        // (A grid's cells, a terminal's, place its glyphs whatever they kern.)
+        let breaks = !attrs_list.on_grid(span_range.start) && crate::font::may_hold_break(span);
+        let spaces = font_system.space_kerning();
+        if spaces || breaks {
+            respace(
+                &mut words, font_system, line, attrs_list, level, shaping, spaces, breaks,
+            );
         }
 
         // Reverse glyphs in RTL lines
