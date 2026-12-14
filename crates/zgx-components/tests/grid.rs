@@ -234,7 +234,7 @@ fn up_from_the_first_row_reaches_the_header_which_sorts_moves_and_resizes() {
     // The headers follow, in order.
     let headers: Vec<String> = with_role(&f.ui, Role::ColumnHeader)
         .iter()
-        .map(|h| f.ui.semantics.borrow().get(*h).unwrap().label.clone())
+        .map(|h| f.ui.semantics.borrow().get(*h).unwrap().label.to_string())
         .collect();
     assert_eq!(headers, ["Name", "City", "Age"]);
     key(&mut f.ui, Key::ArrowDown);

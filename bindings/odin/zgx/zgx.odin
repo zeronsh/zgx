@@ -136,7 +136,11 @@ node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 			// What selectors match: a mount point.
 			if v.prop >= EXTRA_ID && v.prop <= EXTRA_LABEL {flags |= NODE_NAMED}
 			// An area's (`events.odin`'s handlers, say): read by its area.
-			if v.prop >= EXTRA_AREA {flags |= NODE_AREA}
+			if v.prop >= EXTRA_AREA {
+				flags |= NODE_AREA
+				// A ref animations move: what they match.
+				if v.prop == EXTRA_REF && v.c != 0 {flags |= NODE_NAMED}
+			}
 		case Group:
 			// Interaction styles or a variant: styled apart.
 			append(&b.props, ..b.staged[v.start:v.start + v.len])
@@ -811,8 +815,15 @@ row_tree :: proc(row: proc(r: Row) -> Node, r: Row, out: ^Raw_Tree) {
 		clear(&b.kids)
 		clear(&b.staged)
 	}
+	// What `use_state` and the rest make in it, its root's to let go of.
+	mark := len(owned)
+	builds += 1
 	root := row(r)
+	builds -= 1
 	assert(int(root) == len(b.nodes) - 1, "zgx: a row returns the last element it wrote")
+	if len(owned) > mark {
+		hold_owned(mark)
+	}
 	out^ = {
 		nodes     = raw_data(b.nodes),
 		nodes_len = uint(len(b.nodes)),
@@ -1482,6 +1493,9 @@ echo_sockets :: proc(h: Headless, on := true) {zgx_headless_sockets(Raw_Headless
 // Save dialogs answer as if the person took the suggested name in folder
 // `dir` ("": none again, each saying there are no dialogs).
 answer_saves_in :: proc(h: Headless, dir: string) {zgx_headless_save_into(Raw_Headless(h), raw_str(dir))}
+// As if the person clicked the notification tagged `tag`: its `on_click`
+// runs as the interface next runs its tasks (`ui.wait`).
+click_notification :: proc(h: Headless, tag: string) {zgx_headless_click_notification(Raw_Headless(h), raw_str(tag))}
 @(private)
 call_saved :: proc "c" (data: rawptr, _: rawptr, at: [^]u8, len: uint) {
 	context = handler_context
@@ -1509,6 +1523,12 @@ swipe :: proc(h: Headless, s: string, forward := false) -> bool {
 // lets go there.
 drag_to :: proc(h: Headless, from, to: string) -> bool {
 	return zgx_headless_drag_text(Raw_Headless(h), raw_data(from), uint(len(from)), raw_data(to), uint(len(to)))
+}
+// Drags from the text showing exactly `from` to (`x`, `y`) and lets go
+// there: outside the interface, over none of the app's windows, as a tab
+// is torn off.
+drag_out :: proc(h: Headless, from: string, x, y: f32) -> bool {
+	return zgx_headless_drag_out(Raw_Headless(h), raw_data(from), uint(len(from)), x, y)
 }
 // Where the text showing exactly `s` is laid out (`up` levels above it: 1,
 // the button a label is in), as x, y, width and height.

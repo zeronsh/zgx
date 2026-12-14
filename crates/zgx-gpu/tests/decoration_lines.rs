@@ -30,7 +30,7 @@ fn plain_underlines_sit_where_chrome_draws_them() {
         .install(&mut gpu.text_system().borrow_mut());
     let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
     let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
-    let text: Arc<str> = "Retained".into();
+    let text: zgx::TextStr = "Retained".into();
     // Size, line height (`None`: normal), scale, offset, and the line's top
     // row and rows below the text's top, as Chrome draws
     // `text-decoration: underline` (`text-underline-offset`).
@@ -49,7 +49,7 @@ fn plain_underlines_sit_where_chrome_draws_them() {
             ..geist(line)
         };
         let (_, underlines, _) = zgx_gpu::plain_glyph_places(
-            &mut fonts, &mut cache, &text, size, &font, 1_000., 100., scale,
+            &mut fonts, &mut cache, &text, size, &font, 1_000., 100., scale, 0.,
         )
         .expect("plain text");
         let at = |v: f32| (v * scale * 1000.).round() / 1000.;
@@ -98,7 +98,7 @@ fn rich_lines_sit_where_chrome_draws_them() {
         )
         .unwrap();
         let (glyphs, decorations, _) =
-            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., scale);
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., scale, 0.);
         let baseline = glyphs[0].2;
         let at = |v: f32| (v * scale * 1000.).round() / 1000.;
         let got: Vec<_> = decorations

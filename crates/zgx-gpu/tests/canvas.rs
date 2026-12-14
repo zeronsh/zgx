@@ -104,6 +104,29 @@ fn paths_gradients_patterns_retain_pixels_and_restore_damage() {
         assert_eq!(gpu.debug_cache_stats().canvas_raster_bytes, 0);
     }
 }
+/// A translucent pattern blends to the nearest level, as Chrome's GPU blends
+/// in floats: rgba(17, 24, 39, 160) over white is 105.66, 110.05, 119.46,
+/// so 106, 110, 119 (8-bit blending rounds a level up). A pattern, as a
+/// gradient is drawn too (`gradient_tile`): tiny-skia blends a plain color
+/// exactly either way.
+#[test]
+fn a_translucent_fill_blends_to_the_nearest_level() {
+    let mut canvas = Canvas::new();
+    let all = Rect::new(0., 0., 10., 10.);
+    canvas.fill(Path::rectangle(all), Color(255, 255, 255, 255));
+    let ink = Color(17, 24, 39, 160);
+    canvas.fill(
+        Path::rectangle(all),
+        Brush::Slash {
+            background: ink,
+            foreground: ink,
+            spacing: 4.,
+            width: 2.,
+        },
+    );
+    let image = zgx_gpu::canvas::rasterize(&canvas, 10., 10., 1.).unwrap();
+    assert_eq!(&image.pixels()[4 * 55..][..4], [106, 110, 119, 255]);
+}
 #[test]
 fn bounded_raster_rejects_invalid_geometry_and_preserves_alpha() {
     let mut canvas = Canvas::new();
@@ -1253,7 +1276,87 @@ fn a_canvas_past_the_raster_budget_skips_nothing_else() {
         assert!(got.abs_diff(red) <= 2, "frame {frame}: {got} for {red}");
     }
 }
+/// A group is cut at its edge once, over all it draws: where the edge
+/// partly covers a pixel, the pixel's colour is the group's own (a
+/// translucent blue over red) at that coverage, where a clip cuts each fill
+/// and lets the red show through the blue's edge.
+#[test]
+fn a_group_cuts_its_drawing_once() {
+    let edge_colours = |group: bool| {
+        let circle = Path::ellipse(Rect::new(1., 1., 38., 38.)).unwrap();
+        let all = Path::rectangle(Rect::new(0., 0., 40., 40.));
+        let mut canvas = Canvas::new();
+        match group {
+            true => canvas.group(circle, FillRule::Winding),
+            false => canvas.clip(circle, FillRule::Winding),
+        };
+        canvas
+            .fill(all.clone(), Color(255, 0, 0, 255))
+            .fill(all, Color(0, 0, 255, 128))
+            .restore();
+        let image = zgx_gpu::canvas::rasterize(&canvas, 40., 40., 1.).unwrap();
+        let pixels = image.pixels();
+        let inside = &pixels[(20 * 40 + 20) * 4..][..4];
+        assert_eq!(inside[3], 255);
+        let mut worst = 0;
+        let mut edges = 0;
+        for at in 0..40 * 40 {
+            let p = &pixels[at * 4..][..4];
+            if (30..225).contains(&p[3]) {
+                edges += 1;
+                for c in 0..3 {
+                    worst = worst.max((i32::from(p[c]) - i32::from(inside[c])).abs());
+                }
+            }
+        }
+        assert!(edges > 20, "{edges} edge pixels");
+        worst
+    };
+    assert!(edge_colours(true) <= 3, "grouped: {}", edge_colours(true));
+    assert!(edge_colours(false) > 10, "clipped: {}", edge_colours(false));
+}
 
+/// A conic gradient's seam, its start's ray, takes its end colour where a
+/// pixel's centre lies on it, as Chrome's does: here a sweep from 45°
+/// about a whole point, which every pixel on the diagonal is centred on.
+/// Just past the seam it starts again; just before, it is nearly ended.
+#[test]
+fn a_conic_seam_takes_the_end_colour() {
+    use zgx::affine::Affine;
+    let stops = vec![
+        GradientStop {
+            offset: 0.,
+            color: Color(255, 0, 0, 255),
+        },
+        GradientStop {
+            offset: 1.,
+            color: Color(0, 0, 255, 255),
+        },
+    ];
+    let mut canvas = Canvas::new();
+    canvas.fill(
+        Path::rectangle(Rect::new(0., 0., 40., 40.)),
+        Brush::conic(
+            Affine::rotation(std::f32::consts::FRAC_PI_4).then(Affine::translation(10., 10.)),
+            stops,
+        )
+        .unwrap(),
+    );
+    let image = zgx_gpu::canvas::rasterize(&canvas, 40., 40., 1.).unwrap();
+    let bytes = image.pixels();
+    for k in 11..36 {
+        let on = rgb(bytes, 40, k, k);
+        assert!(on[2] >= 250 && on[0] <= 5, "({k}, {k}) on the seam: {on:?}");
+        let past = rgb(bytes, 40, k, k + 1);
+        assert!(past[0] >= 230, "({k}, {}) just past it: {past:?}", k + 1);
+        let before = rgb(bytes, 40, k + 1, k);
+        assert!(
+            before[2] >= 230,
+            "({}, {k}) just before it: {before:?}",
+            k + 1
+        );
+    }
+}
 /// Slash stripes are worked out at each device pixel: every pixel is the
 /// part of it (across the stripes, one device pixel wide) the stripes cover,
 /// at any scale, so each edge ramps over one device pixel, as a drawn edge
