@@ -3658,8 +3658,14 @@ const OFF_THE_CLOCK_FROM: usize = 256;
 /// transcript took more than the 50 ms a call has, so the script's next
 /// instruction, whatever it was, stopped with its budget spent.
 fn read(value: Value, lua: &Lua) -> mlua::Result<mlua::Value> {
-    if let Value::Text(text) = &value {
-        return script_string(lua, text).map(mlua::Value::String);
+    // A number, a boolean or nil (most states a function reads) as it is,
+    // not through the conversions a table takes.
+    match value {
+        Value::Num(n) => return Ok(mlua::Value::Number(n)),
+        Value::Bool(b) => return Ok(mlua::Value::Boolean(b)),
+        Value::Nil => return Ok(mlua::Value::Nil),
+        Value::Text(ref text) => return script_string(lua, text).map(mlua::Value::String),
+        _ => {}
     }
     if value.list().len() < OFF_THE_CLOCK_FROM {
         return value.into_lua(lua);
