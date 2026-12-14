@@ -1660,7 +1660,7 @@ pub enum NodeKind {
     /// Plain text.
     Text {
         /// The text.
-        text: Arc<str>,
+        text: crate::TextStr,
         /// Its colour.
         color: Color,
         /// Its font size, in logical points.
@@ -3815,7 +3815,7 @@ impl PaintItem<'_> {
     }
 }
 type FontMeasurer =
-    dyn Fn(&std::sync::Arc<str>, f32, Option<f32>, &crate::text_layout::FontStyle) -> (f32, f32);
+    dyn Fn(&crate::TextStr, f32, Option<f32>, &crate::text_layout::FontStyle) -> (f32, f32);
 /// Text services installed on a scene that has none of its host's
 /// (`Scene::set_default_text_services`): false, installing nothing, once
 /// they are gone.
@@ -3831,14 +3831,9 @@ thread_local! {
 }
 /// A plain text's size, and the width up to which its lines break as they
 /// do at the limit given (`Scene::set_font_text_reach_measurer`).
-type FontReach = dyn Fn(
-    &std::sync::Arc<str>,
-    f32,
-    Option<f32>,
-    &crate::text_layout::FontStyle,
-) -> ((f32, f32), f32);
-type FontMinContent =
-    dyn Fn(&std::sync::Arc<str>, f32, &crate::text_layout::FontStyle) -> (f32, f32);
+type FontReach =
+    dyn Fn(&crate::TextStr, f32, Option<f32>, &crate::text_layout::FontStyle) -> ((f32, f32), f32);
+type FontMinContent = dyn Fn(&crate::TextStr, f32, &crate::text_layout::FontStyle) -> (f32, f32);
 type RichMinContent = dyn Fn(&crate::rich_text::RichText) -> (f32, f32);
 /// A node `Scene::walk` visits.
 #[derive(Clone, Copy, Debug)]
@@ -8453,7 +8448,7 @@ impl Scene {
     pub fn set_font_text_reach_measurer(
         &mut self,
         measure: impl Fn(
-            &std::sync::Arc<str>,
+            &crate::TextStr,
             f32,
             Option<f32>,
             &crate::text_layout::FontStyle,
@@ -8477,7 +8472,7 @@ impl Scene {
     pub fn set_font_text_measurer(
         &mut self,
         measure: impl Fn(
-            &std::sync::Arc<str>,
+            &crate::TextStr,
             f32,
             Option<f32>,
             &crate::text_layout::FontStyle,
@@ -8503,8 +8498,7 @@ impl Scene {
     /// opportunity to break one), worked out without that copy.
     pub fn set_font_min_content_measurer(
         &mut self,
-        measure: impl Fn(&std::sync::Arc<str>, f32, &crate::text_layout::FontStyle) -> (f32, f32)
-        + 'static,
+        measure: impl Fn(&crate::TextStr, f32, &crate::text_layout::FontStyle) -> (f32, f32) + 'static,
     ) {
         self.font_min_content = Some(Box::new(measure));
         self.text_shaper_revision = self.text_shaper_revision.wrapping_add(1);
@@ -8638,9 +8632,9 @@ impl Scene {
         use crate::text_layout::{TextAffinity, TextPosition};
         use unicode_segmentation::UnicodeSegmentation;
         let bounds = self.bounds(id);
-        let text: Arc<str> = match self.kind(id) {
+        let text: crate::TextStr = match self.kind(id) {
             NodeKind::Text { text, .. } if masked || !self.font(id).masked => text.clone(),
-            NodeKind::RichText { text } => text.text_arc(),
+            NodeKind::RichText { text } => text.text_arc().into(),
             _ => return None,
         };
         let layout = self.shape_node_text(id, bounds.width)?;
@@ -8741,7 +8735,7 @@ impl Scene {
                     .find(|run| run.range.contains(&at))
                     .or(text.runs().first())
                     .map_or(16., |run| run.font_size);
-                (text.text_arc(), size)
+                (text.text_arc().into(), size)
             }
             _ => return None,
         };
@@ -8782,9 +8776,9 @@ impl Scene {
         if !self.contains(id) {
             return Vec::new();
         }
-        let text = match self.kind(id) {
+        let text: crate::TextStr = match self.kind(id) {
             NodeKind::Text { text, .. } => text.clone(),
-            NodeKind::RichText { text } => text.text_arc(),
+            NodeKind::RichText { text } => text.text_arc().into(),
             _ => return Vec::new(),
         };
         let floor = |at: usize| {
@@ -9127,6 +9121,9 @@ impl Scene {
         if self.node(id).kind == kind {
             return;
         }
+        if let (NodeKind::Text { .. }, NodeKind::Text { .. }) = (&self.node(id).kind, &kind) {
+            return self.set_text_over_text(id, kind);
+        }
         // Renderer caches are keyed by node and kind; only a different kind or
         // a replaced texture-backed resource can leave one stale. Text and
         // colour changes, which animate every frame, do not.
@@ -9203,6 +9200,38 @@ impl Scene {
             self.invalidate_layout(id);
         }
     }
+    /// `set_node_kind` of a text for another (an unequal one): what it does
+    /// for them, its text compared once for the layout and the colour it
+    /// asks, where each asked it again.
+    #[inline(never)]
+    fn set_text_over_text(&mut self, id: NodeId, kind: NodeKind) {
+        let (
+            NodeKind::Text {
+                text: a,
+                font_size: x,
+                ..
+            },
+            NodeKind::Text {
+                text: b,
+                font_size: y,
+                ..
+            },
+        ) = (&self.node(id).kind, &kind)
+        else {
+            unreachable!("a text for a text");
+        };
+        // The same text at its size: its colour alone changed, its layout
+        // not (`paints_only`).
+        let same = x == y && a == b;
+        self.damage_subtree(id);
+        let node = self.node_mut(id);
+        node.kind = kind;
+        node.boxed &= !HIT_INSIDE;
+        self.invalidate(id, if same { PAINT | PAINT_ONLY } else { PAINT });
+        if !same {
+            self.invalidate_layout(id);
+        }
+    }
     /// `set_node_kind` for a text (`set_text_kind`): while a renderer reads
     /// them (`text_recolors`), its colour change is noted
     /// (`set_node_kind_noting`). Until one does, a flag's test.
@@ -9260,7 +9289,7 @@ impl Scene {
     pub(crate) fn set_text_kind_sharing(
         &mut self,
         id: NodeId,
-        text: Arc<str>,
+        text: crate::TextStr,
         color: Color,
         font_size: f32,
         context: &mut Option<DamageContext>,
@@ -9977,7 +10006,12 @@ impl Scene {
     }
     /// Change a text node's text. Panics if `id` isn't a text node.
     pub fn set_text(&mut self, id: NodeId, value: impl Into<Arc<str>>) {
-        let value = value.into();
+        self.set_text_str(id, value.into().into());
+    }
+    /// [`Scene::set_text`] of text as a node holds it.
+    #[doc(hidden)]
+    #[inline]
+    pub fn set_text_str(&mut self, id: NodeId, value: crate::TextStr) {
         let node = self.node(id);
         let NodeKind::Text { text, .. } = &node.kind else {
             panic!("set_text requires a text node")
@@ -10009,7 +10043,7 @@ impl Scene {
     /// lays out again, its new size kept for layout to find.
     #[cold]
     #[inline(never)]
-    fn set_text_same_length(&mut self, id: NodeId, value: Arc<str>) {
+    fn set_text_same_length(&mut self, id: NodeId, value: crate::TextStr) {
         let measured = self.unwrapped_resize(id, &value);
         self.damage_subtree(id);
         let node = self.node_mut(id);
@@ -10036,7 +10070,7 @@ impl Scene {
     /// relayout. `None`: it wraps, or was never measured.
     #[cold]
     #[inline(never)]
-    fn unwrapped_resize(&self, id: NodeId, text: &Arc<str>) -> Option<(bool, (f32, f32))> {
+    fn unwrapped_resize(&self, id: NodeId, text: &crate::TextStr) -> Option<(bool, (f32, f32))> {
         let node = self.node(id);
         let style = &node.style;
         if style.text_wrap || style.text_options != Default::default() {
@@ -14431,11 +14465,12 @@ impl Scene {
         // ASCII holds none: a reply streaming in is checked a word at a
         // time, not a character at a time.
         #[inline(always)]
-        fn rtl(text: &str, flags: &std::cell::Cell<u8>) -> bool {
+        fn rtl<T: AsRef<str> + ?Sized>(text: &T, flags: &std::cell::Cell<u8>) -> bool {
             let validity = flags.get();
             if validity & NON_RTL != 0 {
                 return false;
             }
+            let text = text.as_ref();
             let rtl = !text.is_ascii()
                 && text.chars().any(|c| {
                 matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
@@ -17020,7 +17055,7 @@ impl Scene {
         &self,
         reach: &FontReach,
         id: NodeId,
-        text: &Arc<str>,
+        text: &crate::TextStr,
         font_size: f32,
         limit: Option<f32>,
         revision: u32,

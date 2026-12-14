@@ -615,9 +615,19 @@ resize.
 
 ## System settings
 
-The built-in themes take these from Windows, read at startup and again when
-the user changes them (`WM_SETTINGCHANGE`, `WM_SYSCOLORCHANGE`), in every
-window whatever its title bar:
+The built-in themes take these from Windows. They're read at startup, again
+when the user changes them, and again as a window comes to the front, in
+every window whatever its title bar. A change arrives as `WM_SETTINGCHANGE`
+or `WM_SYSCOLORCHANGE`, or as one of `UISettings`' events, which WinUI's apps
+follow: `TextScaleFactorChanged`, `AutoHideScrollBarsChanged`,
+`ColorValuesChanged`, `AdvancedEffectsEnabledChanged` and
+`AnimationsEnabledChanged` (`system_colors::watch`).
+
+- Light or dark (Personalization, Colors, the app mode): the system
+  appearance. Under a contrast theme it is the theme's own: dark where its
+  window colour's relative luminance is under 0.33 (Night sky, Aquatic,
+  Dusk), light otherwise (Desert), as Chrome takes `prefers-color-scheme`
+  there.
 
 - The accent colour (Settings, Personalization, Colors): text selections are
   drawn in it with white text, as WinUI's text fields and Notepad draw them.
@@ -651,6 +661,20 @@ window whatever its title bar:
   Mouse): a notch scrolls each line or character at 100/3 pixels, 100 for
   the default 3, as Chromium does; "one screen at a time" scrolls by the
   window's height less an eighth.
+- The double-click time and box (`GetDoubleClickTime`, `SM_CXDOUBLECLK` by
+  `SM_CYDOUBLECLK`, centred on the first press) and the drag threshold
+  (`SM_CXDRAG`, `SM_CYDRAG`). A drag begins once the pointer is past the
+  threshold along either axis, as `DragDetect` measures it.
+
+`window_chrome::win::tests::each_setting_changed_live_is_followed` changes
+each setting the way Settings does and checks that a running window follows
+it: animations, the caret's width, the double-click time and box, the drag
+threshold, and the wheel. It also checks that the blink rate is read again,
+"none" included. winit's
+`dark_mode::tests::a_contrast_theme_switched_on_is_dark_by_its_window`
+switches High Contrast Black on and off. Both change the signed-in user's
+settings and put them back, so CI's windows job runs them alone (`--ignored`)
+and they do nothing where `CI` isn't set.
 
 An app theme or `theme_scope` that sets a colour or duration token itself
 keeps its own value; the text size scales the font tokens of every theme.
