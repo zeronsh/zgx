@@ -489,6 +489,101 @@ pub(crate) fn kerns_into_space(font: &FontRef<'_>) -> Arc<[u16]> {
     Arc::from(glyphs)
 }
 
+/// zgx: the glyphs of `BREAKS` that start a pair in `font`'s `GPOS`, in
+/// order (`FontSystem::kerns_from_break`): a word ending in one where a
+/// line may break with no space after it is shaped with the next word's
+/// first character, as Blink shapes the words between spaces whole (DejaVu
+/// Sans kerns its hyphen 74 units of 2048 into a "B"). A pair's value isn't
+/// read: a word shaped with a character its last glyph doesn't kern into is
+/// shaped as before.
+pub(crate) fn kerns_from_breaks(font: &FontRef<'_>) -> Arc<[u16]> {
+    use skrifa::raw::tables::gpos::{PairPos, PositionSubtables};
+    let Ok(lookups) = font.gpos().and_then(|gpos| gpos.lookup_list()) else {
+        return Arc::from([]);
+    };
+    let charmap = font.charmap();
+    let breaks: Vec<GlyphId> = BREAKS.chars().filter_map(|c| charmap.map(c)).collect();
+    let mut glyphs = Vec::new();
+    for lookup in lookups.lookups().iter().flatten() {
+        let Ok(PositionSubtables::Pair(pairs)) = lookup.subtables() else {
+            continue;
+        };
+        for pair in pairs.iter().flatten() {
+            let coverage = match pair {
+                PairPos::Format1(pair) => pair.coverage(),
+                PairPos::Format2(pair) => pair.coverage(),
+            };
+            let Ok(coverage) = coverage else { continue };
+            let starting = breaks.iter().filter(|glyph| coverage.get(**glyph).is_some());
+            glyphs.extend(starting.map(|glyph| glyph.to_u32() as u16));
+        }
+    }
+    glyphs.sort_unstable();
+    glyphs.dedup();
+    Arc::from(glyphs)
+}
+
+/// zgx: the characters a line may break after with no space, whose glyphs
+/// may kern into the word after them (`kerns_from_breaks`): hyphen-minus,
+/// the hyphen, en and em dashes and the slash.
+const BREAKS: &str = "-\u{2010}\u{2013}\u{2014}/";
+
+/// zgx: the bytes a word ending in one of `BREAKS` may end in ('-', '/',
+/// and the last of U+2010's, U+2013's and U+2014's), each
+/// `FontSystem::BROKEN`, the bit it sets in `past_kerning`; 0 for others.
+pub(crate) static BREAK_ENDS: [u8; 256] = {
+    let mut ends = [0; 256];
+    let mut at = 0;
+    while at < 5 {
+        ends[[b'-', b'/', 0x90, 0x93, 0x94][at] as usize] = FontSystem::BROKEN;
+        at += 1;
+    }
+    ends
+};
+
+/// zgx: whether a word whose last byte is `byte` may end in one of
+/// `BREAKS` (a hyphen), which a face may kern into the word after it
+/// (`FontSystem::kerns_from_break`): one load, for every word a cache
+/// shapes or lays out.
+#[doc(hidden)]
+#[inline]
+pub fn may_end_in_break(byte: u8) -> bool {
+    BREAK_ENDS[usize::from(byte)] != 0
+}
+
+/// zgx: whether `text` holds a break of `BREAKS` with a character after
+/// it, which a face may kern into (`FontSystem::kerns_from_break`): found by
+/// the bytes it may start with (a hyphen, a slash, or 0xE2, which leads
+/// U+2010, U+2013 and U+2014), not by looking at every word of a line.
+#[inline]
+pub(crate) fn may_hold_break(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let Some(last) = bytes.len().checked_sub(1) else {
+        return false;
+    };
+    memchr::memchr3_iter(b'-', b'/', 0xE2, &bytes[..last]).any(|at| match bytes[at] {
+        0xE2 => {
+            bytes[at + 1] == 0x80
+                && bytes.get(at + 2).is_some_and(|&byte| may_end_in_break(byte))
+                && may_start_after_break(bytes.get(at + 3))
+        }
+        _ => may_start_after_break(bytes.get(at + 1)),
+    })
+}
+
+/// zgx: whether a word with a face's pair into it may start at the byte
+/// after a break, `next`: not where none follows, nor at a space (a word
+/// before one is shaped with it only where a face kerns into it,
+/// `FontSystem::kerns_into_space`), nor at a hyphen or a slash, which no
+/// line breaks before ("---", "//"): one test, not a word's lookup, for
+/// the breaks of a table's rules, a comment's slashes and a list's
+/// bullets.
+#[doc(hidden)]
+#[inline]
+pub fn may_start_after_break(next: Option<&u8>) -> bool {
+    !matches!(next, None | Some(b' ' | b'\t' | b'\n' | b'\r' | b'-' | b'/'))
+}
+
 /// zgx: whether the value record at `at` in `data`, in `format`, moves its
 /// glyph along x: a placement or an advance not 0, or a device or variation
 /// table for either (SF's grows with `opsz` from 0). Its fields lie in their

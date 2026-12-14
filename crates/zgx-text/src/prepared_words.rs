@@ -287,10 +287,14 @@ impl WordCache {
     }
     /// `kept`'s words of `text` from `taken` on, each before a space and
     /// ending in a glyph its face kerns into one
-    /// (`FontSystem::kerns_into_space`), shaped with that space (`spaced`):
-    /// as it was where that space's glyph sets another line height than
-    /// the word's. (Out of line and unable to fail, its call costs `words`'
-    /// loop nothing where no face kerns into a space.)
+    /// (`FontSystem::kerns_into_space`), shaped with that space (`spaced`),
+    /// and each before another word and ending in a break its face kerns
+    /// (a hyphen), shaped with that word's first character, as
+    /// cosmic-text's lines shape both (its `respace`): as it was where what
+    /// follows sets another line height than the word's.
+    /// (Out of line and unable to fail, its call costs `words`' loop nothing
+    /// where no face kerns into a space and no word shaped alone may have
+    /// ended in a break: `FontSystem::kerning_past_words`.)
     #[cold]
     #[inline(never)]
     fn respace(
@@ -302,36 +306,114 @@ impl WordCache {
         taken: usize,
         size: f32,
     ) {
+        let (spaces, breaks) = (fonts.space_kerning(), fonts.broken());
         let mut run = 0;
-        for at in taken..kept.words.len().saturating_sub(1) {
-            let ((start, shape), (end, after)) = (&kept.words[at], &kept.words[at + 1]);
-            let (start, end) = (*start, *end);
-            if shape.blank || !after.blank {
-                continue;
+        if spaces {
+            for next in taken + 1..kept.words.len() {
+                self.respace_at(
+                    fonts,
+                    text,
+                    runs,
+                    kept,
+                    next,
+                    (spaces, breaks),
+                    size,
+                    &mut run,
+                );
             }
-            let Some(glyph) = shape.glyphs.last() else {
-                continue;
+            return;
+        }
+        // Where no face kerns into a space, only a word ending in a break
+        // has a shape to look at: found by the bytes a break ends in (a
+        // hyphen, a slash, or the last of U+2010, U+2013 or U+2014's three,
+        // all led by 0xE2), not by looking at every word; and of those,
+        // only one a word may start after (`may_start_after_break`).
+        let (Some(first), Some(last)) = (kept.words.get(taken), kept.words.last()) else {
+            return;
+        };
+        let (from, to) = (first.0, last.0);
+        let bytes = text.as_bytes();
+        let mut next = taken + 1;
+        for at in memchr::memchr3_iter(b'-', b'/', 0xE2, &bytes[from..to]) {
+            let at = from + at;
+            let end = match bytes[at] {
+                0xE2 if bytes.get(at + 1) == Some(&0x80)
+                    && bytes
+                        .get(at + 2)
+                        .is_some_and(|&b| cosmic_text::may_end_in_break(b)) =>
+                {
+                    at + 3
+                }
+                0xE2 => continue,
+                _ => at + 1,
             };
-            if !fonts.kerns_into_space(glyph.font_id, glyph.glyph_id) {
+            if !cosmic_text::may_start_after_break(bytes.get(end)) {
                 continue;
             }
-            // Its run's font, looked up only for a word that kerns into its
-            // space: most don't.
-            while runs[run].end <= start {
-                run += 1;
+            next += kept.words[next..].partition_point(|(start, _)| *start < end);
+            if kept.words.get(next).is_some_and(|(start, _)| *start == end) {
+                self.respace_at(
+                    fonts,
+                    text,
+                    runs,
+                    kept,
+                    next,
+                    (spaces, breaks),
+                    size,
+                    &mut run,
+                );
             }
-            let id = self.font(&runs[run]);
-            let glyphs = shape.glyphs.len();
-            let space = kept.words.get(at + 2).map_or(text.len(), |(next, _)| *next);
-            let Some(spaced) = self.spaced(fonts, id, &text[start..space], end - start, size)
-            else {
-                continue;
-            };
-            kept.glyphs = kept.glyphs + spaced.glyphs.len() - glyphs;
-            kept.words[at].1 = spaced;
         }
     }
-    /// The shape of `word`, a word and the space after it, in font `id`:
+    /// `respace` of the word before `kept`'s word `next`.
+    #[allow(clippy::too_many_arguments)]
+    fn respace_at(
+        &mut self,
+        fonts: &mut FontSystem,
+        text: &str,
+        runs: &[Run<'_>],
+        kept: &mut Words,
+        next: usize,
+        (spaces, breaks): (bool, bool),
+        size: f32,
+        run: &mut usize,
+    ) {
+        let end = kept.words[next].0;
+        let at = next - 1;
+        let ((start, shape), after) = (&kept.words[at], &kept.words[next].1);
+        let start = *start;
+        if shape.blank || !(if after.blank { spaces } else { breaks }) {
+            return;
+        }
+        let Some(glyph) = shape.glyphs.last() else {
+            return;
+        };
+        let kerns = match after.blank {
+            true => fonts.kerns_into_space(glyph.font_id, glyph.glyph_id),
+            false => fonts.kerns_from_break(glyph.font_id, glyph.glyph_id),
+        };
+        if !kerns {
+            return;
+        }
+        // Its run's font, looked up only for a word that kerns into what
+        // follows: most don't.
+        while runs[*run].end <= start {
+            *run += 1;
+        }
+        let id = self.font(&runs[*run]);
+        let glyphs = shape.glyphs.len();
+        let past = match after.blank {
+            true => kept.words.get(at + 2).map_or(text.len(), |(next, _)| *next),
+            false => end + text[end..].chars().next().map_or(0, char::len_utf8),
+        };
+        let Some(spaced) = self.spaced(fonts, id, &text[start..past], end - start, size) else {
+            return;
+        };
+        kept.glyphs = kept.glyphs + spaced.glyphs.len() - glyphs;
+        kept.words[at].1 = spaced;
+    }
+    /// The shape of `word`, a word and the space (or the next word's first
+    /// character) after it, in font `id`:
     /// its glyphs of its first `keep` bytes (the word's), kept apart from
     /// the word alone. None for one whose glyphs set different line heights.
     #[cold]
@@ -551,11 +633,13 @@ impl WordCache {
         kept.align = align;
         kept.laid = None;
         // A word before a space, ending in a glyph its face kerns into one,
-        // is shaped with it, as cosmic-text's lines shape it (its `respace`):
+        // is shaped with it, and one ending in a break its face kerns with
+        // the next word's first character, as cosmic-text's lines shape
+        // them (its `respace`):
         // after the words, which shape as they did without it. Last, where
         // little else is held: before the stream's measures, its check
         // shifted how the loop over the words above was compiled.
-        if fonts.space_kerning() {
+        if fonts.kerning_past_words() {
             self.respace(fonts, text, runs, &mut kept, taken, size);
         }
         Some((kept, taken))
