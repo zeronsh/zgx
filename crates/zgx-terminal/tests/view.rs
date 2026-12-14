@@ -175,7 +175,7 @@ fn news(app: &Harness) -> String {
         .borrow()
         .iter()
         .find(|(_, node)| node.role == zgx::semantics::Role::Status)
-        .map(|(_, node)| node.label.clone())
+        .map(|(_, node)| node.label.to_string())
         .unwrap_or_default()
 }
 
