@@ -111,6 +111,15 @@ an_animation_moves_states_and_fields :: proc(t: ^testing.T) {
 	ui.wait(h, 300)
 	testing.expect_value(t, ui.get(count), 13)
 	testing.expect_value(t, ui.get(y), 0)
+	// A second animation of the same state takes it from the first, as a
+	// Luau state's does.
+	slow := ui.animate(count, {{"value", 1000}}, {duration = 1000, ease = "linear"})
+	defer ui.release_animation(slow)
+	ui.wait(h, 200)
+	fast := ui.animate(count, {{"value", -50}}, {duration = 100, ease = "linear"})
+	defer ui.release_animation(fast)
+	ui.wait(h, 400)
+	testing.expect_value(t, ui.get(count), -50)
 }
 
 @(test)

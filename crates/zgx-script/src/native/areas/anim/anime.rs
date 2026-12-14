@@ -382,14 +382,12 @@ fn nums(states: Vec<(Rc<str>, Signal<f64>)>, fields: bool) -> Result<Targets, St
     if states.is_empty() {
         return Err("no states to animate".into());
     }
-    Ok(Targets::Given(if fields {
-        Rc::from([Target::Nums(Rc::from(states))])
-    } else {
-        states
-            .into_iter()
-            .map(|(_, state)| Target::Nums(Rc::from([(Rc::from(""), state)])))
-            .collect()
-    }))
+    let shown = super::super::reactive::shown().ok_or("no interface shows yet")?;
+    Ok(Targets::Nums(Rc::new(crate::anime::param::Nums::new(
+        &shown.runtime,
+        states,
+        fields,
+    ))))
 }
 
 // The C ABI's (`zgx-c`'s `zgx_animate` and the rest).

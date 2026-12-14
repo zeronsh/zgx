@@ -534,6 +534,10 @@ pub(crate) fn compile(
             Ok(())
         };
         for (name, v) in &names {
+            #[cfg(feature = "native")]
+            if !super::param::takes(target, name) {
+                continue;
+            }
             let key = target.key_for(name)?;
             if let P::Path(sampler, axis) = v {
                 add(
@@ -616,6 +620,10 @@ fn keyframe_param(
             let ease = ctx.ease(&frame.get("ease"))?;
             let at = cursor + delay;
             for (name, v) in props(frame)? {
+                #[cfg(feature = "native")]
+                if !super::param::takes(target, &name) {
+                    continue;
+                }
                 let key = target.key_for(&name)?;
                 let mut kf = Kf::to(ctx.per_target(v, target, i, n)?);
                 kf.duration = Some(length);
@@ -643,6 +651,10 @@ fn keyframe_param(
             let at = pct * duration;
             let ease = ctx.ease(&frame.get("ease"))?;
             for (name, v) in props(frame)? {
+                #[cfg(feature = "native")]
+                if !super::param::takes(target, &name) {
+                    continue;
+                }
                 let key = target.key_for(&name)?;
                 let previous = last_at.iter().find(|(k, _)| *k == key).map(|(_, t)| *t);
                 let mut kf = Kf::to(ctx.per_target(v, target, i, n)?);
@@ -899,7 +911,8 @@ pub(crate) fn targets(ctx: &Ctx, targets: &Targets) -> Result<Vec<Target>, Strin
             .into_iter()
             .map(Target::Element)
             .collect()),
-        Targets::Given(found) => Ok(found.to_vec()),
+        #[cfg(feature = "native")]
+        Targets::Nums(nums) => Ok(nums.targets()),
     }
 }
 

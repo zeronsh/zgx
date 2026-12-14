@@ -305,7 +305,152 @@ pub(crate) enum Targets {
     /// An app's selectors (`#id`, `.class`, kinds, comma-separated).
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     Selectors(Rc<str>),
-    /// An app's, found when it called (number states).
-    #[cfg_attr(not(feature = "native"), allow(dead_code))]
-    Given(Rc<[Target]>),
+    /// An app's number states (Odin's and C's), seen as a script's.
+    #[cfg(feature = "native")]
+    Nums(Rc<Nums>),
+}
+
+/// An app's number states as anime's targets, each seen as a script's
+/// state: a state of values kept equal to it both ways, made once as the
+/// animation is, so what animates them each frame is a script state's path,
+/// unchanged (the native feature's alone; Luau apps don't build it). Named,
+/// they are one target's fields, as a Luau table's: each state takes only
+/// the property of its name, chosen as the animation builds.
+#[cfg(feature = "native")]
+pub(crate) struct Nums(Vec<(Rc<Bridge>, bool)>);
+/// A number state's state of values: one per state while an animation
+/// holds it, so animations of the same state compose as a script state's.
+#[cfg(feature = "native")]
+pub(crate) struct Bridge {
+    of: usize,
+    shown: zgx::reactive::Signal<Value>,
+    _kept: [zgx::reactive::Effect; 2],
+}
+#[cfg(feature = "native")]
+thread_local! {
+    /// Each number state's bridge, by the state's address.
+    static BRIDGES: std::cell::RefCell<Vec<(usize, Weak<Bridge>)>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+    /// Each field state's (its bridge's address) property.
+    static FIELDS: std::cell::RefCell<Vec<(usize, Rc<str>)>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+#[cfg(feature = "native")]
+impl Bridge {
+    fn of(runtime: &zgx::reactive::Runtime, state: zgx::reactive::Signal<f64>) -> Rc<Self> {
+        let of = state.addr();
+        if let Some(kept) = BRIDGES.with(|b| {
+            b.borrow()
+                .iter()
+                .find(|(at, _)| *at == of)
+                .and_then(|(_, b)| b.upgrade())
+        }) {
+            return kept;
+        }
+        let shown = runtime.signal(Value::Num(state.with_untracked(|n| *n)));
+        let (from, into) = (state.clone(), shown.clone());
+        let followed = runtime.effect(move || {
+            let n = from.get();
+            if !into.with_untracked(|v| matches!(v, Value::Num(m) if *m == n)) {
+                into.set(Value::Num(n));
+            }
+        });
+        let (from, into) = (shown.clone(), state);
+        let written = runtime.effect(move || {
+            // A number, or one a unit follows (`"12px"`).
+            let n = from.with(|v| match v {
+                Value::Num(n) => Some(*n),
+                Value::Str(s) => {
+                    let end = s
+                        .find(|c: char| !(c.is_ascii_digit() || "+-.eE".contains(c)))
+                        .unwrap_or(s.len());
+                    s[..end].parse().ok()
+                }
+                _ => None,
+            });
+            if let Some(n) = n
+                && into.with_untracked(|m| *m != n)
+            {
+                into.set(n);
+            }
+        });
+        let bridge = Rc::new(Self {
+            of,
+            shown,
+            _kept: [followed, written],
+        });
+        BRIDGES.with(|b| b.borrow_mut().push((of, Rc::downgrade(&bridge))));
+        bridge
+    }
+}
+#[cfg(feature = "native")]
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        let of = self.of;
+        BRIDGES.with(|b| b.borrow_mut().retain(|(at, _)| *at != of));
+    }
+}
+#[cfg(feature = "native")]
+impl Nums {
+    /// `states`, each a target of its own, animated whatever the property
+    /// (as a Luau state), or with `fields` each the property of its name.
+    pub fn new(
+        runtime: &zgx::reactive::Runtime,
+        states: Vec<(Rc<str>, zgx::reactive::Signal<f64>)>,
+        fields: bool,
+    ) -> Self {
+        Self(
+            states
+                .into_iter()
+                .map(|(name, state)| {
+                    let bridge = Bridge::of(runtime, state);
+                    if fields {
+                        let at = bridge.shown.addr();
+                        FIELDS.with(|f| f.borrow_mut().push((at, name)));
+                    }
+                    (bridge, fields)
+                })
+                .collect(),
+        )
+    }
+    pub fn targets(&self) -> Vec<Target> {
+        self.0
+            .iter()
+            .map(|(b, _)| Target::State(b.shown.clone()))
+            .collect()
+    }
+}
+#[cfg(feature = "native")]
+impl Drop for Nums {
+    fn drop(&mut self) {
+        // Its own entries: the first of each address of its fields'.
+        for (bridge, field) in &self.0 {
+            if *field {
+                let at = bridge.shown.addr();
+                FIELDS.with(|f| {
+                    let mut f = f.borrow_mut();
+                    if let Some(i) = f.iter().position(|(a, _)| *a == at) {
+                        f.remove(i);
+                    }
+                });
+            }
+        }
+    }
+}
+/// Whether `target` takes the property `name`: all do but an app's field
+/// state (`Nums`) named another, as the animation builds.
+#[cfg(feature = "native")]
+pub(crate) fn takes(target: &Target, name: &str) -> bool {
+    let Target::State(state) = target else {
+        return true;
+    };
+    FIELDS.with(|f| {
+        let f = f.borrow();
+        f.is_empty() || {
+            let at = state.addr();
+            f.iter().all(|(a, field)| *a != at || &**field == name)
+        }
+    })
 }
