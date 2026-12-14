@@ -239,6 +239,14 @@ pub(super) unsafe fn apply(view: View, own: &[RawProp], kind: u16) -> View {
     unsafe { apply_props(view, own, kind) }
 }
 
+/// Whether making the node (of an area's `kind`) read all its area
+/// properties, so [`apply`] would add nothing: asked before a view (hundreds
+/// of bytes) is moved through it.
+#[inline(always)]
+pub(super) fn made_whole(kind: u16, own: &[RawProp]) -> bool {
+    kind / super::kind::AREA == containers::AREA_NUMBER && containers::made_whole(kind, own)
+}
+
 /// Whether a node of `kind` made `view` a virtual list: one itself, or
 /// (a measured or keyed list's) the component that builds it, which gives
 /// it what is set on it. A list's options reach only these.
