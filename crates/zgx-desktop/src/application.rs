@@ -351,8 +351,9 @@ enum Event {
     ImagesDecoded,
     #[cfg(target_os = "linux")]
     NativeFiles(u64, crate::wayland_data::FileEvent),
-    /// The desktop's appearance settings changed (`linux_appearance`).
-    #[cfg(target_os = "linux")]
+    /// The desktop's appearance settings changed (`linux_appearance`;
+    /// on Windows `UISettings`' events, `system_colors::watch`).
+    #[cfg(any(target_os = "linux", windows))]
     AppearanceChanged,
     /// Native menu items were chosen (`NATIVE_MENU_CHOSEN`): carry them out.
     #[cfg(target_os = "macos")]
@@ -1486,7 +1487,7 @@ impl Application {
         let mut host = WindowManager {
             #[cfg(target_os = "linux")]
             native_data: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             appearance: None,
             _native_events: native_events,
             application_event: self.application_event,
@@ -2361,6 +2362,13 @@ struct Host {
     /// and what it was last told.
     #[cfg(all(target_os = "linux", zgx_winit_patched))]
     ibus_surrounding: Option<Option<(String, u32, u32)>>,
+    /// The composition IBus shows in commit mode, for the field losing
+    /// focus to take (`ibus_target`).
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    ibus_commit_preedit: Option<String>,
+    /// The caret IBus was last told (`sync_ime_area`).
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    ibus_cursor: Option<[i32; 4]>,
     native_focused: bool,
     x11: bool,
     /// The scale its content draws at: the display's times the window's
@@ -2927,6 +2935,10 @@ impl Host {
             ibus_keys: VecDeque::new(),
             #[cfg(all(target_os = "linux", zgx_winit_patched))]
             ibus_surrounding: None,
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            ibus_commit_preedit: None,
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            ibus_cursor: None,
             native_focused: false,
             x11: false,
             scale_factor: 1.,
@@ -3513,6 +3525,16 @@ impl Host {
         }
     }
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        // A scale that changed the faces text falls back to (Core Text's
+        // Han by device pixels): its text laid out again before it draws.
+        #[cfg(target_os = "macos")]
+        if self
+            .renderer
+            .as_mut()
+            .is_some_and(GpuRenderer::take_text_rescaled)
+        {
+            self.text_rescaled();
+        }
         if self
             .renderer_retry
             .is_some_and(|at| at <= std::time::Instant::now())
@@ -3570,6 +3592,15 @@ impl Host {
             self.spend_spare_time()?;
         }
         result
+    }
+    /// Its text laid out again, in the faces its renderer's new scale falls
+    /// back to (`GpuRenderer::take_text_rescaled`).
+    #[cfg(target_os = "macos")]
+    #[cold]
+    #[inline(never)]
+    fn text_rescaled(&mut self) {
+        self.context.ui.scene.borrow_mut().fonts_replaced();
+        self.context.ui.refresh_text_geometry();
     }
     /// The first half of a refresh just delivered, on the rows about to come
     /// into view (`zgx::spare`): the frame then draws what that changed, its
@@ -4465,10 +4496,16 @@ impl Host {
                 // height; Wayland/macOS consume the actual caret rectangle.
                 let y = if self.x11 { r.y + r.height } else { r.y };
                 zgx_gpu::present_log::log(|| format!("ime area {r:?}"));
+                // A caret none wide, as GTK tells Wayland's text input (its
+                // GtkEntry and GtkTextView, `scripts/linux_ime_survey.py`).
+                #[cfg(target_os = "linux")]
+                let width = if r.width <= 1. { 0. } else { r.width };
+                #[cfg(not(target_os = "linux"))]
+                let width = r.width.max(1.);
                 window.set_ime_cursor_area(
                     self.logical_to_pointer(r.x, y),
                     PhysicalSize::new(
-                        f64::from(r.width.max(1.)) * self.pointer_scale.0,
+                        f64::from(width) * self.pointer_scale.0,
                         f64::from(r.height) * self.pointer_scale.1,
                     ),
                 );
@@ -4477,21 +4514,45 @@ impl Host {
                 if self.x11 {
                     crate::x11_nudge::nudge(window);
                 }
-                // IBus takes the caret in the root window's pixels.
-                #[cfg(all(target_os = "linux", zgx_winit_patched))]
-                if let Some(ibus) = &self.ibus
-                    && let Ok(origin) = window.inner_position()
-                {
-                    let at = self.logical_to_pointer(r.x, r.y);
-                    ibus.cursor([
-                        origin.x + at.x.round() as i32,
-                        origin.y + at.y.round() as i32,
-                        (f64::from(r.width.max(1.)) * self.pointer_scale.0).round() as i32,
-                        (f64::from(r.height) * self.pointer_scale.1).round() as i32,
-                    ]);
-                }
             }
             self.ime_geometry = caret;
+        }
+        // IBus takes the caret in the root window's pixels, none wide:
+        // within a composition its caret, a converted clause's too, as
+        // GTK's IBus module tells it (its GtkEntry and GtkTextView,
+        // `scripts/linux_ime_survey.py`), the engine choosing where its
+        // candidates go by where it puts the caret; a page's editable its
+        // caret.
+        #[cfg(all(target_os = "linux", zgx_winit_patched))]
+        if self.ibus.is_some() {
+            let area = match &editor {
+                Some(editor) => {
+                    let scene = self.context.ui.scene.borrow();
+                    scene
+                        .contains(editor.caret)
+                        .then(|| scene.transformed_bounds(editor.caret))
+                }
+                None => self.ime_geometry,
+            };
+            let cursor = area
+                .filter(|r| r.height > 0.)
+                .zip(window.inner_position().ok())
+                .map(|(r, origin)| {
+                    let at = self.logical_to_pointer(r.x, r.y);
+                    [
+                        origin.x + at.x.round() as i32,
+                        origin.y + at.y.round() as i32,
+                        0,
+                        (f64::from(r.height) * self.pointer_scale.1).round() as i32,
+                    ]
+                });
+            if let Some(cursor) = cursor
+                && self.ibus_cursor != Some(cursor)
+                && let Some(ibus) = &self.ibus
+            {
+                ibus.cursor(cursor);
+                self.ibus_cursor = Some(cursor);
+            }
         }
     }
     /// X11's and Wayland's primary selection follows what is selected in
@@ -4700,15 +4761,31 @@ impl Host {
                     .focus(&self.context.ui.scene, Some(node));
             }
             accesskit::Action::ScrollIntoView => {
-                self.context.ui.scroll_into_view(node);
+                match request.data {
+                    // A range of its text (AppKit's settable
+                    // `AXVisibleCharacterRange`).
+                    Some(accesskit::ActionData::SetTextSelection(selection)) => {
+                        if let Some((owner, anchor, focus)) =
+                            self.tree.resolve_selection(&selection)
+                        {
+                            self.context
+                                .ui
+                                .scroll_text_into_view(owner, anchor.min(focus)..anchor.max(focus));
+                        }
+                    }
+                    _ => self.context.ui.scroll_into_view(node),
+                }
                 self.accessibility_revealed = true;
             }
             accesskit::Action::Click => {
-                self.context.ui.input.dispatch_to(
-                    &self.context.ui.scene,
-                    node,
-                    InputEvent::Activate,
-                );
+                let event = crate::accessibility::click_event(&self.context.ui, node);
+                self.context
+                    .ui
+                    .input
+                    .dispatch_to(&self.context.ui.scene, node, event);
+            }
+            accesskit::Action::ShowContextMenu => {
+                crate::accessibility::show_context_menu(&self.context.ui, node);
             }
             accesskit::Action::SetValue => match request.data {
                 Some(accesskit::ActionData::Value(value)) => {
@@ -5859,7 +5936,7 @@ impl Host {
             return;
         };
         let (dx, dy) = (self.cursor.0 - x, self.cursor.1 - y);
-        if dx.hypot(dy) <= self.context.ui.input.drag_threshold() {
+        if !zgx::input::past_drag_threshold(dx, dy, self.context.ui.input.drag_threshold()) {
             return;
         }
         self.title_press = None;
@@ -8533,6 +8610,8 @@ struct WindowManager {
     native_data: Option<crate::wayland_data::NativeData>,
     #[cfg(target_os = "linux")]
     appearance: Option<crate::linux_appearance::Watcher>,
+    #[cfg(windows)]
+    appearance: Option<crate::system_colors::Watcher>,
     _native_events: Option<crate::native_events::NativeApplicationEvents>,
     application_event: Option<ApplicationEventHandler>,
     quit_on_last_window_close: bool,
@@ -9379,6 +9458,15 @@ impl WindowManager {
                 let _ = proxy.send_event(Event::AppearanceChanged);
             });
         }
+        #[cfg(windows)]
+        if self.appearance.is_none() {
+            let proxy = std::sync::Mutex::new(self.factory.proxy.clone());
+            self.appearance = crate::system_colors::watch(move || {
+                if let Ok(proxy) = proxy.lock() {
+                    let _ = proxy.send_event(Event::AppearanceChanged);
+                }
+            });
+        }
         if self.factory.clipboard.borrow().is_none() {
             match crate::clipboard::Clipboard::new(
                 event_loop.owned_display_handle(),
@@ -9528,7 +9616,7 @@ impl WindowManager {
                     }
                 }
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Event::AppearanceChanged => {
                 for host in self.hosts.values_mut() {
                     crate::system_colors::sync(&host.context.ui);
@@ -10423,7 +10511,21 @@ impl Host {
     /// `editor`, the editor), the last (`old`) gives it up: IBus's context
     /// resets and loses focus, then has it again, made as the first takes it.
     fn ibus_target(&mut self, old: bool, new: bool, editor: Option<&zgx::widgets::EditorHandle>) {
+        // A composition shown in IBus's commit mode goes into the field
+        // losing focus, as GTK's IBus module commits it into its widget
+        // (both GtkEntry and GtkTextView, `scripts/linux_ime_survey.py`).
+        // IBus committed it as the context reset, by then into the field
+        // focus went to.
+        let composed = self.ibus_commit_preedit.take();
         if old && let Some(ibus) = &self.ibus {
+            if let Some(text) = composed
+                && ibus.commits_preedit()
+                && let Some(editor) = self
+                    .ime_target
+                    .and_then(|node| self.context.ui.editor(node))
+            {
+                editor.commit_composition(&text);
+            }
             ibus.reset();
             ibus.focus_out();
         }
@@ -10456,6 +10558,7 @@ impl Host {
         ibus.focus_in();
         // The caret's place goes again (`sync_ime_area`).
         self.ime_geometry = None;
+        self.ibus_cursor = None;
     }
 
     /// Whether IBus takes `event` first: an editor has the input method
@@ -10509,6 +10612,7 @@ impl Host {
                     self.ibus_release_keys()?;
                 }
                 Signal::Commit(text) => {
+                    self.ibus_commit_preedit = None;
                     if crate::native_ime::composition_target(&self.context.ui).is_some() {
                         self.ibus_ime(Ime::Preedit(String::new(), None), None)?;
                     }
@@ -10520,17 +10624,23 @@ impl Host {
                     cursor,
                     attributes,
                     visible,
+                    commit_mode,
                 } => {
                     if visible && !text.is_empty() {
+                        self.ibus_commit_preedit = commit_mode.then(|| text.clone());
                         let clauses = crate::ibus::clauses(&text, &attributes);
                         let at = crate::ibus::byte_at(&text, cursor);
                         self.ibus_ime(Ime::Preedit(text, Some((at, at))), clauses)?;
                     } else {
+                        self.ibus_commit_preedit = None;
                         self.ibus_ime(Ime::Preedit(String::new(), None), None)?;
                     }
                 }
                 Signal::ShowPreedit => {}
-                Signal::HidePreedit => self.ibus_ime(Ime::Preedit(String::new(), None), None)?,
+                Signal::HidePreedit => {
+                    self.ibus_commit_preedit = None;
+                    self.ibus_ime(Ime::Preedit(String::new(), None), None)?;
+                }
                 Signal::Forward {
                     keysym,
                     keycode,
@@ -10564,6 +10674,7 @@ impl Host {
                     self.ibus_tell_surrounding();
                 }
                 Signal::Gone => {
+                    self.ibus_commit_preedit = None;
                     for key in &mut self.ibus_keys {
                         key.taken.get_or_insert(false);
                     }
@@ -13054,7 +13165,7 @@ mod tests {
         let manager = WindowManager {
             #[cfg(target_os = "linux")]
             native_data: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             appearance: None,
             _native_events: None,
             application_event: None,
@@ -14042,6 +14153,8 @@ mod tests {
             runtime: zgx::reactive::Runtime::new(),
         };
         let manager = WindowManager {
+            #[cfg(windows)]
+            appearance: None,
             _native_events: None,
             application_event: None,
             quit_on_last_window_close: true,

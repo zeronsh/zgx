@@ -76,6 +76,10 @@ pub mod css_transform;
 pub(crate) mod plane_split;
 
 pub mod compose;
+#[doc(hidden)]
+pub mod text_str;
+#[doc(hidden)]
+pub use text_str::TextStr;
 mod compose_checkbox;
 mod compose_menu;
 mod compose_menu_scroll;

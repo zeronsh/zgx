@@ -122,6 +122,98 @@ fn a_glyph_keeps_its_quarter_pixel_place_at_1x() {
     }
 }
 
+/// A text keeps the place within its pixel of the box it lies in at 1.25x,
+/// as Chrome's does: a box moved along a quarter of a device pixel at a time
+/// moves its ink a quarter at a time (on Linux since #3038). On Windows
+/// every quarter moves it, by between a tenth and a half: DirectWrite draws
+/// the glyph anew at each place (at sixths of a pixel), so its ink's centre
+/// moves unevenly (0.35, 0.20, 0.31 and 0.14 on CI's WARP). A box 12.4 CSS
+/// pixels in lies 15.5 device pixels in at 1.25x; rounded to 16, every glyph
+/// in it drew half a pixel right of Chrome's, and the ink moved 0, 1, 0, 0.
+#[test]
+fn a_text_keeps_its_boxs_place_within_a_pixel_at_1_25x() {
+    use zgx::text_layout::FontStyle;
+    let (width, height) = (100usize, 38usize);
+    let mut gpu = GpuRenderer::new(width as u32, height as u32).expect("a GPU adapter");
+    gpu.set_scale_factor(1.25);
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let mut centres = Vec::new();
+    for step in 0..5 {
+        let mut scene = Scene::new(80., 30.);
+        gpu.install_text(&mut scene);
+        let box_ = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Overlay),
+            Style {
+                width: Some(80.),
+                height: Some(30.),
+                padding_edges: Some(Insets {
+                    top: 0.,
+                    right: 0.,
+                    bottom: 0.,
+                    left: 12. + step as f32 * 0.2,
+                }),
+                ..Default::default()
+            },
+        );
+        let node = scene.append(
+            box_,
+            NodeKind::Text {
+                text: "o".into(),
+                font_size: 13.,
+                color: Color(255, 255, 255, 255),
+            },
+            Style {
+                width: Some(40.),
+                height: Some(30.),
+                ..Default::default()
+            },
+        );
+        scene.set_font(
+            node,
+            FontStyle {
+                family: "Geist".into(),
+                ..Default::default()
+            },
+        );
+        let damage = scene.flush().damage;
+        gpu.render(&scene, &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let (mut sum, mut ink) = (0., 0.);
+        for y in 0..height {
+            for x in 0..width {
+                let v = f32::from(pixels[(y * width + x) * 4]);
+                sum += v * x as f32;
+                ink += v;
+            }
+        }
+        centres.push(sum / ink);
+    }
+    if cfg!(windows) {
+        let moved = centres[4] - centres[0];
+        assert!((moved - 1.).abs() < 0.06, "{centres:?}");
+        for (step, pair) in centres.windows(2).enumerate() {
+            let moved = pair[1] - pair[0];
+            assert!(
+                (0.1..0.5).contains(&moved),
+                "step {step} to {}: ink moved {moved} ({centres:?})",
+                step + 1
+            );
+        }
+        return;
+    }
+    for (step, pair) in centres.windows(2).enumerate() {
+        let moved = pair[1] - pair[0];
+        assert!(
+            (moved - 0.25).abs() < 0.06,
+            "step {step} to {}: ink moved {moved}, not a quarter ({centres:?})",
+            step + 1
+        );
+    }
+}
+
 /// A line of Geist in `text` on `ground` at `scale`: each pixel's share of
 /// the way from `ground` to `text`, summed.
 fn ink(scale: f32, ground: Color, text: Color) -> f32 {
@@ -379,7 +471,6 @@ fn chromes_text_contrast_on_linux_follows_skias_table() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_flat_top_lands_on_a_whole_row_on_linux() {
-    use std::sync::Arc;
     let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
     let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
     let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
@@ -391,9 +482,9 @@ fn a_flat_top_lands_on_a_whole_row_on_linux() {
     let mut swash = cosmic_text::SwashCache::new();
     let mut faint = Vec::new();
     for size in [12f32, 13., 14., 15., 16.] {
-        let text: Arc<str> = "ETZz".into();
+        let text: zgx::TextStr = "ETZz".into();
         let (places, ..) = zgx_gpu::plain_glyph_places(
-            &mut fonts, &mut cache, &text, size, &font, 10_000., 100., 1.,
+            &mut fonts, &mut cache, &text, size, &font, 10_000., 100., 1., 0.,
         )
         .expect("plain text");
         assert_eq!(places.len(), 4);
