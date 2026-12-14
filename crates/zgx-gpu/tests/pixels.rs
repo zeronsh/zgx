@@ -1839,13 +1839,15 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
     // The platform's thumb at rest, in a track at the content's edge (120):
     // zgx's 7 across an 11 track, 2 short of each end and at least 22 long
     // (Chrome's on macOS), drawn whole; GNOME's 8 across a 12 track and at
-    // least 40; Windows' 6 across a 12 track and at least 30, between arrow
-    // buttons 12 long at each end. Each rounded; GNOME's and Windows' ends
-    // drawn 2 in. (track, across, least, arrows, ends, inset)
+    // least 40, its ends drawn 2 in; Windows' (scrollbars always shown:
+    // Chrome's classic Fluent one) 9 across a 15 track and at least 17,
+    // between arrow buttons 18 long at each end, in Chrome's dark grey (the
+    // built-in theme is dark). Each rounded. (track, across, least, arrows,
+    // ends, inset)
     let (track, across, least, arrows, ends, inset) = if cfg!(target_os = "linux") {
         (12, 8, 40, 0, 0, 2)
     } else if cfg!(windows) {
-        (12, 6, 30, 12, 0, 2)
+        (15, 9, 17, 18, 0, 0)
     } else {
         (11, 7, 22, 0, 2, 0)
     };
@@ -1870,8 +1872,12 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
         gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., 128., 96.)])
             .unwrap();
         assert_eq!(partial, gpu.readback().unwrap());
-        let accent = [94, 165, 255, 255];
-        // (Its arrows' carets, in the accent too, left out.)
+        let accent = if cfg!(windows) {
+            [0x9f, 0x9f, 0x9f, 255]
+        } else {
+            [94, 165, 255, 255]
+        };
+        // (Its arrows' carets, in the thumb's colour too, left out.)
         let visible: Vec<_> = partial
             .as_chunks::<4>()
             .0
