@@ -576,6 +576,29 @@ pub(crate) struct SelectionStyle {
     pub(crate) radius: Option<Box<dyn FnMut() -> f32>>,
 }
 
+/// Style editor `editor`'s selection (at `root`) as its view asks
+/// (`View::selection_color` and the like, CSS's `::selection` on a field),
+/// following the values they read; the rest the theme's.
+pub(crate) fn style_editor(
+    ui: &mut Ui,
+    root: NodeId,
+    editor: crate::widgets::EditorHandle,
+    mut style: SelectionStyle,
+) {
+    ui.bind(root, move || {
+        editor.set_selection_look(crate::widgets::SelectionLook {
+            background: style.background.as_mut().map(|color| color()),
+            // Transparent: the glyphs' own colour, as a region's.
+            text: style
+                .text
+                .as_mut()
+                .map(|color| color())
+                .filter(|color| color.3 > 0),
+            radius: style.radius.as_mut().map(|radius| radius().max(0.)),
+        });
+    });
+}
+
 /// Make `root` a selectable region (`View::selectable(true)`).
 pub(crate) fn mount_root(ui: &mut Ui, root: NodeId, mut style: SelectionStyle) {
     ui.scene.borrow_mut().set_user_select(root, Some(true));
@@ -699,7 +722,7 @@ pub(crate) fn mount_root(ui: &mut Ui, root: NodeId, mut style: SelectionStyle) {
                     .is_some_and(|(at, ..)| at == root) =>
             {
                 let (_, px, py) = ui.selection_state().borrow().text_press.unwrap();
-                if (x - px).hypot(y - py) > cx.drag_threshold() {
+                if crate::input::past_drag_threshold(x - px, y - py, cx.drag_threshold()) {
                     ui.selection_state().borrow_mut().text_press = None;
                     let text = ui.selected_text();
                     cx.start_drag_from(crate::input::DraggedText::new(text), px, py);
@@ -921,7 +944,7 @@ impl Ui {
             gesture.pointer = (x, y);
             // Not yet past the drag threshold: still a click.
             if let Some(((px, py), threshold)) = gesture.slop {
-                if (x - px).hypot(y - py) <= threshold {
+                if !crate::input::past_drag_threshold(x - px, y - py, threshold) {
                     return true;
                 }
                 gesture.slop = None;

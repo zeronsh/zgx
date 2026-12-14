@@ -14,3 +14,7 @@ A text field's one action (`Action::Click`, Return in it) is named
 A node controlled by another (`controls` the other way, the consumer's
 `Node::controlled_by`) has the `ControlledBy` relation, as GTK gives a
 notebook's page beside its tab's `ControllerFor`.
+
+A scroll view (`Role::ScrollView`) is a scroll pane, as GTK3's and GTK4's
+GtkScrolledWindow is, not a panel (Chromium's choice for a scrolling
+`div`, which has no scroll view role).

@@ -291,7 +291,7 @@ impl GpuRenderer {
             let color = rgba(text.color, 1.);
             // On macOS thickened for its colour, as its text is there.
             let smoothing = text::smoothing(text.color);
-            let (ox, oy) = (root.x + text.at.0, root.y + text.at.1);
+            let ox = root.x + text.at.0;
             let mut places = Vec::new();
             {
                 let mut fonts = fonts.borrow_mut();
@@ -304,14 +304,17 @@ impl GpuRenderer {
                     Some(text.wrap),
                 );
                 let mut runs = laid.runs(Some(text.height));
-                let mut baselines = text::Baselines::default();
                 while let Some(run) = runs.next() {
                     // Laid out at the window's scale, as Blink lays it out,
-                    // then taken through the map.
-                    let baseline = baselines.of(&run, &runs, scale) / scale;
+                    // its row on a whole pixel of the layer's own space (from
+                    // its corner, which the map puts on one), as Chrome puts
+                    // it; then taken through the map.
+                    let normal = text.font.line_height.is_normal();
+                    let below = text::turned_baseline(&run, runs.last_strut(), scale, normal);
+                    let row = root.y + (text.at.1 * scale + below).round() / scale;
                     for glyph in run.glyphs {
                         let x = ox + glyph.x + glyph.font_size * glyph.x_offset;
-                        let y = oy + glyph.y - glyph.font_size * glyph.y_offset + baseline;
+                        let y = row + glyph.y - glyph.font_size * glyph.y_offset;
                         let key = glyph.physical((0., 0.), scale).cache_key;
                         places.push((key, map.point(x, y)));
                     }
@@ -346,7 +349,6 @@ impl GpuRenderer {
                     x: ix as f32,
                     y: iy as f32,
                     // On a whole device pixel (`ix`).
-                    #[cfg(not(windows))]
                     local: 0.,
                 };
                 let cached = glyph_quad(&placed, entry, scale, self.atlas_size, color);
