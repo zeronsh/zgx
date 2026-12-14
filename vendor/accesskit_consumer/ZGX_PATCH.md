@@ -37,6 +37,14 @@ the platform a field was invalid or what said why.
    its tab). The tree keeps no reverse index, so it walks the nodes; it is
    asked for only when a relation set is.
 
+6. `Node::is_container_with_selectable_children` (`src/node.rs`): a
+   `Role::List` is one, as a GtkListView is to AT-SPI (its `Selection`
+   interface, the rows chosen, and `selection-changed` as they change), a
+   UIA list's Selection pattern and an `AXList`'s selected children. A
+   list of rows a person moves through and chooses (zgx's virtual list
+   with keyboard navigation) said nothing of what was chosen; a list
+   with no row selectable has an empty selection.
+
 The adapters' use of them is in vendor/accesskit_macos, accesskit_windows
 and accesskit_atspi_common's ZGX_PATCH.md. Drop the patch when an
 upstream release does the same.

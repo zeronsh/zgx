@@ -23,14 +23,16 @@ use crate::native::{RawNode, RawProp, extra, kind, str_of, tag};
 use std::{cell::RefCell, ffi::c_void, rc::Rc};
 use zgx::compose::View;
 
-/// The engine of the interface shown, and the token its animations live by.
+/// An interface's engine, and the token its animations live by.
 struct Shown {
     host: u64,
     engine: Rc<Engine>,
     app: Rc<AppHost>,
 }
 thread_local! {
-    static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
+    /// Each mounted interface's that has animated: an app's stays as a stage
+    /// drawn on its thread animates its own.
+    static SHOWN: RefCell<Vec<Shown>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The interface shown's engine and what owns its animations, made as an
@@ -39,8 +41,8 @@ pub(crate) fn engine() -> Result<(Rc<Engine>, ClipOwner), String> {
     let host = super::super::reactive::host();
     let found = SHOWN.with(|s| {
         s.borrow()
-            .as_ref()
-            .filter(|s| s.host == host)
+            .iter()
+            .find(|s| s.host == host)
             .map(|s| (s.engine.clone(), ClipOwner::App(Rc::downgrade(&s.app))))
     });
     if let Some(found) = found {
@@ -63,7 +65,7 @@ pub(crate) fn engine() -> Result<(Rc<Engine>, ClipOwner), String> {
     });
     let owner = ClipOwner::App(Rc::downgrade(&app));
     SHOWN.with(|s| {
-        *s.borrow_mut() = Some(Shown {
+        s.borrow_mut().push(Shown {
             host,
             engine: engine.clone(),
             app,
@@ -84,12 +86,21 @@ pub(crate) fn engine() -> Result<(Rc<Engine>, ClipOwner), String> {
 fn forget(host: u64) {
     let gone = SHOWN.with(|s| {
         let mut s = s.borrow_mut();
-        match s.as_ref() {
-            Some(shown) if shown.host == host => s.take(),
-            _ => None,
-        }
+        let at = s.iter().position(|shown| shown.host == host)?;
+        Some(s.swap_remove(at))
     });
     drop(gone);
+}
+
+/// The engine of the interface shown, if it has animated.
+fn shown_engine() -> Option<Rc<Engine>> {
+    let host = super::super::reactive::host();
+    SHOWN.with(|s| {
+        s.borrow()
+            .iter()
+            .find(|s| s.host == host)
+            .map(|s| s.engine.clone())
+    })
 }
 
 /// How a native tree's named elements become anime's (`native::made`).
@@ -102,7 +113,7 @@ pub(crate) struct Animating {
 }
 static ANIMATING: Animating = Animating {
     element,
-    engine: || SHOWN.with(|s| s.borrow().is_some()),
+    engine: || shown_engine().is_some(),
 };
 
 /// `view` as an element anime animates, if its node has an id or classes.
@@ -142,7 +153,7 @@ unsafe fn element(view: View, raw: &RawNode, own: &[RawProp]) -> View {
     let styled = element.clone();
     view.reactive_style(move || crate::lower::with_animated(&styled, Vec::new()))
         .on_mount(move |handle| {
-            let elements = SHOWN.with(|s| s.borrow().as_ref().map(|s| s.engine.elements.clone()));
+            let elements = shown_engine().map(|engine| engine.elements.clone());
             if let Some(elements) = elements {
                 elements.register(&element, handle.clone());
             }
