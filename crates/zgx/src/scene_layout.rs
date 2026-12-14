@@ -21,7 +21,8 @@ pub(super) struct AdvancedLayoutCache {
     root: t::NodeId,
     /// Each child's leaf, and what its style was mapped from (`Mapped`).
     nodes: crate::scene::NodeMap<(t::NodeId, Mapped)>,
-    order: Vec<NodeId>,
+    /// The children it was last laid out with, each with its leaf.
+    order: Vec<(NodeId, t::NodeId)>,
     /// The percentage bases children were last measured under: taffy keys
     /// a leaf's cached size by its known and available sizes alone.
     bases: (Option<f32>, Option<f32>),
@@ -498,21 +499,20 @@ fn bound(value: t::AvailableSpace) -> Option<f32> {
     }
 }
 impl Scene {
-    /// Lay `cache`'s tree out within `space`, each child (of `ids`, keyed
-    /// `keys`) measured through `Scene::measure` with percentages against
-    /// `bases`.
+    /// Lay `cache`'s tree out within `space`, each child (of `children`,
+    /// with its leaf) measured through `Scene::measure` with percentages
+    /// against `bases`.
     fn compute_retained(
         &mut self,
         cache: &mut AdvancedLayoutCache,
-        ids: &[NodeId],
-        keys: &[t::NodeId],
+        children: &[(NodeId, t::NodeId)],
         space: t::Size<t::AvailableSpace>,
         bases: (Option<f32>, Option<f32>),
     ) {
         if cache.content_sized {
-            self.measure_content_widths(cache, ids, keys, bases);
+            self.measure_content_widths(cache, children, bases);
         }
-        self.rebase(cache, ids, keys, bases);
+        self.rebase(cache, children, bases);
         let root = cache.root;
         cache
             .tree
@@ -589,17 +589,16 @@ impl Scene {
     fn main_extent(
         &self,
         cache: &AdvancedLayoutCache,
-        ids: &[NodeId],
-        keys: &[t::NodeId],
+        children: &[(NodeId, t::NodeId)],
         down: bool,
     ) -> f32 {
         let root = cache.tree.layout(cache.root).expect("computed root");
         let mut end = 0_f32;
-        for (child, key) in ids.iter().zip(keys) {
-            if self.node(*child).style.absolute {
+        for &(child, key) in children {
+            if self.node(child).style.absolute {
                 continue;
             }
-            let layout = cache.tree.layout(*key).expect("computed child");
+            let layout = cache.tree.layout(key).expect("computed child");
             end = end.max(match down {
                 true => layout.location.y + layout.size.height + layout.margin.bottom,
                 false => layout.location.x + layout.size.width + layout.margin.right,
@@ -616,8 +615,7 @@ impl Scene {
     fn rebase(
         &self,
         cache: &mut AdvancedLayoutCache,
-        ids: &[NodeId],
-        keys: &[t::NodeId],
+        children: &[(NodeId, t::NodeId)],
         bases: (Option<f32>, Option<f32>),
     ) {
         if cache.bases == bases {
@@ -625,20 +623,20 @@ impl Scene {
         }
         let (width, height) = (cache.bases.0 != bases.0, cache.bases.1 != bases.1);
         cache.bases = bases;
-        for (child, key) in ids.iter().zip(keys) {
+        for &(child, key) in children {
             // Its own percentages, as `percent_bases` says, cached with
             // what it reads (`reads_bits`): a load, not a look through
             // its styles, each time a parent's bases change.
-            let (widths, heights) = self.own_percent_bases(*child);
+            let (widths, heights) = self.own_percent_bases(child);
             if (width && widths) || (height && heights) {
                 cache
                     .tree
-                    .mark_dirty(*key)
+                    .mark_dirty(key)
                     .expect("retained child invalidation");
             }
         }
         if self.any_size_calcs() {
-            self.rebase_size_calcs(cache, ids, keys, bases);
+            self.rebase_size_calcs(cache, children, bases);
         }
     }
     /// Whether any of `ids` takes a width from what it holds.
@@ -673,8 +671,7 @@ impl Scene {
     fn measure_content_widths(
         &mut self,
         cache: &mut AdvancedLayoutCache,
-        ids: &[NodeId],
-        keys: &[t::NodeId],
+        children: &[(NodeId, t::NodeId)],
         bases: (Option<f32>, Option<f32>),
     ) {
         let probe = Constraints {
@@ -682,18 +679,18 @@ impl Scene {
             percent_height: bases.1,
             ..Constraints::default()
         };
-        for (child, key) in ids.iter().zip(keys) {
-            if !self.content_sized(*child) {
+        for &(child, key) in children {
+            if !self.content_sized(child) {
                 continue;
             }
-            let least = self.min_content(*child, probe, true);
-            let most = self.max_content_width(*child, probe).max(least);
-            if self.keep_content_widths(*child, (least, most)) {
-                let mut mapped = cache.tree.style(*key).expect("retained style").clone();
-                self.map_size_calcs(*child, &mut mapped, bases);
+            let least = self.min_content(child, probe, true);
+            let most = self.max_content_width(child, probe).max(least);
+            if self.keep_content_widths(child, (least, most)) {
+                let mut mapped = cache.tree.style(key).expect("retained style").clone();
+                self.map_size_calcs(child, &mut mapped, bases);
                 cache
                     .tree
-                    .set_style(*key, mapped)
+                    .set_style(key, mapped)
                     .expect("retained style update");
             }
         }
@@ -736,16 +733,15 @@ impl Scene {
     fn rebase_size_calcs(
         &self,
         cache: &mut AdvancedLayoutCache,
-        ids: &[NodeId],
-        keys: &[t::NodeId],
+        children: &[(NodeId, t::NodeId)],
         bases: (Option<f32>, Option<f32>),
     ) {
-        for (child, key) in ids.iter().zip(keys) {
-            let mut mapped = cache.tree.style(*key).expect("retained style").clone();
-            if self.map_size_calcs(*child, &mut mapped, bases) {
+        for &(child, key) in children {
+            let mut mapped = cache.tree.style(key).expect("retained style").clone();
+            if self.map_size_calcs(child, &mut mapped, bases) {
                 cache
                     .tree
-                    .set_style(*key, mapped)
+                    .set_style(key, mapped)
                     .expect("retained style update");
             }
         }
@@ -1004,14 +1000,26 @@ impl Scene {
             let children = self.children_raw(self.node(id)).len();
             Box::new(AdvancedLayoutCache::new(children))
         });
-        let mut ids = self.children_raw(self.node(id)).clone();
-        // Those whose containing block is further up are placed by it.
-        if self.relative_count > 0 {
-            ids.retain(|child| !self.escapes(*child));
-        }
+        // The children it was laid out with last time, as most often: their
+        // list is taken, not made again (and put back at the end).
+        let raw = self.children_raw(self.node(id));
+        let same = |order: &[(NodeId, t::NodeId)], ids: &[NodeId]| {
+            order.len() == ids.len() && order.iter().zip(ids).all(|(o, id)| o.0 == *id)
+        };
+        let mut ids = Vec::new();
+        let changed = if self.relative_count == 0 && same(&cache.order, raw) {
+            false
+        } else {
+            ids = raw.clone();
+            // Those whose containing block is further up are placed by it.
+            self.relative_count == 0 || {
+                ids.retain(|child| !self.escapes(*child));
+                !same(&cache.order, &ids)
+            }
+        };
         // The tree holds the children it was last laid out with (`order`):
         // the same ones, none of its leaves has gone.
-        if cache.order != ids {
+        if changed {
             let live: std::collections::HashSet<_> = ids.iter().copied().collect();
             let removed: Vec<_> = cache
                 .nodes
@@ -1024,9 +1032,18 @@ impl Scene {
                 cache.tree.remove(key).expect("owned retained layout child");
             }
         }
-        let children: Vec<_> = ids
-            .iter()
-            .map(|child| {
+        // A new list for new children: growing the old one in place would
+        // copy what it held.
+        let mut children = match changed {
+            true => ids
+                .iter()
+                .map(|child| (*child, t::NodeId::from(0_u64)))
+                .collect(),
+            false => std::mem::take(&mut cache.order),
+        };
+        children.iter_mut().for_each(|(child, leaf)| {
+            let child = &*child;
+            *leaf = {
                 let laid = self.laid_out_as(*child);
                 let stacked =
                     layout == Layout::Overlay && root_options.display != Some(ViewDisplay::Grid);
@@ -1085,17 +1102,17 @@ impl Scene {
                     cache.nodes.insert(*child, (key, stamp));
                     key
                 }
-            })
-            .collect();
+            };
+        });
         let root = cache.root;
-        if cache.order != ids {
+        if changed {
             // A child's sizes change it too (`Scene::set_size_calcs`).
             cache.content_sized = self.any_size_calcs() && self.any_content_sized(&ids);
+            let keys: Vec<_> = children.iter().map(|(_, key)| *key).collect();
             cache
                 .tree
-                .set_children(root, &children)
+                .set_children(root, &keys)
                 .expect("retained children");
-            cache.order.clone_from(&ids);
         }
         let mut mapping_options = root_options;
         mapping_options.padding = Default::default();
@@ -1155,15 +1172,15 @@ impl Scene {
                 ..Default::default()
             };
             let mut natural = (0_f32, 0_f32);
-            for child in &ids {
+            for &(child, _) in &children {
                 let (absolute, margin) = {
-                    let style = &self.node(*child).style;
+                    let style = &self.node(child).style;
                     (style.absolute, style.margin)
                 };
                 if absolute {
                     continue;
                 }
-                let size = self.measure(*child, natural_constraints);
+                let size = self.measure(child, natural_constraints);
                 natural.0 = natural.0.max(size.0 + margin.left + margin.right);
                 natural.1 = natural.1.max(size.1 + margin.top + margin.bottom);
             }
@@ -1223,13 +1240,13 @@ impl Scene {
                 height: available(constraints.height),
             };
             let bases = (child_percent_width, child_percent_height);
-            self.compute_retained(&mut cache, &ids, &children, available_space, bases);
+            self.compute_retained(&mut cache, &children, available_space, bases);
             if pass == 1 || !auto_width {
                 break;
             }
             let mut found = cache.tree.layout(root).expect("computed root").size.width;
             if !column && flex {
-                found = found.max(self.main_extent(&cache, &ids, &children, false));
+                found = found.max(self.main_extent(&cache, &children, false));
             }
             // Taffy lays an auto-width root out at its longest line's length,
             // as a parent that sizes it would first; shrunk to fit here, it
@@ -1244,7 +1261,7 @@ impl Scene {
                     ..available_space
                 };
                 let bases = (None, child_percent_height);
-                self.compute_retained(&mut cache, &ids, &children, least_space, bases);
+                self.compute_retained(&mut cache, &children, least_space, bases);
                 let least = cache.tree.layout(root).expect("computed root").size.width;
                 found = found.min(least.max(room));
             }
@@ -1272,7 +1289,7 @@ impl Scene {
                 .height
                 .is_auto()
         {
-            let extent = self.main_extent(&cache, &ids, &children, true);
+            let extent = self.main_extent(&cache, &children, true);
             if extent > cache.tree.layout(root).expect("computed root").size.height + 0.01 {
                 let mut fixed = cache.tree.style(root).expect("retained root style").clone();
                 fixed.size.height = t::Dimension::length(extent);
@@ -1285,7 +1302,7 @@ impl Scene {
                     height: available(constraints.height),
                 };
                 let bases = (child_percent_width, child_percent_height);
-                self.compute_retained(&mut cache, &ids, &children, available_space, bases);
+                self.compute_retained(&mut cache, &children, available_space, bases);
             }
         }
         let root_layout = *cache.tree.layout(root).expect("computed root");
@@ -1335,23 +1352,22 @@ impl Scene {
         let positions = match grid {
             // A grid item's percentages count from its area, as taffy
             // placed it in it.
-            true => ids
-                .into_iter()
-                .zip(children)
-                .map(|(child, key)| {
+            true => children
+                .iter()
+                .map(|&(child, key)| {
                     let (child_layout, area) = cache.tree.layout_in_grid(key);
                     place(child, *child_layout, (area.width, area.height))
                 })
                 .collect(),
-            false => ids
-                .into_iter()
-                .zip(children)
-                .map(|(child, key)| {
+            false => children
+                .iter()
+                .map(|&(child, key)| {
                     let child_layout = *cache.tree.layout(key).expect("computed child");
                     place(child, child_layout, (inner_width, inner_height))
                 })
                 .collect(),
         };
+        cache.order = children;
         let size = (root_layout.size.width, root_layout.size.height);
         self.store_measurement(id, constraints, size, positions);
         self.node_mut(id).advanced_layout = Some(cache);
