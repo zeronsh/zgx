@@ -15346,8 +15346,8 @@ impl Scene {
     /// its size there the one it has without that minimum when that is
     /// less: its flex base size, which distribution grows from (CSS 9.7).
     /// Each is given a share and measured at it, its minimum applied there.
-    /// The room that gives back.
-    #[cold]
+    /// The room that gives back. (Called for every line that grows: out of
+    /// line, its loop is off the path of each that doesn't.)
     #[inline(never)]
     fn grow_from_bases(
         &mut self,
@@ -15763,15 +15763,10 @@ impl Scene {
         };
         // No child frozen yet: each weighs its grow, or its shrink times
         // its base (its size now). A line none of them flexes in ends here.
-        // CSS grows a child from its flex base size, not from a minimum of
-        // its own that holds it larger (its hypothetical size): such a child
-        // starts from what it holds, its minimum stopping it as a round does.
-        let mut floored = false;
         weights.clear();
         weights.extend(ids.iter().enumerate().map(|(i, child)| {
             let s = &self.node(*child).style;
             if remaining > 0.0 {
-                floored |= s.flex_grow > 0.0 && holds_above_base(s, horizontal);
                 s.flex_grow.max(0.0)
             } else {
                 s.flex_shrink.max(0.0) * main(sizes[i])
@@ -15790,7 +15785,11 @@ impl Scene {
         // clips (a scroll container's is 0) or sets its own.
         floors.clear();
         floors.resize(ids.len(), None);
-        if floored {
+        // CSS grows a child from its flex base size, not from a minimum of
+        // its own that holds it larger (its hypothetical size): such a child
+        // starts from what it holds, its minimum stopping it as a round does.
+        // (Looked for here, past the lines none of whose children grow.)
+        if remaining > 0.0 {
             remaining += self.grow_from_bases(ids, asked, sizes, horizontal);
         }
         // One round: a round that stops no child is the
