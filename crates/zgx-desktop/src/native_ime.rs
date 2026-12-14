@@ -427,9 +427,13 @@ mod tests {
             caret.x > start.x + 10.,
             "the caret moved: {caret:?} {start:?}"
         );
+        // Where the caret was: its box is its width about the text's
+        // position (Windows' caret width, centred), the start's box none.
         let area = candidate_area(&editor);
         assert!(
-            (area.x - start.x).abs() < 0.5 && area.y == start.y && area.height == start.height,
+            (area.x - start.x).abs() <= start.width.max(0.5)
+                && area.y == start.y
+                && area.height == start.height,
             "at the start: {area:?} {start:?}"
         );
         // Converting: the clause (the first two characters, six bytes).
