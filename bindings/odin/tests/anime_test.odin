@@ -549,3 +549,35 @@ animation_handlers_run_with_their_data :: proc(t: ^testing.T) {
 	_ = ui.on_scroll(on_enter = card_called, data = &left)
 	_ = ui.Draggable_Params{on_grab = proc(_: ui.Draggable) {card_of().began += 1}, data = &left}
 }
+
+@(test)
+an_animation_moves_what_holds_a_ref :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	first, second := ui.ref(), ui.ref()
+	defer ui.release_ref(first)
+	defer ui.release_ref(second)
+	ui.mount(h, ui.column({
+		ui.column({ui.ref(first, animated = true), ui.w(40), ui.h(20), ui.text({"first card"})}),
+		ui.column({ui.ref(second, animated = true), ui.w(40), ui.h(20), ui.text({"second card"})}),
+		ui.column({ui.ref(second, animated = true), ui.w(40), ui.h(20), ui.text({"third card"})}),
+	}))
+	a := ui.animate(first, {{"width", 200}}, {duration = 100, ease = "linear"})
+	testing.expect(t, a != nil)
+	ui.wait(h, 200)
+	r, _ := ui.headless_bounds(h, "first card", 1)
+	testing.expect_value(t, r[2], 200)
+	// The others hold another ref: untouched.
+	r, _ = ui.headless_bounds(h, "second card", 1)
+	testing.expect_value(t, r[2], 40)
+	ui.release_animation(a)
+	// Every element holding it.
+	testing.expect(t, ui.set_now(second, {{"width", 64}}))
+	ui.wait(h, 1)
+	r, _ = ui.headless_bounds(h, "second card", 1)
+	testing.expect_value(t, r[2], 64)
+	r, _ = ui.headless_bounds(h, "third card", 1)
+	testing.expect_value(t, r[2], 64)
+	r, _ = ui.headless_bounds(h, "first card", 1)
+	testing.expect_value(t, r[2], 200)
+}

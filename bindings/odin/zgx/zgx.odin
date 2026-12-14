@@ -136,7 +136,11 @@ node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 			// What selectors match: a mount point.
 			if v.prop >= EXTRA_ID && v.prop <= EXTRA_LABEL {flags |= NODE_NAMED}
 			// An area's (`events.odin`'s handlers, say): read by its area.
-			if v.prop >= EXTRA_AREA {flags |= NODE_AREA}
+			if v.prop >= EXTRA_AREA {
+				flags |= NODE_AREA
+				// A ref animations move: what they match.
+				if v.prop == EXTRA_REF && v.c != 0 {flags |= NODE_NAMED}
+			}
 		case Group:
 			// Interaction styles or a variant: styled apart.
 			append(&b.props, ..b.staged[v.start:v.start + v.len])
