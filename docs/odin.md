@@ -215,11 +215,11 @@ the job itself; each line in `parity/` says which and why:
   `JsonData`, `State.patch`, `ui.component`): Odin has
   `core:encoding/json` and its own types; an Odin state holds one value,
   and a proc returning a `Node` already is a component.
-- **Script conveniences Rust has no API for either** (`ui.persist`,
-  `ui.sorted`, `ui.debounced`, `ui.zip`, `ui.sleep`, `ui.try`): they keep a
-  script's work out of the VM; Odin writes its files (`core:os`), sorts
-  (`core:slice`), restarts an `after`, waits with `after`, and returns
-  failures as values.
+- **Script conveniences Rust has no API for either** (`ui.zip`,
+  `ui.sleep`, `ui.try`): they keep a script's work out of the VM; Odin
+  writes its files (`core:os`), waits with `after`, and returns failures
+  as values. (`ui.persist`, `ui.sorted` and `ui.debounced` are Odin's too:
+  `persist`, `sorted_items` and `debounced`.)
 - **Error values** (`UiError` and its string methods): Odin's failures are
   strings and enums beside what failed.
 - **Element handles** (`Element.id`, `Element.tag`, `Element.has_class`,
