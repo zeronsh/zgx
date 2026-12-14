@@ -18,6 +18,7 @@ use std::{
 use zgx::{
     compose::{NodeHandle, View, component},
     reactive::{Runtime, Signal},
+    style::Styled,
 };
 
 /// This area's number.
@@ -26,7 +27,7 @@ pub const AREA_NUMBER: u16 = 5;
 pub(super) const AREA: Area = Area {
     name: "reactive",
     number: AREA_NUMBER,
-    kinds: &[("COMPONENT", kind::COMPONENT)],
+    kinds: &[("COMPONENT", kind::COMPONENT), ("CHILDREN", kind::CHILDREN)],
     extras: &[
         ("REF", extra::REF),
         ("ON_CLEANUP", extra::ON_CLEANUP),
@@ -35,6 +36,7 @@ pub(super) const AREA: Area = Area {
         ("LABEL_FOLLOWED", extra::LABEL_FOLLOWED),
         ("MAP", extra::MAP),
         ("MAP_TO", extra::MAP_TO),
+        ("BUILD_FREE", extra::BUILD_FREE),
     ],
 };
 
@@ -44,6 +46,9 @@ pub mod kind {
     /// A component: its `extra::BUILD_FN` makes its tree as it mounts,
     /// where `use_context` reads what is provided above it.
     pub const COMPONENT: u16 = first_kind(AREA_NUMBER);
+    /// Where a component's tree shows the children its node was given
+    /// (Luau's `props.children`); outside a component's build, nothing.
+    pub const CHILDREN: u16 = first_kind(AREA_NUMBER) + 1;
 }
 /// This area's properties.
 pub mod extra {
@@ -69,6 +74,10 @@ pub mod extra {
     pub const MAP: u16 = AT + 5;
     /// The range a `MAP` maps to: `a` its start, `b` its end.
     pub const MAP_TO: u16 = AT + 6;
+    /// A component's: called (a `Callback`, with `b` and `c`) once, as
+    /// the instance goes, or as its view does if it never mounted: what
+    /// frees the data its build is given.
+    pub const BUILD_FREE: u16 = AT + 7;
 }
 
 /// What the components below a node are given: each name's value, the
@@ -82,6 +91,9 @@ thread_local! {
     /// Whether a node has provided anything on this thread: until one has,
     /// a row builds without looking up what it was given.
     static PROVIDING: Cell<bool> = const { Cell::new(false) };
+    /// The children of each component building now, the innermost last,
+    /// taken by the first `kind::CHILDREN` in its tree.
+    static CHILDREN: RefCell<Vec<Vec<View>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// `build`'s result, built in `cx` (a row's or a component's): what the
@@ -139,11 +151,20 @@ pub fn use_context(name: &str) -> Option<u64> {
 /// # Safety
 /// As [`crate::native::build`]'s.
 pub(super) unsafe fn made<const COMPOSED: bool>(
-    _tree: &Tree,
-    _at: usize,
+    tree: &Tree,
+    at: usize,
     raw: &RawNode,
     own: &[RawProp],
 ) -> Option<Made> {
+    if raw.kind == kind::CHILDREN {
+        let given = CHILDREN.with_borrow_mut(|c| c.last_mut().map(std::mem::take));
+        let mut view = zgx::compose::div().display_contents();
+        view.children_mut().extend(given.into_iter().flatten());
+        return Some(Made {
+            view,
+            kids_made: true,
+        });
+    }
     if raw.kind != kind::COMPONENT {
         return None;
     }
@@ -154,17 +175,61 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
     let f: crate::native::RowFn =
         unsafe { std::mem::transmute::<usize, crate::native::RowFn>(p.a as usize) };
     let (f, data, user) = called(f, p);
+    let freed = own
+        .iter()
+        .find(|p| p.prop == extra::BUILD_FREE && p.tag == tag::FN && p.a != 0)
+        .map(|p| {
+            // SAFETY: a function of this type, the caller's.
+            let f = unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
+            // As it goes, or as a build of its tree taking its place does.
+            Cleanup(called(f, p))
+        });
+    // Its children, made now from this tree (live only while it builds),
+    // shown where its own tree puts `kind::CHILDREN`.
+    let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
+    let kids: Vec<View> = tree
+        .kids
+        .get(range)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|&&kid| (kid as usize) < at)
+        // SAFETY: the caller's.
+        .map(|&kid| unsafe { crate::native::made::<COMPOSED>(tree, kid as usize) })
+        .collect();
+    // In a kept tree: what it builds, recorded, so the tree built again in
+    // its place makes it from that, keeping what its build made.
+    let recorded = tree.keeping.as_ref().map(|keeping| keeping.slot(at));
     let view = component(move |cx| {
-        given_in(cx, || {
-            let mut out = crate::native::RawTree::EMPTY;
-            // SAFETY: the caller's: a whole tree written, or none.
-            unsafe {
-                f(data, user, 0, &mut out);
-                crate::native::build_row(&out)
+        if let Some(freed) = freed {
+            cx.retain(freed);
+        }
+        CHILDREN.with_borrow_mut(|c| c.push(kids));
+        struct Leave;
+        impl Drop for Leave {
+            fn drop(&mut self) {
+                CHILDREN.with_borrow_mut(|c| c.pop());
             }
-        })
+        }
+        let _leave = Leave;
+        let Some(recorded) = recorded else {
+            return given_in(cx, || {
+                let mut out = crate::native::RawTree::EMPTY;
+                // SAFETY: the caller's: a whole tree written, or none.
+                unsafe {
+                    f(data, user, 0, &mut out);
+                    crate::native::build_row(&out)
+                }
+            });
+        };
+        let view = given_in(cx, || {
+            // SAFETY: the caller's: a whole tree written, or none; the
+            // record's texts live as long as the instance (retained).
+            unsafe { crate::native::recorded(&recorded, |out| f(data, user, 0, out)) }
+        });
+        cx.retain(recorded);
+        view
     });
-    // Its own children, if any, go in the tree it builds.
+    // Its own children go where its tree shows them.
     Some(Made {
         view,
         kids_made: true,
@@ -929,4 +994,168 @@ pub fn end_persisted() {
     });
     // Outside the borrow: a state let go may drop what reads it.
     drop((watches, kept));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extra, kind};
+    use crate::native::{RawNode, RawProp, RawTree, flag, tag};
+    use std::{cell::Cell, ffi::c_void};
+
+    thread_local! {
+        static BUILT: Cell<u32> = const { Cell::new(0) };
+        static FREED: Cell<u32> = const { Cell::new(0) };
+        static CLEANED: Cell<u32> = const { Cell::new(0) };
+    }
+    fn node(kind: u16, flags: u16, props: (u32, u32), kids: (u32, u32)) -> RawNode {
+        RawNode {
+            kind,
+            flags,
+            props: props.0,
+            props_len: props.1,
+            kids: kids.0,
+            kids_len: kids.1,
+        }
+    }
+    fn prop(prop: u16, tag: u8, a: u64, b: u64, c: u64) -> RawProp {
+        RawProp {
+            prop,
+            tag,
+            slot: 0,
+            word: 0,
+            a,
+            b,
+            c,
+        }
+    }
+    fn text(s: &'static str) -> RawProp {
+        prop(
+            crate::native::extra::TEXT,
+            tag::STR,
+            s.as_ptr() as u64,
+            s.len() as u64,
+            0,
+        )
+    }
+    /// A component's build: "Inside", then its children, in a column, which
+    /// lets go of what the build made as it goes (`cleaned`).
+    unsafe extern "C" fn build(_: *mut c_void, _: *mut c_void, _: u64, out: *mut RawTree) {
+        BUILT.set(BUILT.get() + 1);
+        thread_local! {
+            static TREE: (Vec<RawNode>, Vec<RawProp>, Vec<u32>) = (
+                vec![
+                    node(crate::native::kind::TEXT, 0, (0, 1), (0, 0)),
+                    node(kind::CHILDREN, flag::AREA, (0, 0), (0, 0)),
+                    node(crate::native::kind::COLUMN, flag::AREA, (1, 1), (0, 2)),
+                ],
+                vec![
+                    text("Inside"),
+                    prop(extra::ON_CLEANUP, tag::FN, cleaned as *const () as u64, 0, 0),
+                ],
+                vec![0, 1],
+            );
+        }
+        TREE.with(|(nodes, props, kids)| {
+            // SAFETY: the caller's out; the arrays live on this thread.
+            unsafe {
+                *out = RawTree {
+                    nodes: nodes.as_ptr(),
+                    nodes_len: nodes.len(),
+                    props: props.as_ptr(),
+                    props_len: props.len(),
+                    kids: kids.as_ptr(),
+                    kids_len: kids.len(),
+                }
+            }
+        });
+    }
+    unsafe extern "C" fn free(_: *mut c_void, _: *mut c_void) {
+        FREED.set(FREED.get() + 1);
+    }
+    unsafe extern "C" fn cleaned(_: *mut c_void, _: *mut c_void) {
+        CLEANED.set(CLEANED.get() + 1);
+    }
+    /// A component given a child ("Given") and what frees its data; named
+    /// `#card` if `named`.
+    fn component(named: bool) -> zgx::compose::View {
+        let id = "card";
+        let nodes = [
+            node(crate::native::kind::TEXT, 0, (0, 1), (0, 0)),
+            match named {
+                true => node(kind::COMPONENT, flag::AREA | flag::NAMED, (1, 3), (0, 1)),
+                false => node(kind::COMPONENT, flag::AREA, (1, 2), (0, 1)),
+            },
+        ];
+        let props = [
+            text("Given"),
+            prop(extra::BUILD_FN, tag::FN, build as *const () as u64, 0, 0),
+            prop(extra::BUILD_FREE, tag::FN, free as *const () as u64, 0, 0),
+            prop(
+                crate::native::extra::ID,
+                tag::STR,
+                id.as_ptr() as u64,
+                id.len() as u64,
+                0,
+            ),
+        ];
+        let kids = [0u32];
+        let raw = RawTree {
+            nodes: nodes.as_ptr(),
+            nodes_len: nodes.len(),
+            props: props.as_ptr(),
+            props_len: props.len(),
+            kids: kids.as_ptr(),
+            kids_len: kids.len(),
+        };
+        // SAFETY: the arrays live through the call.
+        unsafe { crate::native::build(&raw) }
+    }
+    fn texts(ui: &zgx::widgets::Ui) -> Vec<String> {
+        let scene = ui.scene.borrow();
+        let mut out = Vec::new();
+        let mut stack = vec![scene.root()];
+        while let Some(at) = stack.pop() {
+            if let zgx::scene::NodeKind::Text { text, .. } = scene.kind(at) {
+                out.push(text.to_string());
+            }
+            stack.extend(scene.children(at).iter().rev().copied());
+        }
+        out
+    }
+
+    #[test]
+    fn a_component_shows_its_children_where_its_tree_puts_them_and_frees_once() {
+        // Never mounted: freed as its view goes, never built.
+        drop(component(false));
+        assert_eq!((BUILT.get(), FREED.get()), (0, 1));
+        let mut ui = zgx::widgets::Ui::new(200., 200.);
+        let handle = ui.mount(component(false));
+        ui.prepare_frame();
+        assert_eq!(texts(&ui), ["Inside", "Given"]);
+        assert_eq!((BUILT.get(), FREED.get()), (1, 1));
+        // Freed as the instance goes, once.
+        drop(handle);
+        drop(ui);
+        assert_eq!((BUILT.get(), FREED.get(), CLEANED.get()), (1, 2, 1));
+    }
+
+    #[test]
+    fn a_named_component_keeps_what_its_build_made_as_an_owner_comes() {
+        let mut ui = zgx::widgets::Ui::new(200., 200.);
+        let handle = ui.mount(component(true));
+        ui.prepare_frame();
+        assert_eq!((BUILT.get(), FREED.get(), CLEANED.get()), (1, 0, 0));
+        // Its tree is built again in its place, a mount point at `#card`,
+        // the component made from what its build wrote, not built again:
+        // what the build made (its state) is the same, and what the first
+        // instance lets go of is the second's now.
+        let registry = crate::registry::Registry::of(&ui.runtime);
+        ui.prepare_frame();
+        assert_eq!(texts(&ui), ["Inside", "Given"]);
+        assert_eq!((BUILT.get(), FREED.get(), CLEANED.get()), (1, 0, 0));
+        drop(handle);
+        drop(ui);
+        drop(registry);
+        assert_eq!((BUILT.get(), FREED.get(), CLEANED.get()), (1, 1, 1));
+    }
 }
