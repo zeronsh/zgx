@@ -793,6 +793,34 @@ fn insert_found(
     }
 }
 
+/// zgx patch: `glyphs` of `font`, a face of bitmap strikes alone
+/// (`Font::strike_advances`), advanced by their strike's widths over its
+/// size, as Chrome's FreeType path gives them on Linux. The strike is the
+/// face's largest, where Skia takes the nearest at or above the text's size
+/// (shaping is the same at every size): Noto Color Emoji has one. Letter
+/// spacing is kept. Out of line: only an emoji face takes it.
+#[cold]
+#[inline(never)]
+fn strike_advances(font: &Font, attrs_list: &AttrsList, glyphs: &mut [ShapeGlyph]) {
+    use skrifa::MetadataProvider as _;
+    let Ok(face) = skrifa::FontRef::from_index(font.data(), font.index()) else {
+        return;
+    };
+    let strikes = face.bitmap_strikes();
+    for glyph in glyphs {
+        let id = skrifa::GlyphId::new(glyph.glyph_id.into());
+        let Some(bitmap) = strikes.glyph_for_size(skrifa::instance::Size::unscaled(), id) else {
+            continue;
+        };
+        let (Some(advance), true) = (bitmap.advance, bitmap.ppem_x > 0.) else {
+            continue;
+        };
+        let attrs = attrs_list.get_span(glyph.start);
+        let spacing = attrs.letter_spacing_opt.map_or(0., |spacing| spacing.0);
+        glyph.x_advance = advance / bitmap.ppem_x + spacing;
+    }
+}
+
 /// zgx: the run's glyphs from the faces past its first (`font`) where
 /// they are `missing` from it (out of `shape_run`).
 #[inline(never)]
@@ -854,6 +882,9 @@ fn fall_back(
         // zgx: a fallback face's glyphs keep the run's own face's ascent
         // and descent, which place the line's baseline (`own_strut`).
         own_strut(font, &mut fb_glyphs);
+        if fb_font.strike_advances() {
+            strike_advances(&fb_font, attrs_list, &mut fb_glyphs);
+        }
         if emoji && !fb_font.is_color() {
             let found = fb_missing.len();
             let by_default = !is_system_face(font_iter.font_system(), &fb_font);
@@ -1008,6 +1039,9 @@ fn shape_run(
             scratch, glyphs, &font, line, attrs_list, start_run, end_run, span_rtl,
         )
     };
+    if font.strike_advances() {
+        strike_advances(&font, attrs_list, &mut glyphs[glyph_start..]);
+    }
     // zgx: a cluster asking for emoji presentation is missing from a font
     // without color glyphs, so the fallback finds the emoji font, as browsers
     // do: Segoe UI has `1` and the keycap mark, and drew 1️⃣ in black. With
