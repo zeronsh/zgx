@@ -58,7 +58,8 @@ segmented :: proc(args: []Arg) -> Node {return node(in_controls(KIND_SEGMENTED),
 // `ui.value_max`, by `ui.step` (1), shown with `ui.decimals` digits.
 stepper :: proc(args: []Arg) -> Node {return node(in_controls(KIND_STEPPER), args)}
 // A button showing the chosen `ui.option("…")` (`ui.placeholder` when none
-// is) that opens a menu of them: its value a `Str`, the chosen one's.
+// is) that opens a menu of them: its value a `Str`, the chosen one's, or an
+// `Int` with `ui.option(n)`s.
 //
 //	ui.select({ui.label("Fruit"), ui.value(fruit), ui.placeholder("Pick one"),
 //		ui.option("apple"), ui.option_label("Apple"), ui.option("pear"), ui.option_label("Pear", disabled = true)})
@@ -268,7 +269,8 @@ value_min :: proc(v: f64) -> Prop {return {prop = in_controls(EXTRA_VALUE_MIN), 
 value_max :: proc(v: f64) -> Prop {return {prop = in_controls(EXTRA_VALUE_MAX), tag = TAG_NUM, a = transmute(u64)v}}
 step :: proc(v: f64) -> Prop {return {prop = in_controls(EXTRA_STEP), tag = TAG_NUM, a = transmute(u64)v}}
 decimals :: proc(n: int) -> Prop {return {prop = in_controls(EXTRA_DECIMALS), tag = TAG_NUM, a = transmute(u64)f64(n)}}
-// A choice: a radio button's number, or a segmented control's text.
+// A choice: a radio button's number, a segmented control's text, or a
+// select's text or number.
 option :: proc {
 	option_int,
 	option_text,
@@ -276,8 +278,8 @@ option :: proc {
 option_int :: proc(n: int) -> Prop {return {prop = in_controls(EXTRA_OPTION), tag = TAG_NUM, a = transmute(u64)f64(n)}}
 option_text :: proc(s: string) -> Prop {return Prop(string_prop(in_controls(EXTRA_OPTION), s))}
 // What the `ui.option` before it shows in a select or a segmented control
-// chosen by text, in place of its text; `disabled`: shown, not chosen (in a
-// select).
+// chosen by text, in place of its text or number; `disabled`: shown, not
+// chosen (in a select).
 option_label :: proc(label: string, disabled := false) -> Prop {
 	p := Prop(string_prop(in_controls(EXTRA_OPTION_LABEL), label))
 	p.c = 1 if disabled else 0
