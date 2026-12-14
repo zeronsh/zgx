@@ -121,6 +121,18 @@ impl LuaString {
         BorrowedBytes { buf, vref, _lua }
     }
 
+    /// zgx patch: `f` of the bytes that make up this string, borrowed for the
+    /// call, as [`as_bytes`] gives them: the string's own reference keeps
+    /// them, with no reference shared for a [`BorrowedBytes`] (whose first
+    /// share allocates a count).
+    ///
+    /// [`as_bytes`]: LuaString::as_bytes
+    #[inline]
+    pub fn with_bytes<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+        let (bytes, _lua) = unsafe { self.to_slice() };
+        f(bytes)
+    }
+
     // Does not return the terminating null byte
     unsafe fn to_slice(&self) -> (&[u8], Lua) {
         let lua = self.0.lua.upgrade();
