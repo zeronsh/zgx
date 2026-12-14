@@ -119,6 +119,15 @@ const CLASSIC: [Scroller; 3] = [
     (false, 1200., 900., Color(244, 244, 245, 255)),
 ];
 
+/// `scene` with its page asking for classic scrollbars (`run.py` reads
+/// the mark: `cdp.CLASSIC_MARK`).
+fn classic(scene: Scene) -> Scene {
+    Scene {
+        html: format!("<!-- zgx-parity: classic scrollbars -->{}", scene.html),
+        ..scene
+    }
+}
+
 pub(super) fn scenes() -> Vec<Scene> {
     vec![
         scrollers("scrollbars_overlay", &SCROLLERS, |ui, _| {
@@ -131,9 +140,10 @@ pub(super) fn scenes() -> Vec<Scene> {
         // the system shows them always (Linux; Windows unless it hides
         // them): zgx's where the system says so (`set_overlay_scrollbars`).
         // On macOS Chrome follows the system's setting, overlay with a
-        // trackpad, so this scene compares there only once it is "Always".
-        scrollers("scrollbars_classic", &CLASSIC, |ui, _| {
+        // trackpad: its page asks `run.py` for classic ones (AppKit's
+        // `AppleShowScrollBars` as an argument, `cdp.classic_target`).
+        classic(scrollers("scrollbars_classic", &CLASSIC, |ui, _| {
             scrolled(ui, &CLASSIC, false)
-        }),
+        })),
     ]
 }
