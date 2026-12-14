@@ -427,3 +427,57 @@ fn a_clicked_span_is_underlined_unless_it_says_not() {
     ));
     assert!(!underlined(text_span("chat.rs")));
 }
+
+/// An icon on a span with no text (an image at a paragraph's end, CSS's
+/// `Done<img>`) keeps its room and is drawn: the span isn't dropped as an
+/// empty one.
+#[test]
+fn an_icon_alone_at_a_paragraphs_end_keeps_its_room() {
+    use std::sync::Arc;
+    let svg = Arc::new(
+        zgx::svg::SvgData::new(
+            &br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>"#[..],
+        )
+        .unwrap(),
+    );
+    let icon = |size| zgx::compose::SpanIcon {
+        svg: svg.clone(),
+        size,
+        gap: 0.,
+        tint: None,
+        bg: None,
+        radius: 0.,
+        pad: 0.,
+    };
+    let width = |spans: Vec<TextSpan>| {
+        let mut ui = Ui::new(400., 200.);
+        let handle = ui.mount(
+            row()
+                .items_start()
+                .child(rich_text().children(spans).id("a")),
+        );
+        ui.prepare_frame();
+        let scene = ui.scene.borrow();
+        let owner = handle.find("a").unwrap();
+        let drawn = scene
+            .children(owner)
+            .iter()
+            .filter(|&&id| matches!(scene.kind(id), NodeKind::Svg(_)))
+            .count();
+        (scene.layout_bounds(owner).width, drawn)
+    };
+    let (done, none) = width(vec![text_span("Done")]);
+    assert_eq!(none, 0);
+    let (with_icon, drawn) = width(vec![text_span("Done"), text_span("").icon(icon(12.))]);
+    assert!(
+        (with_icon - done - 12.).abs() < 0.01,
+        "the icon's 12 points: {done} then {with_icon}"
+    );
+    assert_eq!(drawn, 1, "the icon is drawn");
+    let (alone, drawn) = width(vec![text_span("").icon(icon(12.))]);
+    assert!((alone - 12.).abs() < 0.01, "an icon alone: {alone}");
+    assert_eq!(drawn, 1);
+    // An empty span without one is still nothing.
+    let (empty, _) = width(vec![text_span("Done"), text_span("")]);
+    assert_eq!(empty, done);
+}

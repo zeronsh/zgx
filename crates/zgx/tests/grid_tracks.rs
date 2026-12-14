@@ -77,10 +77,48 @@ fn justify_stretch_gives_a_grids_free_width_to_its_auto_track() {
     near(value.x + value.width, 600.);
 }
 
+/// Unset, a grid's `justify` is CSS's `normal`, which stretches its `auto`
+/// tracks over its free width, as Chrome lays these out: the `auto` track
+/// ends at the grid's 600, and an implicit column fills a grid with none,
+/// or shares it with the next (two 150s in 300).
 #[test]
-fn by_default_a_grids_auto_track_stays_the_size_of_its_content() {
+fn by_default_a_grids_auto_tracks_share_its_free_width() {
     let mut ui = Ui::new(800., 400.);
-    let view = ui.mount(stretchable(div().grid()));
+    let view = ui.mount(
+        column()
+            .items_start()
+            .child(stretchable(div().grid()))
+            .child(
+                div()
+                    .grid()
+                    .w(300.)
+                    .grid_template_rows(tracks("40px 40px"))
+                    .child(div().id("alone"))
+                    .child(div()),
+            )
+            .child(
+                div()
+                    .grid()
+                    .w(300.)
+                    .grid_template_rows(tracks("20px 20px"))
+                    .grid_flow("column".parse().unwrap())
+                    .children(["p", "q", "r"].map(|id| div().id(id))),
+            ),
+    );
+    ui.prepare_frame();
+    let value = bounds(&ui, &view, "value");
+    near(value.x, 87.);
+    near(value.x + value.width, 600.);
+    near(bounds(&ui, &view, "alone").width, 300.);
+    near(bounds(&ui, &view, "p").width, 150.);
+    near(bounds(&ui, &view, "r").x, 150.);
+    near(bounds(&ui, &view, "r").width, 150.);
+}
+
+#[test]
+fn justify_start_keeps_a_grids_auto_track_the_size_of_its_content() {
+    let mut ui = Ui::new(800., 400.);
+    let view = ui.mount(stretchable(div().grid().justify_start()));
     ui.prepare_frame();
     let value = bounds(&ui, &view, "value");
     near(value.x, 87.);
@@ -155,6 +193,41 @@ fn auto_fit_collapses_the_tracks_it_leaves_empty() {
         ui.prepare_frame();
         near(bounds(&ui, &view, "c0").width, width);
     }
+}
+
+#[test]
+fn auto_fit_tracks_that_end_the_grid_take_their_gutter_with_them() {
+    // Chrome's numbers: no gap is left past the last track holding a cell.
+    let list = "repeat(auto-fit, minmax(100, 1fr))";
+    for (w, count, expected) in [
+        (330., 2, [(0., 160.), (170., 160.), (0., 0.)]),
+        (450., 3, [(0., 143.33), (153.33, 143.33), (306.67, 143.33)]),
+    ] {
+        let mut ui = Ui::new(800., 400.);
+        let view = ui.mount(cells(list, w, count).gap(10.));
+        ui.prepare_frame();
+        for (i, (x, width)) in expected.into_iter().take(count).enumerate() {
+            let b = bounds(&ui, &view, &format!("c{i}"));
+            near(b.x, x);
+            near(b.width, width);
+        }
+    }
+    // A cell in the third of four: the second collapses between them, the
+    // fourth at the end, and one gap is left.
+    let mut ui = Ui::new(800., 400.);
+    let view = ui.mount(
+        div()
+            .grid()
+            .w(450.)
+            .gap(10.)
+            .grid_template_columns(tracks(list))
+            .child(div().id("a").h(20.))
+            .child(div().id("b").h(20.).col_start(3)),
+    );
+    ui.prepare_frame();
+    near(bounds(&ui, &view, "a").width, 220.);
+    near(bounds(&ui, &view, "b").x, 230.);
+    near(bounds(&ui, &view, "b").width, 220.);
 }
 
 #[test]
