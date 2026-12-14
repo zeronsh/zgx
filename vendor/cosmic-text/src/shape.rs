@@ -1019,11 +1019,23 @@ fn shape_run(
     // zgx: whether the run's first face is its family's own.
     let own = kept.is_some();
 
-    let default_families = [&attrs.family];
+    // zgx: on Windows a named family's characters its faces lack take
+    // CSS's sans-serif next, Arial (the face Chrome draws it in there), as
+    // a page writing `font-family: X,
+    // sans-serif` has them in Chrome, before the platform's fallback and
+    // the lists. The generic sans-serif is the interface face (Segoe UI,
+    // CSS's `system-ui`: zgx-text's `platform_families`).
+    #[cfg(windows)]
+    let default_families: &[&Family] = match attrs.family {
+        Family::Name(_) => &[&attrs.family, &Family::Name("Arial")],
+        _ => &[&attrs.family],
+    };
+    #[cfg(not(windows))]
+    let default_families = &[&attrs.family];
     let mut font_iter = FontFallbackIter::new(
         font_system,
         &fonts,
-        &default_families,
+        default_families,
         &scripts,
         &line[start_run..end_run],
         attrs.weight,

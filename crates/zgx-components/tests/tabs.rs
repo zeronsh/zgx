@@ -51,7 +51,7 @@ fn with_role_under(ui: &Ui, root: NodeId, role: Role) -> Vec<NodeId> {
 fn labels(ui: &Ui, nodes: &[NodeId]) -> Vec<String> {
     nodes
         .iter()
-        .map(|n| ui.semantics.borrow().get(*n).unwrap().label.clone())
+        .map(|n| ui.semantics.borrow().get(*n).unwrap().label.to_string())
         .collect()
 }
 fn order(items: &zgx::reactive::Signal<Vec<Tab>>) -> Vec<String> {
