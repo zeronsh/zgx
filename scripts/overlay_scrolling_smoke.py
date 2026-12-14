@@ -43,11 +43,11 @@ Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.portal.Desktop", Gio.BusN
                  acquired, None, None)
 GLib.MainLoop().run()
 '''
-# The vertical scrollbar's thumb, in scrollbars_smoke's colours (GNOME's
-# slider, the text at 20% over the rows, or the text with focus), down the
-# middle of both GNOME's indicator (3 wide, scrolling) and its thumb where
-# scrollbars always show (8 wide).
-THUMB = ((100, 115, 131), (229, 237, 247))
+# The vertical scrollbar's thumb down its middle: GNOME's indicator while
+# scrolling (3 wide: its slider, the text at 20% over the rows, or the text
+# with focus), or where scrollbars always show Chrome's classic Fluent
+# thumb (scrollbars_smoke's colours).
+THUMB = ((100, 115, 131), (229, 237, 247), (159, 159, 159), (209, 209, 209))
 COLUMN = 209
 
 
