@@ -1692,7 +1692,7 @@ thread_local! {
 /// A Luau string's text, invalid UTF-8 replaced (as `to_string_lossy`), in
 /// one allocation: valid text (nearly every string) is copied once, not
 /// scanned for invalid sequences into a `String` and copied again.
-fn str_of(bytes: &[u8]) -> Str {
+pub(crate) fn str_of(bytes: &[u8]) -> Str {
     match std::str::from_utf8(bytes) {
         Ok(text) => Str::from(text),
         Err(_) => String::from_utf8_lossy(bytes).into(),
