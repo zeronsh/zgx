@@ -968,22 +968,28 @@ impl Scene {
         let children = ids
             .into_iter()
             .map(|child| {
-                // Unchanged since it was measured hidden, it measures the same.
-                let node = self.node(child);
-                let kept = node.dirty & LAYOUT == 0
-                    && node
-                        .measurement
-                        .as_ref()
-                        .is_some_and(|m| m.constraints == self.relevant(child, hidden));
-                if !kept {
+                if !self.kept_hidden(child, hidden) {
                     crate::deep(0, || self.measure_hidden(child, hidden));
                 }
-                (child, Rect::default(), hidden)
+                // As its result holds them: placing it, its parent finds
+                // that result current, not measuring it again.
+                (child, Rect::default(), self.relevant(child, hidden))
             })
             .collect::<Vec<_>>();
         let constraints = self.relevant(id, constraints);
         self.store_measurement(id, constraints, (0., 0.), children);
         (0., 0.)
+    }
+    /// Whether `id` is unchanged since it was measured hidden under
+    /// `constraints` (`measure_hidden`): measured again, it measures the
+    /// same.
+    fn kept_hidden(&self, id: NodeId, constraints: Constraints) -> bool {
+        let node = self.node(id);
+        node.dirty & LAYOUT == 0
+            && node
+                .measurement
+                .as_ref()
+                .is_some_and(|m| m.constraints == self.relevant(id, constraints))
     }
     pub(super) fn measure_advanced(
         &mut self,
@@ -1317,7 +1323,11 @@ impl Scene {
                 .as_deref()
                 .is_some_and(|options| options.display == Some(ViewDisplay::None))
             {
-                self.measure_hidden(child, child_constraints);
+                // Unchanged since it was measured hidden, it measures the
+                // same: measured again, its children would be placed again.
+                if !self.kept_hidden(child, child_constraints) {
+                    self.measure_hidden(child, child_constraints);
+                }
             } else {
                 self.measure(child, child_constraints);
             }
