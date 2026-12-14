@@ -1871,6 +1871,71 @@ unsafe fn semantics_of(
     true
 }
 
+/// How the text showing exactly `text` reads and shows a selection: the
+/// language its text is in (as the nearest of it and its ancestors says;
+/// lent until the next call) and the highlight a selection draws on it.
+#[repr(C)]
+pub struct RawTextLook {
+    pub lang: platform::RawStr,
+    /// 1 if a selection is drawn on it.
+    pub highlighted: u32,
+    /// The highlight's colour, 0xRRGGBBAA.
+    pub color: u32,
+    /// The colour its selected glyphs paint in, 0xRRGGBBAA; 0 keeps theirs.
+    pub text_color: u32,
+    pub radius: f32,
+}
+
+thread_local! {
+    /// The language the last [`zgx_headless_text_look`] lent.
+    static LOOK_LANG: std::cell::RefCell<String> = Default::default();
+}
+
+/// How the text showing exactly `text` reads and shows a selection,
+/// written to `out`; false if no text shows it.
+///
+/// # Safety
+/// As `zgx_headless_has_text`; `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_text_look(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+    out: *mut RawTextLook,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
+        return false;
+    };
+    headless.settle();
+    let scene = headless.ui.scene.borrow();
+    let Some(node) = find_text(&scene, scene.root(), text) else {
+        return false;
+    };
+    let rgba = |c: zgx::scene::Color| u32::from_be_bytes([c.0, c.1, c.2, c.3]);
+    let highlight = scene.text_highlight(node);
+    let lang = LOOK_LANG.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        kept.clear();
+        kept.push_str(scene.language(node).map_or("", |l| l));
+        platform::RawStr {
+            at: kept.as_ptr(),
+            len: kept.len(),
+        }
+    });
+    // SAFETY: the caller's.
+    unsafe {
+        *out = RawTextLook {
+            lang,
+            highlighted: highlight.is_some() as u32,
+            color: highlight.map_or(0, |h| rgba(h.color)),
+            text_color: highlight.and_then(|h| h.text_color).map_or(0, rgba),
+            radius: highlight.map_or(0., |h| h.radius),
+        }
+    };
+    true
+}
+
 /// Types `text` into the focused input, or the first input (depth first)
 /// as it is clicked: each line as typed, each line break (`\n`) as Enter;
 /// then lays out. False if there is no input.

@@ -1571,6 +1571,34 @@ describe_ref :: proc(h: Headless, r: Ref) -> (out: Semantics, ok: bool) {
 	ok = zgx_headless_semantics_ref(Raw_Headless(h), rawptr(r), &raw)
 	return semantics_of(raw), ok
 }
+// How the text showing exactly `s` reads and shows a selection: the
+// language it is in (lent until the next call), and the highlight a
+// selection draws on it, if one does (`text_color` 0 keeps the glyphs').
+Text_Look :: struct {
+	lang:              string,
+	highlighted:       bool,
+	color, text_color: Rgba,
+	radius:            f32,
+}
+@(private)
+Raw_Text_Look :: struct {
+	lang:                           Raw_Str,
+	highlighted, color, text_color: u32,
+	radius:                         f32,
+}
+// Not ok if no text shows `s`.
+text_look :: proc(h: Headless, s: string) -> (out: Text_Look, ok: bool) {
+	raw: Raw_Text_Look
+	ok = zgx_headless_text_look(Raw_Headless(h), raw_data(s), uint(len(s)), &raw)
+	return {
+			lang = string(raw.lang.at[:raw.lang.len]),
+			highlighted = raw.highlighted != 0,
+			color = {raw.color},
+			text_color = {raw.text_color},
+			radius = raw.radius,
+		},
+		ok
+}
 @(private)
 semantics_of :: proc(raw: Raw_Semantics) -> (out: Semantics) {
 	str :: proc(r: Raw_Str) -> string {return string(r.at[:r.len])}
