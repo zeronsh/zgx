@@ -3,7 +3,6 @@
 //! font's ascent and descent each rounded there, the half leading above the
 //! line floored. Centred unrounded, 13 px Geist in a 20 px line was drawn a
 //! pixel low at 1x (15, Chrome's 14).
-use std::sync::Arc;
 use zgx::text_layout::{FontFamily, FontStyle, LineHeight};
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -17,7 +16,7 @@ fn glyphs_sit_on_chromes_baseline() {
         .install(&mut gpu.text_system().borrow_mut());
     let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
     let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
-    let text: Arc<str> = "Quartz".into();
+    let text: zgx::TextStr = "Quartz".into();
     // Size, line height (`None`: normal), scale, and the baseline's device
     // row from the text's top, as Chrome has it.
     for (size, line, scale, baseline) in [
@@ -37,7 +36,7 @@ fn glyphs_sit_on_chromes_baseline() {
             ..Default::default()
         };
         let (places, ..) = zgx_gpu::plain_glyph_places(
-            &mut fonts, &mut cache, &text, size, &font, 1_000., 100., scale,
+            &mut fonts, &mut cache, &text, size, &font, 1_000., 100., scale, 0.,
         )
         .expect("plain text");
         for (_, _, y) in places {

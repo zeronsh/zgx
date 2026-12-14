@@ -1253,6 +1253,45 @@ fn a_canvas_past_the_raster_budget_skips_nothing_else() {
         assert!(got.abs_diff(red) <= 2, "frame {frame}: {got} for {red}");
     }
 }
+/// A group is cut at its edge once, over all it draws: where the edge
+/// partly covers a pixel, the pixel's colour is the group's own (a
+/// translucent blue over red) at that coverage, where a clip cuts each fill
+/// and lets the red show through the blue's edge.
+#[test]
+fn a_group_cuts_its_drawing_once() {
+    let edge_colours = |group: bool| {
+        let circle = Path::ellipse(Rect::new(1., 1., 38., 38.)).unwrap();
+        let all = Path::rectangle(Rect::new(0., 0., 40., 40.));
+        let mut canvas = Canvas::new();
+        match group {
+            true => canvas.group(circle, FillRule::Winding),
+            false => canvas.clip(circle, FillRule::Winding),
+        };
+        canvas
+            .fill(all.clone(), Color(255, 0, 0, 255))
+            .fill(all, Color(0, 0, 255, 128))
+            .restore();
+        let image = zgx_gpu::canvas::rasterize(&canvas, 40., 40., 1.).unwrap();
+        let pixels = image.pixels();
+        let inside = &pixels[(20 * 40 + 20) * 4..][..4];
+        assert_eq!(inside[3], 255);
+        let mut worst = 0;
+        let mut edges = 0;
+        for at in 0..40 * 40 {
+            let p = &pixels[at * 4..][..4];
+            if (30..225).contains(&p[3]) {
+                edges += 1;
+                for c in 0..3 {
+                    worst = worst.max((i32::from(p[c]) - i32::from(inside[c])).abs());
+                }
+            }
+        }
+        assert!(edges > 20, "{edges} edge pixels");
+        worst
+    };
+    assert!(edge_colours(true) <= 3, "grouped: {}", edge_colours(true));
+    assert!(edge_colours(false) > 10, "clipped: {}", edge_colours(false));
+}
 
 /// Slash stripes are worked out at each device pixel: every pixel is the
 /// part of it (across the stripes, one device pixel wide) the stripes cover,

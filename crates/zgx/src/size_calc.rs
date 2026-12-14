@@ -36,6 +36,9 @@ enum Expr {
 #[derive(Clone, Copy)]
 struct Within {
     basis: Option<f32>,
+    /// What `fit-content` fits in: the basis, less what an absolute box's
+    /// insets and margins take of it.
+    room: Option<f32>,
     /// The box's min-content and max-content sizes.
     content: (f32, f32),
 }
@@ -46,7 +49,7 @@ fn work_out(exprs: &[Expr], at: u32, within: Within) -> f32 {
         Expr::Percent(share) => share * within.basis.unwrap_or(0.),
         Expr::MinContent => within.content.0,
         Expr::MaxContent => within.content.1,
-        Expr::Room => within.basis.unwrap_or(f32::INFINITY),
+        Expr::Room => within.room.unwrap_or(f32::INFINITY),
         Expr::Sum(a, b) => of(a) + of(b),
         Expr::Scale(value, by) => of(value) * by,
         Expr::Min(a, b) => of(a).min(of(b)),
@@ -61,6 +64,7 @@ impl SizeCalc {
     pub fn resolve(&self, basis: f32) -> f32 {
         self.work_out(Within {
             basis: Some(basis),
+            room: Some(basis),
             content: (0., 0.),
         })
     }
@@ -74,12 +78,13 @@ impl SizeCalc {
         let content = |expr: &Expr| matches!(expr, Expr::MinContent | Expr::MaxContent);
         self.exprs.iter().any(content)
     }
-    /// Against `basis` and the box's min-content and max-content sizes, or
-    /// `None` (`auto`) if it takes a share of a size there isn't or a size
-    /// of content not measured.
+    /// Against `basis`, the `room` it fits in, and the box's min-content
+    /// and max-content sizes, or `None` (`auto`) if it takes a share of a
+    /// size there isn't or a size of content not measured.
     pub(crate) fn resolve_in(
         &self,
         basis: Option<f32>,
+        room: Option<f32>,
         content: Option<(f32, f32)>,
     ) -> Option<f32> {
         let shares = |expr: &Expr| matches!(expr, Expr::Percent(_));
@@ -91,7 +96,11 @@ impl SizeCalc {
             None if self.intrinsic() => return None,
             None => (0., 0.),
         };
-        Some(self.work_out(Within { basis, content }))
+        Some(self.work_out(Within {
+            basis,
+            room,
+            content,
+        }))
     }
 }
 impl fmt::Debug for SizeCalc {
@@ -161,6 +170,7 @@ impl Parser<'_> {
         bare.then(|| {
             let within = Within {
                 basis: Some(0.),
+                room: Some(0.),
                 content: (0., 0.),
             };
             work_out(&self.exprs, at, within)
@@ -366,7 +376,7 @@ mod tests {
         let within = |written: &str, basis, content| {
             let size = written.parse::<SizeCalc>().unwrap();
             assert!(size.intrinsic(), "{written}");
-            size.resolve_in(basis, Some(content))
+            size.resolve_in(basis, basis, Some(content))
         };
         // min-content 40, max-content 300.
         let content = (40., 300.);
@@ -383,7 +393,7 @@ mod tests {
             Some(40.)
         );
         let unmeasured = "max-content".parse::<SizeCalc>().unwrap();
-        assert_eq!(unmeasured.resolve_in(Some(200.), None), None);
+        assert_eq!(unmeasured.resolve_in(Some(200.), Some(200.), None), None);
         assert!(!"calc(100% - 1px)".parse::<SizeCalc>().unwrap().intrinsic());
     }
     #[test]

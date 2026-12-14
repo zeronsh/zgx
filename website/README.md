@@ -88,9 +88,11 @@ any page's Markdown is at its URL plus `.md` (`/devtools/targets.md`).
 Cloudflare Pages Function and the only route that runs on demand: the site
 stays Astro's static output, with no adapter, and wrangler sends only that path
 to the Function. A Function can't read Astro's content, so
-`scripts/build-mcp.mjs` hands it the built pages and search index as text; the
-build fails if they pass the budget for a Function's size (3 MiB compressed on
-Cloudflare's free plan). `npm run check:mcp` drives it with a real MCP client in
+`scripts/build-mcp.mjs` hands it the built search index and page list as text;
+the build fails if they pass the budget for a Function's size (3 MiB
+compressed on Cloudflare's free plan, 2.5 of it for the docs). `get_page`
+reads a page's Markdown from the site's own `.md` file (`env.ASSETS`), so the
+pages themselves take none of it. `npm run check:mcp` drives it with a real MCP client in
 `wrangler pages dev`, or at a URL given after `--`.
 
 ## Checking the design

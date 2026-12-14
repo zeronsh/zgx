@@ -14,8 +14,11 @@
 use wgpu::naga;
 
 fn device() -> Option<wgpu::Device> {
-    #[cfg_attr(not(windows), allow(unused_mut))]
+    // As the renderer makes its own: one at a time where the Vulkan loader
+    // races, with its flags (`zgx_gpu::device_making`).
+    let _making = zgx_gpu::device_making();
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.flags = zgx_gpu::device_instance_flags();
     #[cfg(windows)]
     {
         descriptor.backends = wgpu::Backends::DX12;

@@ -576,6 +576,18 @@ impl Ui {
         };
         self.scroll_rect_into_view(node, rect);
     }
+    /// Scroll the scroll views around text node `node` (innermost first) so
+    /// its bytes `range` show, with a little room: what a reader setting a
+    /// text's visible range asks (AppKit's `AXVisibleCharacterRange`, as
+    /// NSTextView's `scrollRangeToVisible:`). Nothing for a node with no
+    /// text.
+    #[doc(hidden)]
+    pub fn scroll_text_into_view(&mut self, node: NodeId, range: std::ops::Range<usize>) {
+        let Some(rect) = self.scene.borrow().text_range_area(node, range) else {
+            return;
+        };
+        self.scroll_rect_into_view(node, rect);
+    }
     /// Scroll the scroll views around `node` (innermost first) so `rect`
     /// (window points) shows, with a little room.
     fn scroll_rect_into_view(&mut self, node: NodeId, rect: Rect) {
@@ -663,7 +675,7 @@ impl Ui {
         scene: &crate::scene::Scene,
         list: NodeId,
         row: usize,
-    ) -> Vec<(NodeId, std::sync::Arc<str>)> {
+    ) -> Vec<(NodeId, crate::TextStr)> {
         let Some(index) = self.storage.list_rows.borrow().get(&list).cloned() else {
             return Vec::new();
         };
