@@ -5035,6 +5035,11 @@ fn styled_rest(
                             apply(&mut styles, *prop, &lit);
                         }
                     }
+                    // Most nodes have no layer or image: returned from here,
+                    // not moved through the steps below (a copy each).
+                    if layer.is_none() && extras.is_none() {
+                        return styles;
+                    }
                     styles
                 }
                 _ => {
