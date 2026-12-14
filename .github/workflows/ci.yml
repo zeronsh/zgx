@@ -460,6 +460,9 @@ jobs:
       # at a time, cells cleared and written, extras freed) on every change.
       - run: cargo test --manifest-path vendor/vte/Cargo.toml --target-dir target --locked
       - run: cargo test --manifest-path vendor/alacritty-terminal/Cargo.toml --target-dir target --locked
+      # The line-break tables' fork: Blink's breaks between ASCII characters
+      # checked against UAX #14's tables, every pair in contexts.
+      - run: cargo test --manifest-path vendor/unicode-linebreak/Cargo.toml --target-dir target --locked
       # The optional effects package: every effect drawn, on each job's backend.
       - run: cargo test -p zgx-fx --locked
       # The mixer offline, against its references, sample for sample: default
