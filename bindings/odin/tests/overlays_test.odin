@@ -461,3 +461,28 @@ a_modals_content_is_made_with_its_data :: proc(t: ^testing.T) {
 	ui.wait(h, 1000)
 	testing.expect(t, ui.has_text(h, "Editing Groceries"))
 }
+
+// Where a sheet's text lands, placed at the window's top right.
+@(private = "file")
+sheet_at :: proc(placed: ui.Prop) -> [4]f32 {
+	h := ui.headless()
+	defer ui.destroy(h)
+	open := ui.state(true)
+	ui.mount(h, ui.column({ui.modal(open, {ui.label("Sheet"), placed, ui.text({"Sheet body"})})}))
+	ui.wait(h, 1000)
+	r, _ := ui.headless_bounds(h, "Sheet body")
+	return r
+}
+
+// A modal's insets may differ by edge: top, right, bottom, left.
+@(test)
+a_modal_is_inset_from_each_edge_its_own :: proc(t: ^testing.T) {
+	flush := sheet_at(ui.modal_placement(.End, .Start, 0))
+	even := sheet_at(ui.modal_placement(.End, .Start, 12))
+	sides := sheet_at(ui.modal_placement(.End, .Start, [4]f32{40, 8, 0, 0}))
+	testing.expect(t, flush[2] > 0)
+	testing.expect_value(t, even[0], flush[0] - 12)
+	testing.expect_value(t, even[1], flush[1] + 12)
+	testing.expect_value(t, sides[0], flush[0] - 8)
+	testing.expect_value(t, sides[1], flush[1] + 40)
+}

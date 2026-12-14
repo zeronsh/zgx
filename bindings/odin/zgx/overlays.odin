@@ -78,9 +78,20 @@ placement :: proc(side: Placement_Side, align := Edge.Center, offset := f32(4)) 
 	return {prop = in_overlays(EXTRA_PLACEMENT), tag = TAG_NUM, word = u32(side) | u32(align) << 4, a = transmute(u64)f64(offset)}
 }
 // Where a modal sits, across and down, `inset` points in from the window's
-// edges.
-modal_placement :: proc(x := Edge.Center, y := Edge.Center, inset := f32(0)) -> Prop {
+// edges, or `insets` from each: top, right, bottom, left (a side sheet
+// clear of a toolbar).
+modal_placement :: proc {modal_placement_inset, modal_placement_sides}
+modal_placement_inset :: proc(x := Edge.Center, y := Edge.Center, inset := f32(0)) -> Prop {
 	return {prop = in_overlays(EXTRA_MODAL_PLACEMENT), tag = TAG_NUM, word = u32(x) | u32(y) << 4, a = transmute(u64)f64(inset)}
+}
+modal_placement_sides :: proc(x, y: Edge, insets: [4]f32) -> Prop {
+	return {
+		prop = in_overlays(EXTRA_MODAL_PLACEMENT),
+		tag = TAG_CORNERS,
+		word = u32(x) | u32(y) << 4,
+		a = u64(transmute(u32)insets[0]) | u64(transmute(u32)insets[1]) << 32,
+		b = u64(transmute(u32)insets[2]) | u64(transmute(u32)insets[3]) << 32,
+	}
 }
 // A popover's arrow toward its anchor, `size` points.
 arrow :: proc(size: f32) -> Prop {return area_num(in_overlays(EXTRA_ARROW), size)}
