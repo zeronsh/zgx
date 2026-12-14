@@ -5243,6 +5243,22 @@ impl Ui {
             .chain(scene.ancestors(hit))
             .find_map(|node| lines.get(&node).copied())
     }
+    /// The size (width, height, logical points) of the innermost scroll view
+    /// at (`x`, `y`): what GTK's wheel step is worked out from (a notch scrolls
+    /// pow(page, 2/3), the page its view's size that way). `None` over no
+    /// scroll view. Walked once a notch, from what is under the pointer: a
+    /// scroll view keeps nothing for it.
+    #[doc(hidden)]
+    #[cold]
+    pub fn wheel_page_at(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let scene = self.scene.borrow();
+        let hit = scene.hit_test(x, y)?;
+        let content = std::iter::once(hit)
+            .chain(scene.ancestors(hit))
+            .find(|node| scene.is_scroll_content(*node))?;
+        let viewport = scene.world_bounds(scene.parent(content)?);
+        Some((viewport.width, viewport.height))
+    }
     /// A touch pan's phase, for scroll views that page: they follow a pan as a
     /// trackpad's gesture, not as a wheel's notches. Nothing else hears of it, so
     /// a pan of any other view is what it would be without this.
