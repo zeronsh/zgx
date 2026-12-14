@@ -248,6 +248,10 @@ pub struct SemanticRare {
     pub description: Option<String>,
     /// The keys that do what it does, as its menu shows them ("⌘C").
     pub shortcut: Option<String>,
+    /// The letter that chooses it in its menu (a mnemonic: Win32's `&`,
+    /// GTK's `_`), told as its access key.
+    #[doc(hidden)]
+    pub access_key: Option<char>,
     /// The option a combobox's field has highlighted, while focus stays in
     /// the field (`aria-activedescendant`).
     pub active_descendant: Option<NodeId>,
@@ -286,6 +290,7 @@ static NO_RARE: SemanticRare = SemanticRare {
     level: None,
     description: None,
     shortcut: None,
+    access_key: None,
     active_descendant: None,
     table: None,
     text_units: None,

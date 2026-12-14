@@ -3507,6 +3507,9 @@ pub(crate) struct UiStorage {
     window_active: RefCell<Option<Signal<bool>>>,
     /// Where popups may show (`Ui::set_popup_screens`).
     popup_screens: Signal<Vec<Rect>>,
+    /// Whether the keyboard works the open menu (`Ui::keyboard_cues`),
+    /// made the first time a menu asks.
+    keyboard_cues: RefCell<Option<Signal<bool>>>,
     /// The sizes the platform cut popups to, by their roots
     /// (`Ui::set_popup_limit`).
     popup_limits: Signal<Vec<(NodeId, (f32, f32))>>,
@@ -3967,6 +3970,7 @@ impl Ui {
             pending_prune: Cell::new(1024),
             listening: Cell::new(listening),
             popup_screens: runtime.signal(Vec::new()),
+            keyboard_cues: RefCell::default(),
             popup_limits: runtime.signal(Vec::new()),
             popup_flips: runtime.signal(Vec::new()),
             popups: RefCell::new(Vec::new()),
@@ -5384,6 +5388,18 @@ impl Ui {
             .window_active
             .borrow_mut()
             .get_or_insert_with(|| self.runtime.signal(active))
+            .clone()
+    }
+    /// Whether the keyboard works the open menu: it was opened from the
+    /// keyboard, or a key has moved in it since. Its mnemonics show
+    /// meanwhile (`View::access_key`), as Windows shows keyboard cues and
+    /// GTK a popover menu's mnemonics once the keyboard moves in it.
+    #[doc(hidden)]
+    pub fn keyboard_cues(&self) -> Signal<bool> {
+        self.storage
+            .keyboard_cues
+            .borrow_mut()
+            .get_or_insert_with(|| self.runtime.signal(false))
             .clone()
     }
     /// The window's activity signal, if something observes it.

@@ -152,6 +152,24 @@ fn hover_delay(others_open: bool) -> Duration {
         Duration::ZERO
     }
 }
+/// Of a menu's `items`, those whose mnemonic is `typed` (either case).
+fn keyed_items(ui: &Ui, items: &[NodeId], typed: &str) -> Vec<NodeId> {
+    let mut chars = typed.chars();
+    let Some(typed) = chars.next().filter(|_| chars.next().is_none()) else {
+        return Vec::new();
+    };
+    let semantics = ui.semantics.borrow();
+    items
+        .iter()
+        .copied()
+        .filter(|item| {
+            semantics
+                .get(*item)
+                .and_then(|node| node.access_key)
+                .is_some_and(|key| key.to_lowercase().eq(typed.to_lowercase()))
+        })
+        .collect()
+}
 /// A menu panel's enabled items, in order.
 fn items(ui: &Ui, panel: NodeId) -> Vec<NodeId> {
     let scene = ui.scene.borrow();
@@ -207,6 +225,26 @@ pub(crate) fn mount(
                 sibling.open.set(false);
             }
         });
+    }
+    // The keyboard working the menus (`Ui::keyboard_cues`): from the first
+    // opening from the keyboard until it closes, or goes.
+    if !menu.submenu {
+        struct Done(Signal<bool>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                if self.0.with_untracked(|cues| *cues) {
+                    self.0.set(false);
+                }
+            }
+        }
+        let (open, cues, input) = (menu.open.clone(), ui.keyboard_cues(), ui.input.clone());
+        ui.bind(panel, move || {
+            let keyboard = open.get() && input.focus_visible_now();
+            if cues.with_untracked(|cues| *cues) != keyboard {
+                cues.set(keyboard);
+            }
+        });
+        ui.retain(panel, Done(ui.keyboard_cues()));
     }
     let search = Rc::new(RefCell::new(crate::typeahead::Typeahead::default()));
     let reset = search.clone();
@@ -300,6 +338,10 @@ pub(crate) fn mount(
         let Some(ui) = weak.upgrade() else {
             return;
         };
+        let cues = ui.keyboard_cues();
+        if !cues.with_untracked(|cues| *cues) {
+            cues.set(true);
+        }
         // Escape in a submenu: on Linux every menu of the chain closes, as
         // GTK's popover menus cascade (`gtk_popover_set_cascade_popdown`,
         // focus back where the first opened from): the submenus here, then
@@ -403,6 +445,61 @@ pub(crate) fn mount(
         let current = items
             .iter()
             .position(|node| Some(*node) == ui.input.focused());
+        // A mnemonic typed off macOS (with Alt too): its one item chosen (a
+        // submenu's opened), or of several sharing it the next, as Win32's
+        // (`WM_MENUCHAR`), WPF's (`AccessKeyManager`'s `IsMultiple`) and
+        // GTK's do. None has it: typeahead finds one, Alt and a letter
+        // nothing.
+        if !cfg!(target_os = "macos")
+            && let Key::Character(text) = key
+            && !modifiers.control
+            && !modifiers.meta
+        {
+            let keyed = keyed_items(&ui, &items, text);
+            match keyed.as_slice() {
+                // Alt and a menu bar's item's: that menu, opened, as
+                // Win32's and GTK's bars go over to it.
+                [] if modifiers.alt => {
+                    let other = root.trigger.and_then(|trigger| {
+                        let bar = bar_items(&ui, trigger);
+                        keyed_items(&ui, &bar, text)
+                            .into_iter()
+                            .find(|item| *item != trigger)
+                    });
+                    if let Some(other) = other {
+                        menu.close_chain();
+                        ui.input.focus(&ui.scene, Some(other));
+                        ui.input.dispatch_to(&ui.scene, other, InputEvent::Activate);
+                        cx.prevent_default();
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                [] => {}
+                [only] => {
+                    let only = *only;
+                    ui.input.focus(&ui.scene, Some(only));
+                    cx.prevent_default();
+                    cx.stop_propagation();
+                    ui.input.dispatch_to(&ui.scene, only, InputEvent::Activate);
+                    return;
+                }
+                many => {
+                    let next = many
+                        .iter()
+                        .copied()
+                        .find(|node| {
+                            let index = items.iter().position(|i| i == node);
+                            current.is_some_and(|c| index > Some(c))
+                        })
+                        .unwrap_or(many[0]);
+                    ui.input.focus(&ui.scene, Some(next));
+                    cx.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+        }
         let target = match key {
             Key::ArrowDown => Some(items[current.map_or(0, |index| (index + 1) % items.len())]),
             Key::ArrowUp => Some(
@@ -439,16 +536,34 @@ pub(crate) fn mount(
 /// The item of the menu bar holding `trigger` before or after it (`forward`),
 /// round its ends; none if it isn't in a menu bar of two or more.
 fn bar_neighbour(ui: &Ui, trigger: NodeId, forward: bool) -> Option<NodeId> {
+    let items = bar_items(ui, trigger);
+    let at = items.iter().position(|node| *node == trigger)?;
+    if items.len() < 2 {
+        return None;
+    }
+    let next = if forward {
+        (at + 1) % items.len()
+    } else {
+        (at + items.len() - 1) % items.len()
+    };
+    Some(items[next])
+}
+/// The enabled items of the menu bar holding `trigger`; none if it isn't
+/// in one.
+fn bar_items(ui: &Ui, trigger: NodeId) -> Vec<NodeId> {
     let scene = ui.scene.borrow();
     if !scene.contains(trigger) {
-        return None;
+        return Vec::new();
     }
     let semantics = ui.semantics.borrow();
     let bar = scene.ancestors(trigger).find(|node| {
         semantics
             .get(*node)
             .is_some_and(|n| n.role == Role::MenuBar)
-    })?;
+    });
+    let Some(bar) = bar else {
+        return Vec::new();
+    };
     let mut pending = vec![bar];
     let mut items = Vec::new();
     while let Some(node) = pending.pop() {
@@ -463,16 +578,7 @@ fn bar_neighbour(ui: &Ui, trigger: NodeId, forward: bool) -> Option<NodeId> {
         }
         pending.extend(scene.children(node).iter().rev().copied());
     }
-    let at = items.iter().position(|node| *node == trigger)?;
-    if items.len() < 2 {
-        return None;
-    }
-    let next = if forward {
-        (at + 1) % items.len()
-    } else {
-        (at + items.len() - 1) % items.len()
-    };
-    Some(items[next])
+    items
 }
 /// A chosen item flashes off and on, then its menu closes and `then` (its
 /// action) runs, as AppKit's menus confirm a choice (where menus are windows
