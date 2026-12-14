@@ -9,6 +9,17 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Whether typing and forward deletes undo a word at a time, as GTK's
+/// `GtkTextHistory` joins them (`action_chain`): a typed space after a
+/// word, and a forward delete taking a space after a word's letters,
+/// begin a step. AppKit, Win32 and WPF join a whole run.
+const BY_WORDS: bool = cfg!(all(unix, not(target_os = "macos")));
+/// Whether typing `value` after `typed` begins a word's step: a space
+/// typed after anything but space.
+fn starts_word(typed: &str, value: &str) -> bool {
+    value.starts_with(char::is_whitespace) && !typed.ends_with(char::is_whitespace)
+}
+
 // What an editor holds its text in: a string while short (edited in place,
 // as fast as one is), chunks while long ([`Text`]): an edit is then its own
 // size, and the text shared with its binding, layout and semantics, not
@@ -483,6 +494,8 @@ pub struct TextEditor {
     answering: bool,
     /// Its last step undone, rather than redone or edited.
     undone: bool,
+    /// Typing replaces what is after the caret (`set_overtype`).
+    overtype: bool,
     undo: VecDeque<Edit>,
     redo: VecDeque<Edit>,
     undo_bytes: usize,
@@ -600,6 +613,7 @@ impl TextEditor {
             loading: false,
             answering: false,
             undone: false,
+            overtype: false,
             undo: VecDeque::new(),
             redo: VecDeque::new(),
             undo_bytes: 0,
@@ -1164,10 +1178,50 @@ impl TextEditor {
     /// Replace the selection with `value`. Typing (one grapheme at a time)
     /// joins the undo step typing before it made, until the caret moves,
     /// another kind of edit comes, or a line break is typed; a paste or a
-    /// longer insert is a step of its own.
+    /// longer insert is a step of its own. On Linux a word typed after a
+    /// space is a step of its own too, as GTK's text history has it.
     pub fn insert(&mut self, value: &str) -> bool {
         let typing = value != "\n" && value.graphemes(true).count() == 1;
+        if typing && self.overtype && value != "\t" {
+            let caret = self.selection;
+            self.over_next();
+            let changed = self.replace(value, Some(Run::Typing));
+            // A step of its own undoes to the caret, not a selection over
+            // what it took (one joined keeps where its run began).
+            if let Some(last) = self
+                .undo
+                .back_mut()
+                .filter(|last| changed && last.start == caret.focus)
+            {
+                last.before = caret;
+            }
+            return changed;
+        }
         self.replace(value, typing.then_some(Run::Typing))
+    }
+    /// Whether typing replaces the character after the caret, as Insert
+    /// turns it on and off in GTK's and WPF's fields: a line's end, a tab
+    /// typed (WPF's) and a selection are typed over as without it.
+    #[doc(hidden)]
+    pub fn set_overtype(&mut self, on: bool) {
+        self.overtype = on;
+    }
+    /// Whether typing replaces the character after the caret.
+    #[doc(hidden)]
+    pub fn overtype(&self) -> bool {
+        self.overtype
+    }
+    /// Overtyping: the caret's next grapheme selected, short of a line's end.
+    fn over_next(&mut self) {
+        let at = self.selection.focus;
+        if !self.selection.range().is_empty() || at >= self.text.len() {
+            return;
+        }
+        let (base, text) = self.text.around(at);
+        let next = text[at - base..].graphemes(true).next().unwrap_or("");
+        if !next.is_empty() && !next.starts_with(['\n', '\r']) {
+            self.selection.anchor = at + next.len();
+        }
     }
     /// Insert pasted `value` over the selection: an undo step of its own,
     /// even of one character, as AppKit undoes a paste apart from typing.
@@ -1254,11 +1308,14 @@ impl TextEditor {
                 // Contiguous with the step before: type on at its end, delete
                 // on before it or after it.
                 match run {
+                    // Overtyping (`set_overtype`) joins with what it took.
                     Some(Run::Typing)
-                        if deleted.is_empty()
-                            && last.start + last.inserted.len() == range.start =>
+                        if (deleted.is_empty() || self.overtype)
+                            && last.start + last.inserted.len() == range.start
+                            && (!BY_WORDS || !starts_word(&last.inserted, value)) =>
                     {
                         last.inserted.push_str(value);
+                        last.deleted.push_str(&deleted);
                     }
                     Some(Run::DeletingBackward)
                         if value.is_empty()
@@ -1271,7 +1328,10 @@ impl TextEditor {
                     Some(Run::DeletingForward)
                         if value.is_empty()
                             && last.inserted.is_empty()
-                            && range.start == last.start =>
+                            && range.start == last.start
+                            && (!BY_WORDS
+                                || !deleted.contains(char::is_whitespace)
+                                || last.deleted.chars().all(char::is_whitespace)) =>
                     {
                         last.deleted.push_str(&deleted);
                     }
@@ -3185,10 +3245,18 @@ mod undo_run_tests {
         for c in "hello world".chars() {
             e.insert(&c.to_string());
         }
-        // One run of typing: one undo.
+        // One run of typing: one undo (on Linux one a word, as GTK's).
+        if BY_WORDS {
+            assert!(e.undo());
+            assert_eq!(e.text(), "hello");
+        }
         assert!(e.undo());
         assert_eq!(e.text(), "");
         assert!(e.redo());
+        if BY_WORDS {
+            assert_eq!(e.text(), "hello");
+            assert!(e.redo());
+        }
         assert_eq!(e.text(), "hello world");
         // Backspaces join each other, not the typing before them.
         for _ in 0..5 {
@@ -3222,6 +3290,61 @@ mod undo_run_tests {
         assert_eq!(e.text(), "llo world!a");
         assert!(e.undo());
         assert_eq!(e.text(), "hello world!a");
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn typing_and_forward_deletes_undo_a_word_at_a_time_as_gtk_does() {
+        let mut e = TextEditor::new("");
+        for c in "two  words".chars() {
+            e.insert(&c.to_string());
+        }
+        // A space typed after a word begins a step; spaces after it join it.
+        assert!(e.undo());
+        assert_eq!(e.text(), "two");
+        assert!(e.undo());
+        assert_eq!(e.text(), "");
+        let mut e = TextEditor::new("ab  cd");
+        e.set_selection(0, 0);
+        for _ in 0..5 {
+            e.delete_next(false);
+        }
+        assert_eq!(e.text(), "d");
+        // Deleting a space after letters begins a step; letters after
+        // spaces join it.
+        assert!(e.undo());
+        assert_eq!(e.text(), "  cd");
+        assert!(e.undo());
+        assert_eq!(e.text(), "ab  cd");
+    }
+    #[test]
+    fn overtyping_replaces_up_to_a_lines_end_and_undoes_as_one_run() {
+        let mut e = TextEditor::new("abc\ndef");
+        e.set_overtype(true);
+        e.set_selection(1, 1);
+        for c in ["x", "y", "z"] {
+            e.insert(c);
+        }
+        // Over "bc", then inserted at the line's end, never over its break.
+        assert_eq!(e.text(), "axyz\ndef");
+        assert!(e.undo());
+        assert_eq!(e.text(), "abc\ndef");
+        assert_eq!(e.selection().range(), 1..1, "back to the caret it began at");
+        // A selection, a tab and a paste are typed over as without it.
+        e.set_selection(5, 6);
+        e.insert("q");
+        assert_eq!(e.text(), "abc\ndqf");
+        e.insert("\t");
+        assert_eq!(e.text(), "abc\ndq\tf");
+        e.set_selection(4, 4);
+        e.insert_pasted("pp");
+        assert_eq!(e.text(), "abc\nppdq\tf");
+        // The same character typed over moves on, changing nothing.
+        e.set_selection(0, 0);
+        assert!(!e.insert("a"));
+        assert_eq!(e.selection().range(), 1..1);
+        e.set_overtype(false);
+        e.insert("b");
+        assert_eq!(e.text(), "abbc\nppdq\tf");
     }
     #[test]
     fn paragraph_moves_go_to_its_edges_then_the_next_ones() {

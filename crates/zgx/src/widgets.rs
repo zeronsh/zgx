@@ -8386,7 +8386,7 @@ impl Ui {
             );
             let font = editor_font(&s, root, &font).into_owned();
             s.set_font(text, font.clone());
-            let caret_color = draw_hint.caret.get().0.unwrap_or(color);
+            let mut caret_color = draw_hint.caret.get().0.unwrap_or(color);
             s.set_kind(caret, NodeKind::Rect(caret_color));
             let wrap_width = draw_wrap.get().then_some(inner_width.max(1.));
             // The committed text's revision tells its layout it is the same
@@ -8535,11 +8535,29 @@ impl Ui {
                 let top = layout.hit_test(0., scroll.1 + line_height / 2.);
                 code.top_line_drawn.set(Some(e.line_of(top) + 1));
             }
-            let caret_width = draw_hint
+            let mut caret_width = draw_hint
                 .caret
                 .get()
                 .1
                 .unwrap_or_else(|| draw_caret_width.get());
+            // Overtyping (`TextEditor::set_overtype`): a block over what the
+            // next key replaces, as GTK's and WPF's carets show it, light
+            // enough to read through.
+            if e.overtype()
+                && gap_at.is_none()
+                && selection.range().is_empty()
+                && e.preedit().is_none()
+                && let Some(width) = overtype_block(&e, &*layout, display_cursor, caret_rect)
+            {
+                caret_width = width;
+                caret_color = Color(
+                    caret_color.0,
+                    caret_color.1,
+                    caret_color.2,
+                    caret_color.3 / 3,
+                );
+                s.set_kind(caret, NodeKind::Rect(caret_color));
+            }
             match gap_at {
                 Some(_) => s.set_style(
                     caret,
@@ -10919,6 +10937,19 @@ impl Ui {
                                     changed = e.insert("\n");
                                 }
                             }
+                            // Insert alone: typing goes over what follows, or
+                            // back to inserting, as in GTK's and WPF's fields
+                            // (not AppKit's, nor Win32's EDIT).
+                            Key::Insert
+                                if !cfg!(target_os = "macos")
+                                    && !command
+                                    && !modifiers.shift
+                                    && !modifiers.control
+                                    && !modifiers.alt =>
+                            {
+                                let on = !e.overtype();
+                                e.set_overtype(on);
+                            }
                             // Control-Tab leaves it, as AppKit's text views.
                             Key::Tab
                                 if !command
@@ -11232,6 +11263,11 @@ pub(crate) fn editor_pointer_unit(
             })
             .map_or(offset, |(start, _)| start);
         let (start, end) = editor_word_segment(text, index);
+        let end = if cfg!(windows) {
+            past_trailing_spaces(text, start, end)
+        } else {
+            end
+        };
         (base + start, base + end)
     };
     (
@@ -11244,6 +11280,36 @@ pub(crate) fn editor_pointer_unit(
             affinity: TextAffinity::Before,
         },
     )
+}
+
+/// The width of an overtyping caret's block at `at`: the grapheme after it,
+/// on its row and left to right; none at a line's end.
+fn overtype_block(e: &TextEditor, layout: &dyn TextLayout, at: usize, caret: Rect) -> Option<f32> {
+    let (base, text) = e.around(at);
+    let next = text.get(at.checked_sub(base)?..)?.graphemes(true).next()?;
+    if next.starts_with(['\n', '\r']) {
+        return None;
+    }
+    let end = layout.caret_position(TextPosition {
+        byte_offset: at + next.len(),
+        affinity: TextAffinity::Before,
+    });
+    (end.y == caret.y && end.x > caret.x).then_some(end.x - caret.x)
+}
+
+/// Where a word selected by the pointer ends on Windows: past the spaces
+/// after it, a line break not taken, as Win32's and WPF's fields
+/// (`GetWordRange`, which a drag goes by too) and Chrome's there
+/// (`selectTrailingWhitespaceEnabled`) select one. A run of spaces is
+/// itself.
+fn past_trailing_spaces(text: &str, start: usize, end: usize) -> usize {
+    if text[start..end].chars().all(char::is_whitespace) {
+        return end;
+    }
+    let rest = &text[end..];
+    end + rest
+        .find(|c: char| matches!(c, '\n' | '\r') || !c.is_whitespace())
+        .unwrap_or(rest.len())
 }
 
 fn editor_word_segment(text: &str, index: usize) -> (usize, usize) {

@@ -4739,9 +4739,9 @@ impl Host {
         }
     }
     fn clipboard_key(&mut self, key: &Key) -> bool {
-        #[cfg(windows)]
-        let alias = windows_clipboard_alias(key, self.modifiers);
-        #[cfg(not(windows))]
+        #[cfg(not(target_os = "macos"))]
+        let alias = cua_clipboard_alias(key, self.modifiers);
+        #[cfg(target_os = "macos")]
         let alias: Option<&str> = None;
         let k: &str = match (alias, key) {
             (Some(k), _) => k,
@@ -7117,12 +7117,12 @@ impl Host {
         {
             self.context.ui.input.set_key_code(key_code(physical_key));
             if pressed {
-                // Windows' Shift+Delete cuts a selection, before the
-                // editor would only delete it.
-                #[cfg(windows)]
-                let cut = windows_clipboard_alias(&key, self.modifiers) == Some("x")
+                // Shift+Delete cuts a selection (Windows', GTK's), before
+                // the editor would only delete it.
+                #[cfg(not(target_os = "macos"))]
+                let cut = cua_clipboard_alias(&key, self.modifiers) == Some("x")
                     && self.clipboard_key(&key);
-                #[cfg(not(windows))]
+                #[cfg(target_os = "macos")]
                 let cut = false;
                 // A page's box focused by this key is tabbed into.
                 #[cfg(all(target_os = "linux", feature = "webkitgtk"))]
@@ -8564,10 +8564,11 @@ impl Host {
         }
     }
 }
-/// Windows' older clipboard keys, which its own fields still take:
-/// Ctrl+Insert copies, Shift+Insert pastes, Shift+Delete cuts.
-#[cfg(windows)]
-fn windows_clipboard_alias(key: &Key, m: zgx::input::Modifiers) -> Option<&'static str> {
+/// The older clipboard keys, which Windows' fields and GTK's (`GtkText`'s
+/// and `GtkTextView`'s bindings) still take: Ctrl+Insert copies,
+/// Shift+Insert pastes, Shift+Delete cuts.
+#[cfg(not(target_os = "macos"))]
+fn cua_clipboard_alias(key: &Key, m: zgx::input::Modifiers) -> Option<&'static str> {
     match key {
         Key::Insert if m.control && !m.shift && !m.alt => Some("c"),
         Key::Insert if m.shift && !m.control && !m.alt => Some("v"),
@@ -11639,6 +11640,31 @@ fn stale_drawable_tick(
 #[cfg(test)]
 mod tests {
     use zgx::scene::Rect;
+
+    /// Ctrl+Insert, Shift+Insert and Shift+Delete copy, paste and cut off
+    /// macOS, as Windows' fields and GTK's bind them; other chords of them
+    /// are the keys alone.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_older_clipboard_keys_copy_paste_and_cut_off_macos() {
+        use zgx::input::{Key, Modifiers};
+        let (control, shift) = (
+            Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
+        let alias = super::cua_clipboard_alias;
+        assert_eq!(alias(&Key::Insert, control), Some("c"));
+        assert_eq!(alias(&Key::Insert, shift), Some("v"));
+        assert_eq!(alias(&Key::Delete, shift), Some("x"));
+        assert_eq!(alias(&Key::Insert, Modifiers::default()), None);
+        assert_eq!(alias(&Key::Delete, control), None);
+    }
 
     /// A native source ticking at 120 Hz arms the watchdog each frame; its
     /// deadline moves only as it falls due (about four times a second, not

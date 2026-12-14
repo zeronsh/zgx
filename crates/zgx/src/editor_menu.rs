@@ -1,10 +1,14 @@
-//! An editor's context menu, as a browser's text fields have one: Cut, Copy,
-//! Paste and Select All, each disabled where it would do nothing (nothing
-//! selected, a read-only or password field, an empty clipboard).
+//! An editor's context menu, as each platform's own text fields have one:
+//! Cut, Copy, Paste and Select All (AppKit's NSTextView); with Delete after
+//! Paste and Select All apart (GTK's GtkText and GtkTextView); and with
+//! Undo above those (Win32's EDIT). Each is disabled where it would do
+//! nothing: nothing selected, a read-only or password field, an empty
+//! clipboard, nothing to undo.
 use crate::{
     compose::menu_item,
     platform::PlatformService,
-    widgets::{EditorHandle, WeakUi},
+    text_edit::EditAction,
+    widgets::{EditorHandle, TextEdits, WeakUi},
 };
 use std::rc::Rc;
 
@@ -55,6 +59,25 @@ pub(crate) fn context_menu(
         if !items.is_empty() {
             items.push(separator());
         }
+        // Win32's EDIT: Undo, then its own group.
+        if cfg!(windows) {
+            let undo = editor.clone();
+            items.extend([
+                menu_item("Undo")
+                    .id("editor-undo")
+                    .disabled(!(editable && editor.can_undo()))
+                    .on_click(move || {
+                        undo.undo();
+                    }),
+                separator(),
+            ]);
+        }
+        // A password's selection is deleted as any other, though never copied.
+        let (anchor, focus) = editor.selection();
+        let delete = editor.clone();
+        let select_all = menu_item("Select All")
+            .id("editor-select-all")
+            .on_click(move || all.select_all());
         items.extend([
             menu_item("Cut")
                 .id("editor-cut")
@@ -83,10 +106,20 @@ pub(crate) fn context_menu(
                         ui.paste_into_with(editor, clipboard.as_deref(), atoms.as_deref());
                     }
                 }),
-            menu_item("Select All")
-                .id("editor-select-all")
-                .on_click(move || all.select_all()),
         ]);
+        // GTK's and Win32's: Delete after Paste, Select All a group apart.
+        if cfg!(not(target_os = "macos")) {
+            items.extend([
+                menu_item("Delete")
+                    .id("editor-delete")
+                    .disabled(!(editable && anchor != focus))
+                    .on_click(move || {
+                        delete.edit(EditAction::DeleteForward, false);
+                    }),
+                separator(),
+            ]);
+        }
+        items.push(select_all);
         items
     })
 }

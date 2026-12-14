@@ -33,13 +33,18 @@ fn primary() -> Modifiers {
 }
 
 #[test]
-fn typed_words_undo_as_one_run() {
+fn typed_words_undo_as_one_run_and_by_words_on_linux() {
     let (mut ui, value) = field("");
     for c in "two words".chars() {
         ui.dispatch(InputEvent::Text(c.to_string()));
     }
     assert_eq!(value.get(), "two words");
     key(&mut ui, Key::Character("z".into()), primary());
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        // GTK's text history: a word at a time.
+        assert_eq!(value.get(), "two", "one undo takes the last word");
+        key(&mut ui, Key::Character("z".into()), primary());
+    }
     assert_eq!(value.get(), "", "one undo takes the run of typing");
     key(
         &mut ui,
@@ -49,6 +54,17 @@ fn typed_words_undo_as_one_run() {
             ..primary()
         },
     );
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        assert_eq!(value.get(), "two");
+        key(
+            &mut ui,
+            Key::Character("z".into()),
+            Modifiers {
+                shift: true,
+                ..primary()
+            },
+        );
+    }
     assert_eq!(value.get(), "two words");
 }
 
@@ -347,4 +363,34 @@ fn a_one_character_paste_undoes_apart_from_typing() {
     assert_eq!(value.get(), "abc");
     key(&mut ui, Key::Character("z".into()), primary());
     assert_eq!(value.get(), "ab", "the paste undone alone");
+}
+
+/// Insert alone turns typing over what follows on and off, as GTK's and
+/// WPF's fields have it, the caret a block over what the next key takes;
+/// AppKit's and Win32's EDIT have no such mode, nor macOS here.
+#[test]
+fn insert_turns_typing_over_on_and_off_where_the_platform_does() {
+    let (mut ui, value) = field("abc");
+    let editor = ui.focused_editor().unwrap();
+    editor.set_selection(0, 0);
+    ui.prepare_frame();
+    let caret = |ui: &Ui| {
+        let editor = ui.focused_editor().unwrap();
+        ui.scene.borrow().bounds(editor.caret).width
+    };
+    let thin = caret(&ui);
+    key(&mut ui, Key::Insert, Modifiers::default());
+    ui.dispatch(InputEvent::Text("x".into()));
+    ui.prepare_frame();
+    if cfg!(target_os = "macos") {
+        assert_eq!(value.get(), "xabc");
+        return;
+    }
+    assert_eq!(value.get(), "xbc");
+    assert!(caret(&ui) > thin * 2., "a block over the \"b\"");
+    key(&mut ui, Key::Insert, Modifiers::default());
+    ui.dispatch(InputEvent::Text("y".into()));
+    ui.prepare_frame();
+    assert_eq!(value.get(), "xybc");
+    assert_eq!(caret(&ui), thin);
 }

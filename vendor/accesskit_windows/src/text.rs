@@ -7,7 +7,8 @@
 
 use accesskit::{Action, ActionData, ActionRequest, ScrollHint, VerticalOffset};
 use accesskit_consumer::{
-    Node, TextPosition as Position, TextRange as Range, Tree, TreeState, WeakTextRange as WeakRange,
+    Node, TextPosition as Position, TextRange as Range, TextRangePropertyValue, Tree, TreeState,
+    WeakTextRange as WeakRange,
 };
 use std::sync::{Arc, RwLock, Weak};
 use windows::{
@@ -99,7 +100,7 @@ fn back_to_unit_start(start: Position, unit: TextUnit) -> Result<Position> {
             }
         }
         TextUnit_Word => {
-            if start.is_word_start() {
+            if start.is_word_start() || start.is_paragraph_separator() {
                 Ok(start)
             } else {
                 Ok(start.backward_to_word_start())
@@ -137,11 +138,33 @@ fn back_to_unit_start(start: Position, unit: TextUnit) -> Result<Position> {
     }
 }
 
+fn decoration_style(value: TextRangePropertyValue<Option<accesskit::TextDecoration>>) -> Variant {
+    match value {
+        TextRangePropertyValue::Single(None) => Variant::from(TextDecorationLineStyle_None.0),
+        value => Variant::from(value.map(|d| d.style)),
+    }
+}
+
+// zgx patch: a line break is a word of its own, as Win32's EDIT and WPF's
+// TextBox read it (ZGX_PATCH.md): a word running up to the next line's
+// start ends before the break.
+fn before_line_break<'a>(from: Position<'a>, to: Position<'a>) -> Position<'a> {
+    if to.is_document_start() {
+        return to;
+    }
+    let character = to.backward_to_character_start();
+    if character != from && character.is_paragraph_separator() {
+        character
+    } else {
+        to
+    }
+}
+
 fn move_forward_to_start(pos: Position, unit: TextUnit) -> Result<Position> {
     match unit {
         TextUnit_Character => Ok(pos.forward_to_character_start()),
         TextUnit_Format => Ok(pos.forward_to_format_start()),
-        TextUnit_Word => Ok(pos.forward_to_word_start()),
+        TextUnit_Word => Ok(before_line_break(pos, pos.forward_to_word_start())),
         TextUnit_Line => Ok(pos.forward_to_line_start()),
         TextUnit_Paragraph => Ok(pos.forward_to_paragraph_start()),
         TextUnit_Page => Ok(pos.forward_to_page_start()),
@@ -154,7 +177,8 @@ fn move_forward_to_end(pos: Position, unit: TextUnit) -> Result<Position> {
     match unit {
         TextUnit_Character => Ok(pos.forward_to_character_end()),
         TextUnit_Format => Ok(pos.forward_to_format_end()),
-        TextUnit_Word => Ok(pos.forward_to_word_end()),
+        TextUnit_Word if pos.is_paragraph_separator() => Ok(pos.forward_to_character_end()),
+        TextUnit_Word => Ok(before_line_break(pos, pos.forward_to_word_end())),
         TextUnit_Line => Ok(pos.forward_to_line_end()),
         TextUnit_Paragraph => Ok(pos.forward_to_paragraph_end()),
         TextUnit_Page => Ok(pos.forward_to_page_end()),
@@ -167,7 +191,14 @@ fn move_backward(pos: Position, unit: TextUnit) -> Result<Position> {
     match unit {
         TextUnit_Character => Ok(pos.backward_to_character_start()),
         TextUnit_Format => Ok(pos.backward_to_format_start()),
-        TextUnit_Word => Ok(pos.backward_to_word_start()),
+        TextUnit_Word => {
+            let character = pos.backward_to_character_start();
+            if character.is_paragraph_separator() {
+                Ok(character)
+            } else {
+                Ok(pos.backward_to_word_start())
+            }
+        }
         TextUnit_Line => Ok(pos.backward_to_line_start()),
         TextUnit_Paragraph => Ok(pos.backward_to_paragraph_start()),
         TextUnit_Page => Ok(pos.backward_to_page_start()),
@@ -531,15 +562,14 @@ impl ITextRangeProvider_Impl for PlatformRange_Impl {
             UIA_OverlineColorAttributeId => {
                 Ok(Variant::from(range.overline().map(|d| d.color)).into())
             }
-            UIA_StrikethroughStyleAttributeId => {
-                Ok(Variant::from(range.strikethrough().map(|d| d.style)).into())
-            }
+            // zgx patch: a text with no line through or under it says
+            // so, as Win32's EDIT and WPF's TextBox do, rather than that it
+            // can't tell (ZGX_PATCH.md).
+            UIA_StrikethroughStyleAttributeId => Ok(decoration_style(range.strikethrough()).into()),
             UIA_StrikethroughColorAttributeId => {
                 Ok(Variant::from(range.strikethrough().map(|d| d.color)).into())
             }
-            UIA_UnderlineStyleAttributeId => {
-                Ok(Variant::from(range.underline().map(|d| d.style)).into())
-            }
+            UIA_UnderlineStyleAttributeId => Ok(decoration_style(range.underline()).into()),
             UIA_UnderlineColorAttributeId => {
                 Ok(Variant::from(range.underline().map(|d| d.color)).into())
             }

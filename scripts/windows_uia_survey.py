@@ -2,13 +2,15 @@
 """Survey what UI Automation, which Narrator reads, gets from an app's text
 fields and controls: zgx's `atspi_text` example, Win32's own controls (the
 common controls WinForms wraps: EDIT, BUTTON, SysTabControl32, the trackbar,
-up-down and progress bar) or WPF's (XAML's automation peers, which WinUI's
-follow), each with the same fields and names. The Windows counterpart of
-`atspi_text_survey.py`.
+up-down and progress bar), WPF's (XAML's automation peers, which WinUI's
+follow) or WinUI 3's text fields (`windows_uia_survey/winui`, built with
+`dotnet build`), each with the same fields and names. The Windows
+counterpart of `atspi_text_survey.py`.
 
   windows_uia_survey.py --app zgx --binary target/debug/examples/atspi_text.exe --output out/zgx
   windows_uia_survey.py --app win32 --output out/win32
   windows_uia_survey.py --app wpf --output out/wpf
+  windows_uia_survey.py --app winui --binary path/to/WinuiSurvey.exe --output out/winui
   windows_uia_survey.py --compare out/zgx/survey.json out/win32/survey.json
 
 Writes survey.json: the tree (control types, patterns, properties), per
@@ -395,6 +397,8 @@ def survey(args):
     out.mkdir(parents=True, exist_ok=True)
     if args.app == "zgx":
         command = [str(args.binary), "--smoke-test"]
+    elif args.app == "winui":
+        command = [str(args.binary), ENTRY, TEXT_VIEW]
     else:
         script = out / f"{args.app}.ps1"
         source = WIN32 if args.app == "win32" else WPF
@@ -600,6 +604,29 @@ def compare(zgx, other):
             if told(a) != told(b) or a.get("selections") != b.get("selections") or a.get("focused") != b.get("focused"):
                 print(f"   {a['step']}: zgx {told(a)} at {a.get('focused')} {a.get('selections')}")
                 print(f"   {' ' * len(a['step'])}  {them} {told(b)} at {b.get('focused')} {b.get('selections')}")
+        # What a screen reader reads from the caret after each key: the
+        # character, word, line and paragraph it is in; and, from the first
+        # step, the text's attributes and where words and lines start.
+        print(f"\n== text reads in {name}: from the caret")
+
+        def reads(s):
+            r = s.get("reads")
+            return r if isinstance(r, dict) else {"error": r}
+        for a, b in zip(zs, os_):
+            ra, rb = reads(a), reads(b)
+            for unit in ("character", "word", "line", "paragraph"):
+                ua, ub = ((r.get("units") or {}).get(unit) for r in (ra, rb))
+                if ua != ub:
+                    print(f"   {a['step']}: {unit} zgx {ua}  {them} {ub}")
+        if zs and os_:
+            ra, rb = reads(zs[0]), reads(os_[0])
+            aa, ab = (r.get("attributes") if isinstance(r.get("attributes"), dict) else {} for r in (ra, rb))
+            for key in sorted(set(aa) | set(ab)):
+                if aa.get(key) != ab.get(key):
+                    print(f"   attribute {key}: zgx {aa.get(key)!r}  {them} {ab.get(key)!r}")
+            for key in ("word_starts", "line_starts", "error"):
+                if ra.get(key) != rb.get(key):
+                    print(f"   {key}: zgx {ra.get(key)}  {them} {rb.get(key)}")
     for name in LIST_KEYS:
         print(f"\n== {name}, key by key: the focused row and the rows chosen")
         zs, os_ = (((survey.get("lists") or {}).get(name) or {}).get("steps", []) for survey in (zgx, other))
@@ -639,14 +666,14 @@ def main():
         a, b = sys.argv[sys.argv.index("--compare") + 1:][:2]
         return compare(json.loads(pathlib.Path(a).read_text(encoding="utf-8")), json.loads(pathlib.Path(b).read_text(encoding="utf-8")))
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--app", choices=("zgx", "win32", "wpf"), required=True)
+    parser.add_argument("--app", choices=("zgx", "win32", "wpf", "winui"), required=True)
     parser.add_argument("--binary", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path, required=True)
     args = parser.parse_args()
     args.output = args.output.resolve()
-    if args.app == "zgx":
+    if args.app in ("zgx", "winui"):
         if not args.binary or not args.binary.is_file():
-            parser.error("--app zgx needs --binary, the built atspi_text example")
+            parser.error(f"--app {args.app} needs --binary: the built atspi_text example, or WinuiSurvey.exe")
         args.binary = args.binary.resolve()
     sys.path.insert(0, str(HERE))
     survey(args)

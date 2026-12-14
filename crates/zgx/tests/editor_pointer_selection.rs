@@ -52,6 +52,15 @@ fn click(ui: &mut Ui, x: f32, y: f32, shift: bool) {
 fn move_to(ui: &mut Ui, x: f32, y: f32) {
     ui.dispatch_with_modifiers(InputEvent::PointerMove { x, y }, Modifiers::default());
 }
+/// A double-clicked `word` as selected: on Windows with the `spaces` after
+/// it, as Win32's, WPF's and Chrome's fields there take them.
+fn word(word: &str, spaces: &str) -> String {
+    if cfg!(windows) {
+        format!("{word}{spaces}")
+    } else {
+        word.to_owned()
+    }
+}
 
 #[test]
 fn shift_click_and_drag_keep_existing_anchor_while_legacy_clicks_collapse() {
@@ -87,19 +96,22 @@ fn double_click_drag_extends_whole_words_and_reverses_around_original_word() {
     let (mut ui, editor) = fixture("one two three", 200., false);
     click(&mut ui, 40., 20., false);
     down(&mut ui, 40., 20., false);
-    assert_eq!(editor.copy(), "two");
+    assert_eq!(editor.copy(), word("two", " "));
     move_to(&mut ui, 76., 20.);
     assert_eq!(editor.copy(), "two three");
     assert_eq!(editor.editor.borrow().selection().anchor, 4);
     move_to(&mut ui, 16., 20.);
-    assert_eq!(editor.copy(), "one two");
-    assert_eq!(editor.editor.borrow().selection().anchor, 7);
+    assert_eq!(editor.copy(), word("one two", " "));
+    assert_eq!(
+        editor.editor.borrow().selection().anchor,
+        word("one two", " ").len()
+    );
     assert_eq!(editor.editor.borrow().selection().focus, 0);
     up(&mut ui, 16., 20.);
     move_to(&mut ui, 88., 20.);
     assert_eq!(
         editor.copy(),
-        "one two",
+        word("one two", " "),
         "released drag must stop selecting"
     );
 }
@@ -107,10 +119,10 @@ fn double_click_drag_extends_whole_words_and_reverses_around_original_word() {
 #[test]
 fn double_click_selects_complete_unicode_graphemes_and_separator_segments() {
     for (text, x, expected) in [
-        ("cafe\u{301} world", 22., "cafe\u{301}"),
-        ("👩\u{200d}💻 ok", 10., "👩\u{200d}💻"),
-        ("hello   world", 46., "   "),
-        ("hello! world", 40., "!"),
+        ("cafe\u{301} world", 22., word("cafe\u{301}", " ")),
+        ("👩\u{200d}💻 ok", 10., word("👩\u{200d}💻", " ")),
+        ("hello   world", 46., "   ".to_owned()),
+        ("hello! world", 40., word("!", " ")),
     ] {
         let (mut ui, editor) = fixture(text, 200., false);
         click(&mut ui, x, 20., false);
@@ -161,12 +173,12 @@ fn a_shift_click_extends_by_the_units_the_selection_was_made_in() {
     let (mut ui, editor) = fixture("one two three four", 300., false);
     click(&mut ui, 40., 20., false);
     click(&mut ui, 40., 20., false);
-    assert_eq!(editor.copy(), "two");
+    assert_eq!(editor.copy(), word("two", " "));
     click(&mut ui, 152., 20., true);
     assert_eq!(editor.copy(), "two three four", "to the whole word clicked");
     // Back before the first word: from its far edge.
     click(&mut ui, 4., 20., true);
-    assert_eq!(editor.copy(), "one two");
+    assert_eq!(editor.copy(), word("one two", " "));
     // Paragraphs.
     let (mut ui, editor) = fixture("first\nsecond\nthird", 200., false);
     for _ in 0..3 {
@@ -198,7 +210,7 @@ fn pointer_selection_is_read_only_safe_cancels_composition_and_preserves_history
     assert_ne!(editor.editor.borrow().composition_cancel_revision(), epoch);
     editor.set_read_only(true);
     click(&mut ui, 16., 20., false);
-    assert_eq!(editor.copy(), "prefix");
+    assert_eq!(editor.copy(), word("prefix", " "));
     assert_eq!(editor.value().get(), "prefix one two");
     editor.set_read_only(false);
     assert!(editor.editor.borrow_mut().undo());
@@ -209,7 +221,11 @@ fn pointer_selection_is_read_only_safe_cancels_composition_and_preserves_history
 
 #[test]
 fn word_selection_uses_the_clicked_glyph_on_both_sides_of_caret_midpoints() {
-    for (x, expected) in [(38., "hello"), (44., " "), (50., "world")] {
+    for (x, expected) in [
+        (38., word("hello", " ")),
+        (44., " ".to_owned()),
+        (50., "world".to_owned()),
+    ] {
         let (mut ui, editor) = fixture("hello world", 200., false);
         click(&mut ui, x, 20., false);
         click(&mut ui, x, 20., false);
@@ -289,6 +305,27 @@ fn a_press_and_a_drag_in_a_zoomed_editor_land_where_they_show() {
 /// A double click selects a word of Chinese, Japanese or Thai, which put no
 /// spaces between words, by dictionary (`cjk-thai-words`, on by default);
 /// without it, by Unicode's word boundaries: a character at a time.
+/// On Windows a double-clicked word takes the spaces after it, as Win32's
+/// and WPF's fields (`GetWordRange`) and Chrome's there do, but not a line
+/// break; dragging on goes by such words. Elsewhere the word alone.
+#[test]
+fn a_double_clicked_word_takes_its_trailing_spaces_on_windows() {
+    let (mut ui, editor) = fixture("hello   world\nnext", 200., false);
+    click(&mut ui, 16., 20., false);
+    click(&mut ui, 16., 20., false);
+    assert_eq!(editor.copy(), word("hello", "   "));
+    // A line's last word: no break with it.
+    click(&mut ui, 70., 20., false);
+    click(&mut ui, 70., 20., false);
+    assert_eq!(editor.copy(), "world");
+    // The second press held and dragged on: by words, from the word's start.
+    click(&mut ui, 16., 20., false);
+    down(&mut ui, 16., 20., false);
+    move_to(&mut ui, 70., 20.);
+    assert_eq!(editor.copy(), "hello   world");
+    up(&mut ui, 70., 20.);
+}
+
 #[test]
 fn a_double_click_selects_a_chinese_japanese_or_thai_word() {
     let on = cfg!(feature = "cjk-thai-words");
@@ -325,7 +362,7 @@ fn a_double_click_on_a_word_of_a_chip_selects_the_chip() {
     // On "pdf" (from 10).
     click(&mut ui, 73., 20., false);
     click(&mut ui, 73., 20., false);
-    assert_eq!(editor.copy(), "@file.pdf");
+    assert_eq!(editor.copy(), word("@file.pdf", " "));
 }
 
 #[test]

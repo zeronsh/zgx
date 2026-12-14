@@ -156,7 +156,18 @@ WebView2 set it. 0.35.1 and upstream main still leave it out.
     branch's leaves "1 of 2"). The AT-SPI adapter has the same patch.
     - Tested by `tests::set_size::each_tree_item_counts_its_own_siblings`.
 
-Items 9 to 13 came from `scripts/windows_uia_survey.py`, which reads zgx's
+14. A text reads by word as Win32's EDIT and WPF's TextBox do
+    (`src/text.rs`): a line break is a word of its own (upstream ran the
+    word before it on to the next line's start, "text.\n"); and a text
+    with no line under or through it says `TextDecorationLineStyle_None`,
+    as theirs and WinUI's TextBox do (upstream said it couldn't tell).
+    Left as upstream's, the references disagreeing: the last word at the
+    document's end (WinUI's; Win32's and WPF's read none) and a move by
+    line onto the document's end (a one-line EDIT's and WinUI's; a
+    multi-line EDIT and WPF's stop at the last line).
+    - Tested by `tests::text_units`.
+
+Items 9 to 14 came from `scripts/windows_uia_survey.py`, which reads zgx's
 `atspi_text` example and Win32's (WinForms) and WPF's own controls through
 UI Automation on CI's Windows runner (`.github/workflows/uia-survey-windows.yml`,
 run by hand) and prints where they differ; `docs/validation.md` keeps what

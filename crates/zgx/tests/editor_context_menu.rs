@@ -791,3 +791,45 @@ fn a_spellchecked_editor_lets_go_of_its_handlers_as_it_unmounts() {
     ui.prepare_frame();
     assert_eq!(Rc::strong_count(&held), 1, "unmounted, nothing holds it");
 }
+
+#[test]
+fn delete_and_undo_are_offered_where_the_platforms_own_fields_offer_them() {
+    let mut ui = Ui::new(400., 200.);
+    let value = ui.signal("Hello world".to_owned());
+    let (view, _) = mount(&mut ui, text_input("Name", value.clone()));
+    let node = view.find("field").unwrap();
+    let editor = ui.editor(node).unwrap();
+    let field = ui.scene.borrow().bounds(node);
+    let inside = (field.x + 4., field.y + field.height / 2.);
+    editor.set_selection(0, 5);
+    context_click(&mut ui, inside.0, inside.1);
+    if cfg!(target_os = "macos") {
+        // AppKit's NSTextView has neither.
+        assert!(view.find("editor-delete").is_none());
+        assert!(view.find("editor-undo").is_none());
+        return;
+    }
+    // GTK's and Win32's: Delete takes the selection.
+    assert_eq!(view.find("editor-undo").is_some(), cfg!(windows));
+    choose(&mut ui, &view, "editor-delete");
+    assert_eq!(value.get(), " world");
+    context_click(&mut ui, inside.0, inside.1);
+    assert!(!enabled(&ui, &view, "editor-delete"), "nothing selected");
+    if cfg!(windows) {
+        // Win32's EDIT: Undo puts it back, selected as it was.
+        choose(&mut ui, &view, "editor-undo");
+        assert_eq!(value.get(), "Hello world");
+        assert_eq!(editor.selection(), (0, 5));
+        context_click(&mut ui, inside.0, inside.1);
+        assert!(!enabled(&ui, &view, "editor-undo"), "nothing more to undo");
+    }
+
+    let mut ui = Ui::new(400., 200.);
+    let value = ui.signal("fixed".to_owned());
+    let (view, _) = mount(&mut ui, text_input("Fixed", value).read_only(true));
+    let node = view.find("field").unwrap();
+    ui.editor(node).unwrap().select_all();
+    let field = ui.scene.borrow().bounds(node);
+    context_click(&mut ui, field.x + 4., field.y + field.height / 2.);
+    assert!(!enabled(&ui, &view, "editor-delete"), "read-only");
+}
