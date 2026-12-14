@@ -1830,6 +1830,11 @@ fn apply_resolved(
         } else {
             style.layout_options = Some(resolved_options.clone());
         }
+        // Its own styles giving it a ratio: the size it was made with on
+        // the axis they leave unset gives way to it (`ratio_sizes`).
+        if resolved_options.aspect_ratio.is_some() {
+            ratio_sizes(resolved, &mut style);
+        }
     }
     macro_rules! field { ($($field:ident),* $(,)?) => { $(if let Some(value) = Option::from(resolved.$field) { style.$field = value; })* }; }
     let rare = resolved.rare();
@@ -1896,16 +1901,8 @@ fn apply_resolved(
     if let Some(padding) = resolved.padding {
         style.padding_edges = Some(padding);
     }
-    if let Some((width, height)) = intrinsic_size {
-        let padding = style
-            .padding_edges
-            .unwrap_or(crate::scene::Insets::all(style.padding));
-        if resolved.width.is_none() && resolved.width_percent.is_none() {
-            style.width = Some(width + padding.left.max(0.) + padding.right.max(0.));
-        }
-        if resolved.height.is_none() && resolved.height_percent.is_none() {
-            style.height = Some(height + padding.top.max(0.) + padding.bottom.max(0.));
-        }
+    if let Some(size) = intrinsic_size {
+        intrinsic_sizes(resolved, &mut style, size);
     }
 
     let mut content_options = crate::layout::LayoutOptions::default();
@@ -2141,6 +2138,58 @@ fn apply_resolved(
         }
     }
     style
+}
+/// A box its own styles give a ratio (CSS `aspect-ratio`) and a size on
+/// one axis alone: its size on the other follows from the ratio, not from
+/// what it holds (an image's pixels) or a default it was made with (an
+/// SVG's 24 points), as CSS's ratio overrides a replaced box's natural one.
+#[cold]
+#[inline(never)]
+fn ratio_sizes(resolved: &Styles, style: &mut crate::scene::Style) {
+    let usable = style
+        .layout_options
+        .as_deref()
+        .and_then(|options| options.aspect_ratio)
+        .is_some_and(|ratio| ratio.is_finite() && ratio > 0.);
+    if !usable {
+        return;
+    }
+    let wide = resolved.width.is_some() || resolved.width_percent.is_some();
+    let tall = resolved.height.is_some() || resolved.height_percent.is_some();
+    if wide && !tall {
+        (style.height, style.height_percent) = (None, None);
+        style.intrinsic_height = false;
+    } else if tall && !wide {
+        (style.width, style.width_percent) = (None, None);
+        style.intrinsic_width = false;
+    }
+}
+/// The size of what a box holds (an image's pixels, `size`) as its own on
+/// each axis its styles leave unsized (around its padding), unless a ratio
+/// of its own gives that one (`ratio_sizes`). Out of line: what most
+/// styles applied hold no such size.
+#[inline(never)]
+fn intrinsic_sizes(
+    resolved: &Styles,
+    style: &mut crate::scene::Style,
+    (width, height): (f32, f32),
+) {
+    let padding = style
+        .padding_edges
+        .unwrap_or(crate::scene::Insets::all(style.padding));
+    if resolved.width.is_none() && resolved.width_percent.is_none() {
+        style.width = Some(width + padding.left.max(0.) + padding.right.max(0.));
+    }
+    if resolved.height.is_none() && resolved.height_percent.is_none() {
+        style.height = Some(height + padding.top.max(0.) + padding.bottom.max(0.));
+    }
+    if resolved
+        .layout_options
+        .as_deref()
+        .is_some_and(|options| options.aspect_ratio.is_some())
+    {
+        ratio_sizes(resolved, style);
+    }
 }
 /// What a style with rare properties sets as it's applied, or clears from
 /// `node` having lost them.

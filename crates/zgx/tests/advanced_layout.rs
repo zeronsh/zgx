@@ -532,3 +532,57 @@ fn an_accepted_grid_span_does_not_panic_in_layout() {
         );
     }
 }
+/// An image or SVG with a ratio of its own (CSS `aspect-ratio`) and a size
+/// on one axis takes the other from the ratio, not from its pixels or its
+/// 24-point default, as Chrome does for an `<img>` with `aspect-ratio`.
+/// Without a ratio, a size on one axis leaves the other as it was.
+#[test]
+fn an_image_or_svg_follows_its_own_ratio() {
+    use std::sync::Arc;
+    let pixels = Arc::new(zgx::image::ImageData::new(40, 20, vec![255u8; 40 * 20 * 4]).unwrap());
+    let artwork = Arc::new(
+        zgx::svg::SvgData::new(
+            &b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 20'><rect width='40' height='20'/></svg>"[..],
+        )
+        .unwrap(),
+    );
+    let mut ui = Ui::new(600., 600.);
+    let view = ui.mount(
+        column()
+            .items_start()
+            .child(image("a", pixels.clone()).id("plain"))
+            .child(image("a", pixels.clone()).id("wide").w(200.))
+            .child(
+                image("a", pixels.clone())
+                    .id("wide_ratio")
+                    .w(200.)
+                    .aspect_ratio(4.),
+            )
+            .child(
+                image("a", pixels.clone())
+                    .id("tall_ratio")
+                    .h(50.)
+                    .aspect_ratio(4.),
+            )
+            .child(svg("s", artwork.clone()).id("svg"))
+            .child(svg("s", artwork.clone()).id("svg_wide").w(200.))
+            .child(
+                svg("s", artwork.clone())
+                    .id("svg_ratio")
+                    .w(200.)
+                    .aspect_ratio(4.),
+            ),
+    );
+    ui.prepare_frame();
+    let size = |id| {
+        let b = bounds(&ui, &view, id);
+        (b.width, b.height)
+    };
+    assert_eq!(size("plain"), (40., 20.));
+    assert_eq!(size("wide"), (200., 20.));
+    assert_eq!(size("wide_ratio"), (200., 50.));
+    assert_eq!(size("tall_ratio"), (200., 50.));
+    assert_eq!(size("svg"), (24., 24.));
+    assert_eq!(size("svg_wide"), (200., 24.));
+    assert_eq!(size("svg_ratio"), (200., 50.));
+}
