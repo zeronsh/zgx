@@ -1338,11 +1338,14 @@ impl Headless {
         let mounted = mounted.iter().rev();
         // An id by the names elements were given, as a Luau test's; else
         // a target.
-        mounted.clone().find_map(|handle| handle.find(target)).or_else(|| {
-            mounted
-                .clone()
-                .find_map(|handle| zgx_script::driver::find(&self.ui, handle, target).ok())
-        })
+        mounted
+            .clone()
+            .find_map(|handle| handle.find(target))
+            .or_else(|| {
+                mounted
+                    .clone()
+                    .find_map(|handle| zgx_script::driver::find(&self.ui, handle, target).ok())
+            })
     }
     /// A person's click at the middle of `node`, then laid out.
     fn click_node(&mut self, node: zgx::scene::NodeId) {
@@ -1399,7 +1402,10 @@ pub unsafe extern "C" fn zgx_headless_click_row(
         return false;
     };
     let rows = zgx_script::driver::rows(&headless.ui.scene.borrow(), list);
-    let Some(row) = (n as usize).checked_sub(1).and_then(|i| rows.get(i).copied()) else {
+    let Some(row) = (n as usize)
+        .checked_sub(1)
+        .and_then(|i| rows.get(i).copied())
+    else {
         return false;
     };
     headless.click_node(row);

@@ -197,7 +197,8 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             // changes (Luau's `label = function() … end`).
             extra::LABEL_FOLLOWED if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f = unsafe { std::mem::transmute::<usize, crate::native::StyleFn>(p.a as usize) };
+                let f =
+                    unsafe { std::mem::transmute::<usize, crate::native::StyleFn>(p.a as usize) };
                 let f = crate::native::called(f, p);
                 view = view.accessible_label_when(move || {
                     let mut out = String::new();
