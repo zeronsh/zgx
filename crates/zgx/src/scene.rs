@@ -20361,6 +20361,20 @@ impl Scene {
             .unwrap_or_else(|| self.snapped_bounds(node, *bounds));
         }
     }
+    /// Node `id`'s own fade (`fade_mask`'s, one it adds) on whole device
+    /// pixels where the walk snaps the boxes it fades, as Chrome lays a mask
+    /// on its box as drawn (at 1.25x, a box laid out from 12.5 pixels fades
+    /// from 13, where it is drawn). Out of line, and only nodes with a fade
+    /// of their own reach it: the walks compile as they did without.
+    #[inline(never)]
+    fn own_fade_snapped(&self, id: NodeId, mask: Option<FadeMask>) -> Option<FadeMask> {
+        match mask {
+            Some((rect, bands)) if self.kept_snaps(id) => {
+                Some((snap_box(rect, self.pixel_scale), bands))
+            }
+            _ => mask,
+        }
+    }
     /// Whether a kept frame's item (`item_in`, `box_in`) is snapped: as
     /// the walk that recorded it was (`walk_snaps`), its ancestors being
     /// the walk's root's.
@@ -21549,7 +21563,7 @@ macro_rules! layer_items_walk_impl {
                 let rounded = inherited.map_or_else(RoundedClip::default, |c| c.rounded);
                 let parent_color = inherited.and_then(|c| c.color);
                 let color = compose_color(parent_color, own_color);
-                let child_mask = fade_mask(mask, clip, &node.style, scene.overflow_of(id, node));
+                let mut child_mask = fade_mask(mask, clip, &node.style, scene.overflow_of(id, node));
                 // A fade of its own: the one it replaces fades its children too.
                 let child_outer_mask = match child_mask != mask {
                     true => mask,
@@ -21557,6 +21571,7 @@ macro_rules! layer_items_walk_impl {
                 };
                 if child_mask != mask {
                     scene.painted_fades.set(true);
+                    child_mask = scene.own_fade_snapped(id, child_mask);
                 }
                 let mut child_rounded = rounded_clip(rounded, node, bounds);
                 // Its clip inset: on its item and descendants here, on the
@@ -21881,12 +21896,15 @@ impl<'a> Iterator for PaintIter<'a> {
         }
         effects.opacity *= parent_opacity;
         let clip = clipped_bounds(Some(parent_clip), bounds, &node.style).unwrap_or(parent_clip);
-        let child_mask = fade_mask(
+        let mut child_mask = fade_mask(
             mask,
             Some(clip),
             &node.style,
             self.scene.overflow_of(id, node),
         );
+        if child_mask != mask {
+            child_mask = self.scene.own_fade_snapped(id, child_mask);
+        }
         let inset = node.clip_inset.as_deref().map(|inset| inset.apply(bounds));
         let clip = match inset {
             Some(inset) => clip.intersection(inset).unwrap_or_default(),
