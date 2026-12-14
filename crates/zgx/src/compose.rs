@@ -410,7 +410,7 @@ pub(crate) fn watch_edges(
 }
 enum Kind {
     Container(Layout),
-    Text(String),
+    Text(crate::TextStr),
     BoundText(Box<dyn FnMut() -> String>),
     RichText(Box<dyn FnMut() -> Vec<crate::compose_rich::TextSpan>>),
     Button,
@@ -1554,7 +1554,7 @@ impl View {
     #[doc(hidden)]
     pub fn filter_text(mut self, f: impl Fn(String) -> String + 'static) -> Self {
         self.kind = match std::mem::replace(&mut self.kind, Kind::Button) {
-            Kind::Text(text) => Kind::BoundText(Box::new(move || f(text.clone()))),
+            Kind::Text(text) => Kind::BoundText(Box::new(move || f(text.as_str().to_owned()))),
             Kind::BoundText(mut text) => Kind::BoundText(Box::new(move || f(text()))),
             kind => kind,
         };
@@ -3382,7 +3382,7 @@ impl CanvasLabels {
                 Some(&node) => {
                     scene.set_text_kind_sharing(
                         node,
-                        text.text.clone(),
+                        text.text.clone().into(),
                         text.color,
                         text.size,
                         &mut shared,
@@ -3391,7 +3391,7 @@ impl CanvasLabels {
                 }
                 None => {
                     let kind = NodeKind::Text {
-                        text: text.text.clone(),
+                        text: text.text.clone().into(),
                         color: text.color,
                         font_size: text.size,
                     };
@@ -3444,7 +3444,7 @@ impl CanvasLabels {
         before: Option<&crate::canvas::CanvasText>,
     ) {
         let kind = NodeKind::Text {
-            text: text.text.clone(),
+            text: text.text.clone().into(),
             color: text.color,
             font_size: text.size,
         };
@@ -3505,7 +3505,7 @@ impl CanvasLabels {
                 continue;
             }
             let kind = NodeKind::Text {
-                text: text.text.clone(),
+                text: text.text.clone().into(),
                 color: text.color,
                 font_size: text.size,
             };
@@ -3966,6 +3966,12 @@ fn list_default_size() -> crate::scene::Style {
 }
 /// A line or paragraph of text, wrapping at its width.
 pub fn text(value: impl Into<String>) -> View {
+    text_str(value.into())
+}
+/// [`text`] from text as a node holds it (a C or script tree's), not
+/// copied into a `String` first.
+#[doc(hidden)]
+pub fn text_str(value: impl Into<crate::TextStr>) -> View {
     View::new(Kind::Text(value.into()))
 }
 /// Text that follows what `compute` reads.
@@ -5033,7 +5039,7 @@ impl<K: Eq + 'static, L: Fn() -> Option<usize>> crate::selection::ListRows for S
 /// it builds when mounted (components, regions) is left out.
 pub(crate) fn view_text(view: &mut View) -> String {
     match &mut view.kind {
-        Kind::Text(text) => return text.clone(),
+        Kind::Text(text) => return text.as_str().to_owned(),
         Kind::BoundText(text) => return text(),
         Kind::RichText(spans) => return spans().iter().map(|span| &*span.text).collect(),
         _ => {}
@@ -9064,7 +9070,7 @@ fn open_element(
             );
             root
         }
-        Kind::Text(text) => ui.label(parent, text, Default::default()),
+        Kind::Text(text) => ui.label_text(parent, text, Default::default()),
         Kind::BoundText(binding) => {
             compute = Some(binding);
             ui.label(parent, "", Default::default())
@@ -10027,10 +10033,22 @@ fn close_element(ui: &mut Ui, opened: Opened) -> NodeId {
             if !ui.scene.borrow().contains(root) {
                 return;
             }
-            ui.scene.borrow_mut().set_text(root, value.as_str());
-            // Only assistive technology reads it: while none does, later.
-            if !ui.defer_label(root) {
-                ui.semantics.borrow_mut().set_label(root, &value);
+            // Only assistive technology reads its name: while none does,
+            // later. Its name is the scene's text, shared.
+            let named = !ui.defer_label(root);
+            let label = {
+                let mut scene = ui.scene.borrow_mut();
+                scene.set_text(root, value.as_str());
+                if !named {
+                    None
+                } else if let NodeKind::Text { text, .. } = scene.kind(root) {
+                    Some(text.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(label) = label {
+                ui.semantics.borrow_mut().set_label_text(root, label);
                 update_button_labels(&ui, root);
             }
         });
@@ -10074,7 +10092,7 @@ fn close_element(ui: &mut Ui, opened: Opened) -> NodeId {
         let mut semantics = ui.semantics.borrow_mut();
         if semantics.get(root).is_some() {
             semantics.update(root, |node| {
-                node.label = label;
+                node.label = label.into();
                 node.named = true;
             });
         } else {
@@ -11834,8 +11852,10 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
                 if !assistive.get() {
                     return;
                 }
+                // The label alone, compared in place: not the node copied
+                // to compare (`update`), as a row's changes every scroll.
                 let label = label();
-                tree.borrow_mut().update(root, |node| node.label = label);
+                tree.borrow_mut().set_label(root, &label);
             });
         }
     }
@@ -11998,11 +12018,11 @@ pub(crate) fn label_from_text(ui: &Ui, id: NodeId) {
             return;
         }
         match scene.kind(id) {
-            NodeKind::Text { text, .. } => text.to_string(),
+            NodeKind::Text { text, .. } => text.clone(),
             _ => return,
         }
     };
-    ui.semantics.borrow_mut().set_label(id, &text);
+    ui.semantics.borrow_mut().set_label_text(id, text);
     update_button_labels(ui, id);
 }
 /// Whether `id`'s content names it, as ARIA names a button, heading, tab,
@@ -12055,7 +12075,7 @@ fn optional_label(
         tree.borrow_mut().update(root, |node| {
             node.named = named;
             if named {
-                node.label = label;
+                node.label = label.into();
             }
         });
         if !named && let Some(ui) = weak.upgrade() {

@@ -1185,7 +1185,7 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
             kind => {
                 let kind = match kind {
                     Kind::Container(layout) => ElementKind::Box(layout),
-                    Kind::Text(text) => ElementKind::Text(text),
+                    Kind::Text(text) => ElementKind::Text(text.into()),
                     Kind::BoundText(text) => ElementKind::BoundText(text),
                     Kind::Button => ElementKind::Button,
                     Kind::Scroll { offset, horizontal } => {
