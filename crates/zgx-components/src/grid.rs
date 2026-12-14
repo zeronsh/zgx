@@ -204,6 +204,26 @@ impl GridSelection {
     pub fn extended_to(&self, row: usize) -> Self {
         Self::span(self.anchor.unwrap_or(row), row)
     }
+    /// With the rows from the anchor to `row` added to those selected, the
+    /// anchor kept: Ctrl+Shift+click, as GTK's, WPF's and Win32's lists.
+    #[doc(hidden)]
+    pub fn extended_adding(&self, row: usize) -> Self {
+        let anchor = self.anchor.unwrap_or(row);
+        let mut ranges = self.ranges.clone();
+        ranges.push((anchor.min(row), anchor.max(row)));
+        ranges.sort_unstable();
+        let mut joined: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for (first, last) in ranges {
+            match joined.last_mut() {
+                Some(previous) if previous.1 + 1 >= first => previous.1 = previous.1.max(last),
+                _ => joined.push((first, last)),
+            }
+        }
+        Self {
+            ranges: joined,
+            anchor: Some(anchor),
+        }
+    }
     /// With `row` added, or taken away if it was selected; it is the anchor.
     pub fn toggled(&self, row: usize) -> Self {
         let mut rows: Vec<(usize, usize)> = Vec::with_capacity(self.ranges.len() + 1);
@@ -443,10 +463,13 @@ impl Grid {
             }));
         });
     }
-    /// Row `row` chosen: alone, extending (Shift) or toggled (⌘, Ctrl).
+    /// Row `row` chosen: alone, extending (Shift), toggled (⌘, Ctrl) or,
+    /// both, the rows from the anchor added.
     fn select(&self, row: usize, extend: bool, toggle: bool) {
         let next = self.selection.with_untracked(|s| {
-            if extend {
+            if extend && toggle {
+                s.extended_adding(row)
+            } else if extend {
                 s.extended_to(row)
             } else if toggle {
                 s.toggled(row)
@@ -952,7 +975,22 @@ fn grid_keys(grid: &Rc<Grid>, cx: &mut EventContext) {
             }
         }
         Key::Space if apart => grid.select(r, false, true),
-        Key::Character(s) if command && s.eq_ignore_ascii_case("a") => {
+        // Space alone chooses the current row off macOS (AppKit's tables
+        // take none): alone on Windows, Shift from the anchor, as WPF's
+        // `ListBox` (`MakeSingleSelection`, `MakeAnchorSelection`); added
+        // or taken away on Linux, as GTK's `listitem.select`.
+        Key::Space if !cfg!(target_os = "macos") && !modifiers.control && !modifiers.alt => {
+            if cfg!(windows) {
+                grid.select(r, modifiers.shift, false);
+            } else {
+                grid.select(r, false, true);
+            }
+        }
+        // Ctrl+A, and off macOS Ctrl+/ too, as GTK's and WPF's lists.
+        Key::Character(s)
+            if command
+                && (s.eq_ignore_ascii_case("a") || s == "/" && !cfg!(target_os = "macos")) =>
+        {
             grid.selection.set(GridSelection::all(rows));
         }
         Key::Character(s) if command && s.eq_ignore_ascii_case("c") => grid.copy(),
@@ -1130,14 +1168,28 @@ fn grid_cell(
             if cx.phase == EventPhase::Capture {
                 return;
             }
-            let InputEvent::PointerDown {
-                button: PointerButton::Primary,
-                ..
-            } = cx.event
-            else {
+            let InputEvent::PointerDown { button, .. } = cx.event else {
                 return;
             };
             let at = GridCell::new(r, press_id.clone());
+            // A secondary press on Windows chooses an unchosen row alone
+            // and keeps a chosen one's selection, as WPF's and Win32's
+            // lists do before their menu; elsewhere it leaves it be.
+            if button == PointerButton::Secondary
+                && cfg!(windows)
+                && press.editing.with_untracked(|e| e.is_none())
+                && cx.pointer_modifiers() == Default::default()
+            {
+                press.header.set(false);
+                press.current.set(Some(at));
+                if !press.selection.with_untracked(|s| s.contains(r)) {
+                    press.select(r, false, false);
+                }
+                return;
+            }
+            if button != PointerButton::Primary {
+                return;
+            }
             // A press in the field editing this cell is the field's; one
             // elsewhere keeps that edit first.
             if press.editing.with_untracked(|e| e.as_ref() == Some(&at)) {

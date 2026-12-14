@@ -322,3 +322,81 @@ fn toggling_a_branch_only_reads_the_children_being_opened() {
     ui.prepare_frame();
     assert!(reads.borrow().is_empty());
 }
+
+#[test]
+fn plus_minus_and_star_open_and_close_off_macos() {
+    let mut f = fixture(3);
+    focus_tree(&mut f);
+    // As GTK's, WPF's and Win32's trees; AppKit's outline takes neither,
+    // and they search there as any letter does.
+    key(&mut f.ui, Key::Character("+".into()));
+    let off_macos = !cfg!(target_os = "macos");
+    assert_eq!(f.open.get().len(), usize::from(off_macos), "+ opens");
+    key(&mut f.ui, Key::Character("-".into()));
+    assert!(f.open.get().is_empty(), "- closes");
+    // * opens all under it on Windows (WPF's ExpandSubtree, Win32's), it
+    // alone on Linux (GTK's expander).
+    key(&mut f.ui, Key::Character("*".into()));
+    let want: &[&str] = if cfg!(windows) {
+        &["a", "a2"]
+    } else if off_macos {
+        &["a"]
+    } else {
+        &[]
+    };
+    assert_eq!(f.open.get(), want);
+    assert_eq!(f.selected.get().as_deref(), Some("a"));
+}
+
+#[test]
+fn page_keys_go_to_the_last_row_showing_then_a_page_on_off_macos() {
+    let mut f = fixture(40);
+    f.open.set(vec!["a".into(), "a2".into()]);
+    f.ui.prepare_frame();
+    focus_tree(&mut f);
+    assert_eq!(f.selected.get().as_deref(), Some("a"));
+    // 400 high: 15 rows of 26 show whole. Rows: Alpha, Apple, Avocado,
+    // then x0, x1, …
+    key(&mut f.ui, Key::PageDown);
+    if cfg!(target_os = "macos") {
+        // AppKit's outline only scrolls.
+        assert_eq!(f.selected.get().as_deref(), Some("a"));
+        return;
+    }
+    assert_eq!(
+        f.selected.get().as_deref(),
+        Some("x11"),
+        "the last whole row"
+    );
+    key(&mut f.ui, Key::PageDown);
+    assert_eq!(f.selected.get().as_deref(), Some("x25"), "then a page on");
+    key(&mut f.ui, Key::PageUp);
+    assert_eq!(
+        f.selected.get().as_deref(),
+        Some("x11"),
+        "the first whole row"
+    );
+    key(&mut f.ui, Key::PageUp);
+    assert_eq!(f.selected.get().as_deref(), Some("a"));
+}
+
+#[test]
+fn one_letter_again_goes_through_the_items_it_starts() {
+    let mut f = fixture(3);
+    f.open.set(vec!["a".into()]);
+    f.ui.prepare_frame();
+    focus_tree(&mut f);
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        key(&mut f.ui, Key::Character("a".into()));
+        seen.push(f.selected.get().unwrap());
+    }
+    assert_eq!(seen, ["a1", "a2", "a", "a1"]);
+    // Two letters still search for both: "a" goes on to Avocado, "ap"
+    // back to Apple.
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    key(&mut f.ui, Key::Character("a".into()));
+    assert_eq!(f.selected.get().as_deref(), Some("a2"));
+    key(&mut f.ui, Key::Character("p".into()));
+    assert_eq!(f.selected.get().as_deref(), Some("a1"));
+}

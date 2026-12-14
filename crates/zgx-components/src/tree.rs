@@ -283,6 +283,27 @@ impl TreeBranches {
     }
 }
 
+/// `id` and every item under it whose children are there now, added to
+/// `open`: a subtree opened (WPF's `ExpandSubtree`); one still loading
+/// opens alone. At most a few thousand, as a huge tree is never opened
+/// whole by one key.
+fn open_all(children: &dyn Fn(Option<&str>) -> TreeChildren, id: &str, open: &mut Vec<String>) {
+    let mut pending = vec![id.to_owned()];
+    let mut budget = 4096_usize;
+    while let Some(id) = pending.pop() {
+        if !open.contains(&id) {
+            open.push(id.clone());
+        }
+        budget = budget.saturating_sub(1);
+        if budget == 0 {
+            break;
+        }
+        if let TreeChildren::Ready(items) = children(Some(&id)) {
+            pending.extend(items.into_iter().filter(|i| i.parent).map(|i| i.id).rev());
+        }
+    }
+}
+
 /// A row's height, and how far each level indents.
 const ROW: f32 = 26.;
 const INDENT: f32 = 16.;
@@ -290,6 +311,8 @@ const INDENT: f32 = 16.;
 enum TreeAction {
     Select(String),
     SetOpen(String, bool),
+    /// It and every item under it opened (`*` on Windows).
+    OpenAll(String),
     Activate(String),
     Keep,
 }
@@ -302,6 +325,7 @@ impl TreeRows {
         direction: Direction,
         search: &RefCell<(String, Instant)>,
         typeahead: bool,
+        view: (f32, f32),
     ) -> Option<TreeAction> {
         let rows = &self.rows;
         if rows.is_empty() {
@@ -320,6 +344,48 @@ impl TreeRows {
             Key::ArrowUp => select(at.map_or(0, |i| i.saturating_sub(1))),
             Key::Home => select(0),
             Key::End => select(rows.len() - 1),
+            // A page off macOS, as Win32's, WPF's and GTK's trees and zgx's
+            // lists: first to the last (first) row showing whole, then on
+            // by what shows less one. AppKit's outline only scrolls.
+            Key::PageDown | Key::PageUp if !cfg!(target_os = "macos") => {
+                let (offset, height) = view;
+                let whole = ((height / ROW).floor() as usize).max(1);
+                let first = ((offset / ROW).ceil() as usize).min(rows.len() - 1);
+                let last = (first + whole - 1).min(rows.len() - 1);
+                let i = at.unwrap_or(first);
+                select(if *key == Key::PageDown {
+                    if i < last {
+                        last
+                    } else {
+                        (i + whole - 1).min(rows.len() - 1)
+                    }
+                } else if i > first {
+                    first
+                } else {
+                    i.saturating_sub(whole - 1)
+                })
+            }
+            // + opens, - closes, as GTK's, WPF's and Win32's trees (AppKit's
+            // outline takes neither); * opens all under it on Windows, as
+            // WPF's `ExpandSubtree` and Win32's, and it alone on Linux, as
+            // GTK's `listitem.expand`.
+            Key::Character(c)
+                if !cfg!(target_os = "macos")
+                    && typeahead
+                    && matches!(c.as_str(), "+" | "-" | "*") =>
+            {
+                match current {
+                    Some(r) if r.item.parent => {
+                        let id = r.item.id.clone();
+                        match c.as_str() {
+                            "-" => TreeAction::SetOpen(id, false),
+                            "*" if cfg!(windows) => TreeAction::OpenAll(id),
+                            _ => TreeAction::SetOpen(id, true),
+                        }
+                    }
+                    _ => TreeAction::Keep,
+                }
+            }
             k if *k == open => match current {
                 Some(r) if r.item.parent && !r.open => TreeAction::SetOpen(r.item.id.clone(), true),
                 Some(r) if r.item.parent => at
@@ -349,13 +415,23 @@ impl TreeRows {
                 }
                 search.0.push_str(&typed.to_lowercase());
                 search.1 = now;
-                let start = at.map_or(0, |i| i + usize::from(search.0.chars().count() == 1));
+                // One letter again and again goes through its items, as
+                // zgx's lists and Win32's and AppKit's do.
+                let mut letters = search.0.chars();
+                let first = letters.next();
+                let cycling = letters.all(|c| Some(c) == first);
+                let prefix = if cycling {
+                    first.map(String::from).unwrap_or_default()
+                } else {
+                    search.0.clone()
+                };
+                let start = at.map_or(0, |i| i + usize::from(cycling));
                 let n = rows.len();
                 (0..n)
                     .map(|i| (start + i) % n)
                     .find(|&i| {
                         let row = &rows[i];
-                        !row.loading && row.item.label.to_lowercase().starts_with(&search.0)
+                        !row.loading && row.item.label.to_lowercase().starts_with(&prefix)
                     })
                     .map_or(TreeAction::Keep, select)
             }
@@ -619,6 +695,7 @@ pub fn tree(
             }
         };
 
+        let key_offset = offset.clone();
         let (count, keys) = (shown.clone(), shown.clone());
         let list = virtual_list(
             offset,
@@ -642,6 +719,7 @@ pub fn tree(
             activate.clone(),
         );
         let key_tree = tree_node.clone();
+        let (key_open, key_children) = (open.clone(), children.clone());
         div()
             .role(Role::Tree)
             .accessible_label_or(label.clone(), followed.as_ref())
@@ -671,9 +749,22 @@ pub fn tree(
                         scene.borrow().direction(cx.current_target)
                     });
                 let typeahead = !(modifiers.meta || modifiers.control || modifiers.alt);
+                let height = key_tree
+                    .borrow()
+                    .as_ref()
+                    .and_then(|h| h.scene().map(|s| s.borrow().bounds(h.node()).height))
+                    .unwrap_or(0.);
+                let view = (key_offset.with_untracked(|o| *o), height);
                 let action = key_selected.with_untracked(|selected| {
                     key_shown.with_untracked(|shown| {
-                        shown.key_action(key, selected.as_deref(), direction, &search, typeahead)
+                        shown.key_action(
+                            key,
+                            selected.as_deref(),
+                            direction,
+                            &search,
+                            typeahead,
+                            view,
+                        )
                     })
                 });
                 match action {
@@ -681,6 +772,11 @@ pub fn tree(
                         key_selected.set(Some(id));
                     }
                     Some(TreeAction::SetOpen(id, open)) => key_toggle(&id, Some(open)),
+                    Some(TreeAction::OpenAll(id)) => {
+                        let mut list = key_open.with_untracked(Clone::clone);
+                        open_all(&*key_children, &id, &mut list);
+                        key_open.set(list);
+                    }
                     Some(TreeAction::Activate(id)) => key_activate(&id),
                     Some(TreeAction::Keep) => {}
                     None => return,
