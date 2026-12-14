@@ -86,3 +86,59 @@ fn a_colour_strike_is_scaled_to_its_exact_rect() {
         assert!(red, "opaque red throughout at {size} px");
     }
 }
+
+/// The pen after `count` squares (`square`, the character it maps) of
+/// `family` at `size` px.
+fn advanced(family: &str, font: &'static [u8], square: char, size: f32, count: usize) -> f32 {
+    let mut db = fontdb::Database::new();
+    db.load_font_data(font.to_vec());
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+    let mut buffer = Buffer::new(&mut fonts, Metrics::new(size, size * 1.25));
+    buffer.set_size(Some(400.), Some(200.));
+    let text = square.to_string().repeat(count + 1);
+    buffer.set_text(
+        &text,
+        &Attrs::new().family(Family::Name(family)),
+        Shaping::Advanced,
+        None,
+    );
+    buffer.shape_until_scroll(&mut fonts, false);
+    let run = buffer.layout_runs().next().expect("a line");
+    run.glyphs[count].x
+}
+
+/// A face of bitmap strikes alone (Noto Color Emoji's CBDT, no outlines)
+/// advances its glyphs by the strike's widths over its size, as Chrome's
+/// FreeType path does on Linux: Noto's emoji 39.93 px wide at 32 px, not
+/// its `hmtx`'s 39.84, which put every emoji after the first a tenth of a
+/// pixel left of Chrome's. A face with outlines keeps its `hmtx`. Both
+/// fonts are the strike's square, `hmtx` 640 of 1000; ZgxStrikeOnly's strike
+/// says 66 at 100 ppem, and maps it to an emoji, 😀
+/// (`fonts/make_strike_square.py --strike-only`).
+#[test]
+fn a_face_of_strikes_alone_advances_by_its_strike() {
+    for size in [16., 33., 64.] {
+        let only = advanced(
+            "ZgxStrikeOnly",
+            include_bytes!("fonts/ZgxStrikeOnly.ttf"),
+            '\u{1F600}',
+            size,
+            3,
+        );
+        assert!(
+            (only - 3. * 0.66 * size).abs() < 1e-3,
+            "{only} at {size} px: three strike advances"
+        );
+        let square = advanced(
+            "ZgxStrikeSquare",
+            include_bytes!("fonts/ZgxStrikeSquare.ttf"),
+            '\u{E000}',
+            size,
+            3,
+        );
+        assert!(
+            (square - 3. * 0.64 * size).abs() < 1e-3,
+            "{square} at {size} px: three hmtx advances"
+        );
+    }
+}
