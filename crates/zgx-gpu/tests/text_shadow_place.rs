@@ -86,3 +86,35 @@ fn at_a_fractional_scale_a_shadow_moves_from_its_glyphs_pixel() {
         "(align, blur, px right of its glyphs): {off:?}"
     );
 }
+
+/// Chrome 158's shadows on Linux (headless shell, greyscale text, this
+/// test's "Hard"): (scale, x offset, blur, device px right of its glyphs).
+/// A shadow lies its offset times the scale from its glyphs, a fraction of
+/// a pixel included: its glyphs are drawn again at their own quarters.
+const CHROME: [(f32, f32, f32, f32); 12] = [
+    (1.25, 1., 0., 1.269),
+    (1.25, 1., 4., 1.263),
+    (1.25, 3., 0., 3.767),
+    (1.25, 3., 4., 3.754),
+    (1.5, 1., 0., 1.541),
+    (1.5, 1., 4., 1.522),
+    (1.5, 2., 0., 3.040),
+    (1.5, 2., 4., 3.052),
+    (1.5, 3., 0., 4.541),
+    (1.5, 3., 4., 4.522),
+    (2., 1., 0., 2.029),
+    (2., 1., 4., 1.998),
+];
+
+#[test]
+fn a_shadow_lies_a_fraction_of_a_pixel_off_as_chromes() {
+    let off: Vec<_> = CHROME
+        .iter()
+        .map(|&(scale, x, blur, chrome)| {
+            let right = shadow_right(scale, TextAlign::Left, x, blur);
+            (scale, x, blur, right, chrome)
+        })
+        .filter(|&(.., right, chrome)| (right - chrome).abs() > 0.15)
+        .collect();
+    assert!(off.is_empty(), "(scale, x, blur, zgx, Chrome): {off:?}");
+}
