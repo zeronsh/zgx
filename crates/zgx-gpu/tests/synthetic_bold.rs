@@ -3,7 +3,8 @@
 //! size times 1/24 at 9 px to 1/32 at 36, in a line between
 //! (`SkScalerContextRec::useStrokeForFakeBold`), so each stem grows by that
 //! width, half on each side, where it was, and the advances stay. zgx drew
-//! weight 700 there as 400.
+//! weight 700 there as 400. Chrome fills the stroked path with Skia, with
+//! none of font smoothing's thickening, where Core Text draws the regular.
 //!
 //! On Linux, by Blink's rules there (fontconfig's faces: DejaVu Sans, and
 //! Droid Sans Fallback with a regular alone, as CI's image has them): a
@@ -97,21 +98,79 @@ fn bold_of_a_regular_face_is_stroked_as_chrome_strokes_it() {
     assert_eq!(bold.len(), 2, "two stems: {bold:?}");
     // The stroke's width at 16 px at 2x: Skia's at 32 px, the size after
     // the scale, as Blink zooms the font by it (1.05 device pixels; 1.25 at
-    // the size before it).
+    // the size before it). On macOS less the thickening font smoothing gives
+    // the regular, Core Text's drawing (0.0058 of the size in device pixels
+    // each side, for black): Chrome fills the bold's stroked path itself,
+    // with none.
     let size = SIZE * SCALE;
     let t = ((size - 9.) / 27.).clamp(0., 1.);
     let stroke = size * (1. / 24. + t * (1. / 32. - 1. / 24.));
+    let smoothing = if cfg!(target_os = "macos") {
+        2. * 0.0058 * size
+    } else {
+        0.
+    };
+    let wider = stroke - smoothing;
     for ((width, centre), (bold_width, bold_centre)) in regular.iter().zip(&bold) {
         assert!(
-            (bold_width - width - stroke).abs() < 0.1,
+            (bold_width - width - wider).abs() < 0.1,
             "a stem {width:.2} device pixels wide at 400 is {bold_width:.2} at 700, \
-             {stroke:.2} wider in Chrome"
+             {wider:.2} wider in Chrome"
         );
         assert!(
             (bold_centre - centre).abs() < 0.15,
             "centred where it was: {centre:.2} at 400, {bold_centre:.2} at 700"
         );
     }
+}
+
+/// A synthetic bold glyph is filled as Chrome fills it on macOS: Skia's
+/// analytic coverage of its stroked outline (`aaa`), not zeno's, with
+/// neither font smoothing's dilation nor a mask gamma. Chrome 158 drew
+/// Geist Single's "4" at 24 px, 700, at 1x (text_synthetic's "Bold 24")
+/// with 64 along its bar's top row and 192 along its bottom, where the bar
+/// is alone; zeno's were 38 and 186.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_synthetic_bold_glyph_is_filled_as_skia_fills_it() {
+    use cosmic_text::{
+        Attrs, Buffer, CacheKeyFlags, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
+        fontdb,
+    };
+    let mut db = fontdb::Database::new();
+    db.load_font_data(include_bytes!("fonts/GeistSingle-subset.ttf").to_vec());
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+    let mut buffer = Buffer::new(&mut fonts, Metrics::new(24., 32.));
+    buffer.set_size(Some(200.), Some(100.));
+    let attrs = Attrs::new()
+        .family(Family::Name("Geist Single"))
+        .weight(Weight(700));
+    buffer.set_text("4", &attrs, Shaping::Advanced, None);
+    buffer.shape_until_scroll(&mut fonts, false);
+    let run = buffer.layout_runs().next().expect("a line");
+    let mut key = run.glyphs[0].physical((0., 0.), 1.).cache_key;
+    assert!(key.flags.contains(CacheKeyFlags::FAKE_BOLD));
+    // From its unhinted outline, as Chrome strokes Core Text's path.
+    key.flags |= CacheKeyFlags::DISABLE_HINTING;
+    let image = SwashCache::new()
+        .get_image_uncached(&mut fonts, key)
+        .expect("an image");
+    let rows: Vec<&[u8]> = image
+        .data
+        .chunks_exact(image.placement.width as usize)
+        .collect();
+    // The bar: the rows whole across the most columns.
+    let whole = |row: &[u8]| row.iter().filter(|&&a| a == 255).count();
+    let most = rows.iter().map(|row| whole(row)).max().unwrap_or(0);
+    let bar: Vec<usize> = (0..rows.len())
+        .filter(|&y| whole(rows[y]) == most)
+        .collect();
+    let (above, below) = (rows[bar[0] - 1], rows[bar[bar.len() - 1] + 1]);
+    let count = |row: &[u8], a: u8| row.iter().filter(|&&b| b == a).count();
+    assert!(
+        count(above, 64) >= 4 && count(below, 192) >= 8,
+        "the bar's edges are Chrome's 64 and 192: {above:?} above it, {below:?} below"
+    );
 }
 
 /// The families of the installed faces that have `c`.

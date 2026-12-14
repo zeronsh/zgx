@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //
 // zgx: a glyph's coverage as Skia fills it for Chrome's A8 glyph masks on
-// Linux: `SkScalerContext::GenerateImageFromPath` -> `skcpu::Draw::drawPath`
+// Linux, and for synthetic bold's on macOS (the rest Core Text draws there):
+// `SkScalerContext::GenerateImageFromPath` -> `skcpu::Draw::drawPath`
 // -> `SkScan::AntiFillPath` -> `SkScan::AAAFillPath` (analytic anti-aliasing).
 // A port of Skia's src/core/SkScan_AAAPath.cpp, SkAnalyticEdge.{h,cpp},
 // SkEdgeBuilder.cpp (the analytic builder), SkGeometry.cpp (chopping at y

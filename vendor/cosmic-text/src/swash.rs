@@ -217,12 +217,18 @@ fn swash_image(
 
     // zgx: an outline glyph not kept (slanted, of a pixel font, or with
     // outlines not kept) is filled as Skia fills it too, as `Render` would
-    // draw it: slanted after scaling.
-    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    // draw it: slanted after scaling. On macOS only synthetic bold, which
+    // Chrome strokes from Core Text's path and fills with Skia
+    // (`fGenerateImageFromPath`), with no smoothing's dilation and no mask
+    // gamma: its other glyphs are Core Text's drawing.
+    #[cfg(any(
+        target_os = "macos",
+        all(unix, not(target_vendor = "apple"), not(target_os = "android"))
+    ))]
     if !scaler.has_color_outlines()
         && !scaler.has_color_bitmaps()
         && scaler.has_outlines()
-        && smoothing_dilation(cache_key) == 0.
+        && skia_fills(cache_key)
     {
         let mut outline = scaler.scale_outline(cache_key.glyph_id)?;
         // Synthetic bold (`fake_bold`), then synthetic italic, as `Render`
@@ -278,9 +284,27 @@ fn hinted_glyph(cache_key: CacheKey) -> bool {
         .intersects(CacheKeyFlags::DISABLE_HINTING | CacheKeyFlags::FAKE_ITALIC | unhinted)
 }
 
+/// zgx: whether a glyph not kept is filled as Chrome's Skia fills a glyph's
+/// mask (`skia_image`): on macOS a synthetic bold one, elsewhere one not
+/// thickened.
+#[cfg(any(
+    target_os = "macos",
+    all(unix, not(target_vendor = "apple"), not(target_os = "android"))
+))]
+fn skia_fills(cache_key: CacheKey) -> bool {
+    if cfg!(target_os = "macos") {
+        cache_key.flags.contains(CacheKeyFlags::FAKE_BOLD)
+    } else {
+        smoothing_dilation(cache_key) == 0.
+    }
+}
+
 /// zgx: `(points, verbs)` at `offset` filled as Chrome's Skia fills a glyph's
 /// mask (`aaa`).
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(any(
+    target_os = "macos",
+    all(unix, not(target_vendor = "apple"), not(target_os = "android"))
+))]
 fn skia_image((points, verbs): (&[Vector], &[swash::zeno::Verb]), offset: Vector) -> SwashImage {
     let mut image = SwashImage::new();
     (image.placement, image.data) = crate::aaa::skia_glyph_mask(points, verbs, offset);
