@@ -83,6 +83,8 @@ mod strike_scaled;
 mod synthetic_bold;
 #[path = "../synthetic_bold_key.rs"]
 mod synthetic_bold_key;
+#[path = "../tab_stops.rs"]
+mod tab_stops;
 #[path = "../text_scripts.rs"]
 mod text_scripts;
 #[path = "../text_selection.rs"]
