@@ -109,72 +109,101 @@ string_prop :: #force_inline proc(prop: u16, s: string) -> Raw_Prop {
 node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 	b := builder()
 	// A string given to a container is a text child: written first, so
-	// this node's properties stay together. An input takes none.
+	// this node's properties stay together. An input takes none. The
+	// same pass counts the room the rest takes, made once: each written in
+	// place, not appended.
 	words: [16]Node
 	words_len := 0
-	if kind != KIND_TEXT && kind != KIND_INPUT {
-		for arg in args {
-			if s, ok := arg.(string); ok && words_len < len(words) {
-				append(&b.props, string_prop(EXTRA_TEXT, s))
+	room, kid_room := len(own), 0
+	worded := kind != KIND_TEXT && kind != KIND_INPUT
+	for arg in args {
+		switch v in arg {
+		case Prop, Int, Num, Str:
+			room += 1
+		case Group:
+			room += int(v.len)
+		case Node:
+			kid_room += 1
+		case string:
+			if !worded {
+				room += 1
+			} else if words_len < len(words) {
+				append(&b.props, string_prop(EXTRA_TEXT, v))
 				append(&b.nodes, Raw_Node{kind = KIND_TEXT, props = u32(len(b.props) - 1), props_len = 1})
 				words[words_len] = Node(len(b.nodes) - 1)
 				words_len += 1
+				kid_room += 1
 			}
 		}
 	}
-	props := u32(len(b.props))
-	append(&b.props, ..own)
-	kids := u32(len(b.kids))
+	props, kids := len(b.props), len(b.kids)
+	non_zero_resize(&b.props, props + room)
+	non_zero_resize(&b.kids, kids + kid_room)
+	out, kids_out := raw_data(b.props), raw_data(b.kids)
+	at, kid := props, kids
 	flags: u16
 	// An area's own properties (`controls.odin`'s, say): read by its area.
 	for p in own {
+		out[at] = p
+		at += 1
 		if p.prop >= EXTRA_AREA {flags |= NODE_AREA}
 	}
 	next_word := 0
 	for arg in args {
 		switch v in arg {
 		case Prop:
-			append(&b.props, Raw_Prop(v))
+			out[at] = Raw_Prop(v)
+			at += 1
 			// What selectors match: a mount point.
 			if v.prop >= EXTRA_ID && v.prop <= EXTRA_LABEL {flags |= NODE_NAMED}
 			// An area's (`events.odin`'s handlers, say): read by its area.
 			if v.prop >= EXTRA_AREA {flags |= NODE_AREA}
 		case Group:
 			// Interaction styles or a variant: styled apart.
-			append(&b.props, ..b.staged[v.start:v.start + v.len])
 			flags |= NODE_STYLED
-			// A container query's bounds: read by its area.
 			for p in b.staged[v.start:v.start + v.len] {
+				out[at] = p
+				at += 1
+				// A container query's bounds: read by its area.
 				if p.prop >= EXTRA_AREA {flags |= NODE_AREA}
 			}
 		case Node:
-			append(&b.kids, u32(v))
+			kids_out[kid] = u32(v)
+			kid += 1
 		case string:
 			if kind == KIND_TEXT {
-				append(&b.props, string_prop(EXTRA_TEXT, v))
+				out[at] = string_prop(EXTRA_TEXT, v)
+				at += 1
 			} else if next_word < words_len {
-				append(&b.kids, u32(words[next_word]))
+				kids_out[kid] = u32(words[next_word])
+				kid += 1
 				next_word += 1
 			}
 		case Int:
-			append(&b.props, Raw_Prop{prop = EXTRA_TEXT, tag = TAG_STATE_INT, a = u64(uintptr(v))})
+			out[at] = Raw_Prop{prop = EXTRA_TEXT, tag = TAG_STATE_INT, a = u64(uintptr(v))}
+			at += 1
 		case Num:
-			append(&b.props, Raw_Prop{prop = EXTRA_TEXT, tag = TAG_STATE_NUM, a = u64(uintptr(v))})
+			out[at] = Raw_Prop{prop = EXTRA_TEXT, tag = TAG_STATE_NUM, a = u64(uintptr(v))}
+			at += 1
 		case Str:
 			// An input's text; a text's part.
 			prop := EXTRA_INPUT_VALUE if kind == KIND_INPUT else EXTRA_TEXT
-			append(&b.props, Raw_Prop{prop = prop, tag = TAG_STATE_STR, a = u64(uintptr(v))})
+			out[at] = Raw_Prop{prop = prop, tag = TAG_STATE_STR, a = u64(uintptr(v))}
+			at += 1
 		}
 	}
+	// What was counted and not written (an input's strings) given back.
+	(^runtime.Raw_Dynamic_Array)(&b.props).len = at
+	(^runtime.Raw_Dynamic_Array)(&b.kids).len = kid
 	append(
 		&b.nodes,
 		Raw_Node {
 			kind = kind,
 			flags = flags,
-			props = props,
-			props_len = u32(len(b.props)) - props,
-			kids = kids,
-			kids_len = u32(len(b.kids)) - kids,
+			props = u32(props),
+			props_len = u32(at - props),
+			kids = u32(kids),
+			kids_len = u32(kid - kids),
 		},
 	)
 	return Node(len(b.nodes) - 1)

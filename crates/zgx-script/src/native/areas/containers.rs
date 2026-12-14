@@ -375,6 +375,23 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
     })
 }
 
+/// Whether making a node of `kind` read every area property it has: a show
+/// or a switch given only its own (Odin's `ui.show`), which no area's
+/// `apply` reads, so none need be asked (`super::made_whole`).
+pub(super) fn made_whole(kind: u16, own: &[RawProp]) -> bool {
+    let read = |p: &RawProp| match kind {
+        kind::SHOW => (extra::SHOW_WHEN..=extra::SHOW_OTHERWISE).contains(&p.prop),
+        _ => matches!(
+            p.prop,
+            extra::SWITCH_VALUE | extra::SWITCH_CASE | extra::SWITCH_KEEP_FOCUS
+        ),
+    };
+    matches!(kind, kind::SHOW | kind::SWITCH)
+        && own
+            .iter()
+            .all(|p| p.prop < super::first_extra(1) || read(p))
+}
+
 /// `view` given this area's properties among its node's (`own`): each is
 /// read by its kind.
 ///

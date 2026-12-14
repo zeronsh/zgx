@@ -590,6 +590,76 @@ fn an_area_kind_or_property_unknown_is_passed_over() {
     assert!(h.has("inside"));
 }
 
+/// Writes a show's branch: a text, "shown".
+unsafe extern "C" fn shown_branch(data: *mut c_void, _: *mut c_void, _: u64, out: *mut RawTree) {
+    // SAFETY: the test's scratch, alive while the show is.
+    let tree = unsafe { &mut *data.cast::<Tree>() };
+    *tree = Tree::default();
+    tree.node(kind::TEXT, &[str_prop("shown")], &[]);
+    // SAFETY: zgx's to write.
+    unsafe { *out = tree.raw() };
+}
+static SHOW_MOUNTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+unsafe extern "C" fn show_mounted(
+    _: *mut c_void,
+    _: *mut c_void,
+    _: *const areas::events::RawEvent,
+) -> bool {
+    SHOW_MOUNTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    false
+}
+
+/// A show's own properties are read as it is made, and no area is asked
+/// of them again; another area's given it too (a mount handler) is still
+/// applied, as any node's.
+#[test]
+fn a_show_given_another_areas_property_applies_it() {
+    use areas::{containers, events};
+    zgx_c::containers::zgx_area_containers();
+    zgx_c::events::zgx_area_events();
+    let h = Headless::new();
+    // SAFETY: the headless interface's runtime.
+    let on = unsafe { zgx_state_bool_new(h.runtime(), true) };
+    let mut scratch = Box::new(Tree::default());
+    let (branch, mounted): (RowFn, events::EventFn) = (shown_branch, show_mounted);
+    let mut t = Tree::default();
+    let props = [
+        p(
+            containers::extra::SHOW_WHEN,
+            tag::STATE_BOOL,
+            0,
+            on as u64,
+            0,
+            0,
+        ),
+        p(
+            containers::extra::SHOW_THEN,
+            tag::FN,
+            0,
+            branch as *const () as u64,
+            &mut *scratch as *mut Tree as u64,
+            0,
+        ),
+        p(
+            events::extra::ON_MOUNT,
+            tag::FN,
+            0,
+            mounted as *const () as u64,
+            0,
+            0,
+        ),
+    ];
+    let show = t.node(containers::kind::SHOW, &props, &[]);
+    t.node(kind::COLUMN, &[], &[show]);
+    h.mount(&t);
+    assert!(h.has("shown"));
+    assert_eq!(
+        SHOW_MOUNTED.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "its mount handler ran"
+    );
+}
+
 fn bounds(h: &Headless, s: &str, up: u32) -> [f32; 4] {
     let mut out = [0f32; 4];
     // SAFETY: live; four floats.

@@ -1206,7 +1206,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         view = unsafe { with_id(view, own) };
     }
     // After its children: what wraps it (a tooltip) wraps it whole.
-    if raw.flags & flag::AREA != 0 {
+    if raw.flags & flag::AREA != 0 && !areas::made_whole(raw.kind, own) {
         // SAFETY: the caller's.
         view = unsafe { areas::apply(view, own, raw.kind) };
     }
@@ -1476,8 +1476,9 @@ unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
     let mut whole: smallvec::SmallVec<[(Prop, Lit); 4]> = smallvec::SmallVec::new();
     let mut shaped = false;
     let mut lits: Vec<(Prop, Lit)> = Vec::new();
-    let mut followed: Vec<Followed> = Vec::new();
-    let mut slots: [Vec<(Prop, Lit)>; 4] = Default::default();
+    // Few at most: kept where they are, not allocated each.
+    let mut followed: Followeds = Followeds::new();
+    let mut slots: [Slot; 4] = Default::default();
     let mut menu: Vec<(Prop, Lit)> = Vec::new();
     let mut recipe: Option<Rc<Recipe>> = None;
     let mut picks: smallvec::SmallVec<[(usize, Pick); 4]> = smallvec::SmallVec::new();
@@ -1578,7 +1579,7 @@ unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
         let slots = std::array::from_fn(|slot| {
             let mut merged = layer.interaction[slot].clone();
             over(&mut merged, &slots[slot]);
-            merged
+            Slot::from_vec(merged)
         });
         return following_in(interactions(view, slots), following);
     }
@@ -1682,14 +1683,18 @@ impl Followed {
         })
     }
 }
+/// What an element's styles follow: one or two (a row's reactive style).
+type Followeds = smallvec::SmallVec<[Followed; 2]>;
+/// An interaction state's styles: a background or two (`hover = { bg }`).
+type Slot = smallvec::SmallVec<[(Prop, Lit); 2]>;
 /// A node's followed styles, and the literal ones they set together with
 /// (a transform's parts, corners: each set whole).
 struct Following {
     fixed: Vec<(Prop, Lit)>,
-    followed: Vec<Followed>,
+    followed: Followeds,
 }
 impl Following {
-    fn new(followed: Vec<Followed>, lits: &[(Prop, Lit)]) -> Rc<Self> {
+    fn new(followed: Followeds, lits: &[(Prop, Lit)]) -> Rc<Self> {
         let whole = |prop: Prop| is_transform(prop) || is_corner(prop);
         let joined = followed.iter().any(|f| match f {
             Followed::Num(p, _)
@@ -1724,7 +1729,7 @@ fn following_in(view: View, following: Option<Rc<Following>>) -> View {
 }
 
 /// The hover, press, focus and disabled styles, each where it sets any.
-fn interactions(mut view: View, slots: [Vec<(Prop, Lit)>; 4]) -> View {
+fn interactions(mut view: View, slots: [Slot; 4]) -> View {
     for (at, lits) in slots.into_iter().enumerate() {
         if lits.is_empty() {
             continue;
