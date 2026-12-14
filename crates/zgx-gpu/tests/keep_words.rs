@@ -2,7 +2,6 @@
 //! `overflow-wrap: normal`) breaks only between words: a word wider than
 //! its line runs out of it, as Chrome draws it. zgx broke it between its
 //! graphemes, as it still does by default (`overflow-wrap: anywhere`).
-use std::sync::Arc;
 use zgx::text_layout::{FontFamily, FontFeatures, FontStyle};
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -16,7 +15,7 @@ fn a_word_wider_than_its_line_runs_out_of_it_whole() {
         .install(&mut gpu.text_system().borrow_mut());
     let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
     let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
-    let text: Arc<str> = "Pneumonoultramicroscopicsilicovolcanoconiosis is long".into();
+    let text: zgx::TextStr = "Pneumonoultramicroscopicsilicovolcanoconiosis is long".into();
     let word = text.split(' ').next().unwrap().chars().count();
     for keep_words in [true, false] {
         let font = FontStyle {
