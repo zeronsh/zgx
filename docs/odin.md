@@ -177,6 +177,12 @@ What's the same:
   Luau's virtual list: rows are made as they come into view, keyed rows
   keep their elements as their items move. `ui.each` builds every row, for
   short lists.
+- **Choices.** `ui.show(cond, then, otherwise, data)` takes a `Bool`
+  state, or a proc read as Luau's `ui.show(function() … end, …)` is (made
+  again as what it reads changes, and only a turned result builds the
+  other branch): `ui.show(proc(p: ^Paper) -> bool {return ui.get(renaming)
+  == p.id}, title_input, title_text, p)` is a row's own test with no state
+  made for it, as cheap as Rust's `switch_or_none`.
 - **Handlers** are Odin procs, with a value or a pointer to pass them
   (`ui.on_click(add_one, count)`, `ui.on_click(open, &item)`). A
   component's procs (a tree's, a data grid's, a calendar's, a time field's
