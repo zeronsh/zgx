@@ -2,7 +2,8 @@
 //! accessibility probe that reads both through AT-SPI and Orca
 //! (`scripts/atspi_text_smoke.py`). Each field's text prints as it changes
 //! (`FIELD …`). Beside them a list of rows and a scrolled area, as a
-//! GtkListView and a GtkScrolledWindow (`scripts/atspi_text_survey.py`).
+//! GtkListView and a GtkScrolledWindow (`scripts/atspi_text_survey.py`),
+//! a list to type into and remove rows from, and one choosing several rows.
 //! Run: cargo run -p zgx-desktop --example atspi_text
 use std::time::Duration;
 use zgx::{compose::prelude::*, rich_text::Decoration, semantics::Role};
@@ -12,6 +13,40 @@ use zgx_components::{
 use zgx_desktop::{Application, WindowOptions};
 
 const ENTRY: &str = "Hello world. Second sentence here.";
+/// The rows of the lists typed into and chosen from by several: names whose
+/// first letters repeat, for type-ahead's search.
+const FRUITS: [&str; 30] = [
+    "Apple",
+    "Apricot",
+    "Avocado",
+    "Banana",
+    "Blackberry",
+    "Blueberry",
+    "Cherry",
+    "Coconut",
+    "Cranberry",
+    "Date",
+    "Dragonfruit",
+    "Elderberry",
+    "Fig",
+    "Grape",
+    "Guava",
+    "Kiwi",
+    "Lemon",
+    "Lime",
+    "Mango",
+    "Melon",
+    "Nectarine",
+    "Orange",
+    "Papaya",
+    "Peach",
+    "Pear",
+    "Plum",
+    "Quince",
+    "Raspberry",
+    "Strawberry",
+    "Watermelon",
+];
 const TEXT_VIEW: &str =
     "First line of text.\nSecond line, which is a little longer than the first.\nThird.";
 
@@ -21,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .window(WindowOptions {
             title: "zgx text survey".into(),
             width: 900.,
-            height: 720.,
+            height: 760.,
             ..Default::default()
         })
         .run(move |cx| {
@@ -41,6 +76,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let printed = (entry.clone(), view.clone(), password.clone(), typed.clone());
             let (list_offset, scrolled_offset) = (cx.ui.signal(0_f32), cx.ui.signal(0_f32));
             let row_chosen = cx.ui.signal(0_usize);
+            let fruits = cx.ui.signal(FRUITS.to_vec());
+            let (fruit_offset, fruit_chosen) = (cx.ui.signal(0_f32), cx.ui.signal(""));
+            let multi_selection = cx.ui.signal(zgx_components::GridSelection::default());
             let controls = column()
                 .w(460.)
                 .h_full()
@@ -183,12 +221,69 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .w(200.)
                 .h(120.)
                 .children((1..=12).map(|line| text(format!("Line {line}"))));
+            // A list of names to type into and take rows from: type-ahead
+            // finds a row by its first letters, Delete removes the row.
+            let (count, named) = (fruits.clone(), fruits.clone());
+            let fruit_list = virtual_list(
+                fruit_offset,
+                28.,
+                2,
+                move || count.with(Vec::len),
+                move |index| named.with(|f| f[index]),
+                move |_, name, _| {
+                    let (shown, chosen, fruits) =
+                        (fruit_chosen.clone(), fruit_chosen.clone(), fruits.clone());
+                    div()
+                        .h(28.)
+                        .px(8.)
+                        .role(Role::ListItem)
+                        .accessible_label(name)
+                        .focusable(true)
+                        .selected_when(move || shown.get() == name)
+                        .on_event(move |cx| match &cx.event {
+                            zgx::input::InputEvent::Focus => {
+                                chosen.set(name);
+                            }
+                            zgx::input::InputEvent::KeyDown {
+                                key: zgx::input::Key::Delete,
+                                ..
+                            } => {
+                                fruits.update(|f| f.retain(|n| *n != name));
+                                println!("REMOVED {name}");
+                            }
+                            _ => {}
+                        })
+                        .child(name)
+                },
+            )
+            .keyboard_navigation(true)
+            .accessible_label("Survey fruits")
+            .w(200.)
+            .h(168.);
+            // Rows chosen several at a time: Shift extends, Control (Command)
+            // adds.
+            let multi = zgx_components::data_grid(
+                "Survey multi",
+                cx.ui.signal(vec![zgx_components::GridColumn::new(
+                    "fruit", "Fruit", 180.,
+                )]),
+                cx.ui.signal(None),
+                cx.ui.signal(None),
+                zgx_components::GridSource::new(|| FRUITS.len(), |row, _| FRUITS[row].to_owned())
+                    .selection(multi_selection),
+            )
+            .w(200.)
+            .h(168.);
             let root = cx.render(
-                row()
-                    .w_full()
-                    .h_full()
-                    .child(controls)
-                    .child(column().p(16.).gap(16.).child(list).child(scrolled)),
+                row().w_full().h_full().child(controls).child(
+                    column()
+                        .p(16.)
+                        .gap(16.)
+                        .child(list)
+                        .child(scrolled)
+                        .child(fruit_list)
+                        .child(multi),
+                ),
             );
             cx.ui.bind(root.node(), move || {
                 println!(
