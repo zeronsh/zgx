@@ -28,6 +28,7 @@ use zgx::{
     reactive::{Runtime, Signal},
     scene::Color,
 };
+use zgx_script::native::areas::reactive::hosted;
 use zgx_video::{
     Composition, Film, Format, Progress, RenderOptions, Report, ScriptStage, Stage, StageOptions,
     Ticks, Timing,
@@ -356,7 +357,7 @@ pub unsafe extern "C" fn zgx_video_render_view(
         video::render_view(
             &c,
             &o,
-            move |clock| built(build, data, user, held, clock),
+            move |clock| hosted(built(build, data, user, held, clock)),
             heard(progress, data, user),
         )
     });
@@ -565,7 +566,9 @@ pub type StageFn = unsafe extern "C" fn(
 ) -> *mut View;
 /// `build`'s view on a stage of its own, mounted, laid out and standing at
 /// frame 0; null, and why to `error`, if it couldn't be. The thread's clock
-/// is the stage's while it lives: one stage a thread at a time.
+/// is the stage's while it lives: one stage a thread at a time. Its view is
+/// the interface shown (`ui.animate` animates its named elements) until it
+/// goes, and the app's again after.
 ///
 /// # Safety
 /// `options` points to one whose fonts are live for the call; `build` is
@@ -609,7 +612,7 @@ pub unsafe extern "C" fn zgx_video_stage_new(
         let at: *const Runtime = &*kept;
         runtime = Some(kept);
         // SAFETY: the caller's.
-        Ok(unsafe { take_view(build(data, user, at)) })
+        Ok(hosted(unsafe { take_view(build(data, user, at)) }))
     });
     match (made, runtime) {
         (Ok(stage), Some(runtime)) => Box::into_raw(Box::new(VideoStage {
@@ -800,7 +803,7 @@ pub unsafe extern "C" fn zgx_video_film_new(
             Color(0, 0, 0, 255)
         };
         video::film(&c, &o, background, move |clock| {
-            built(build, data, user, held, clock)
+            hosted(built(build, data, user, held, clock))
         })
     });
     match made {
