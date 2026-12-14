@@ -953,6 +953,10 @@ impl Plain<'_> {
                     }
                     // Texts, lists' settings and what selectors match: read apart.
                     0xF000.. => {}
+                    // The commonest literals (a row's sizes, spacing and
+                    // colours), written as a Rust app's builder writes them,
+                    // where `lit` and `apply` would make a `Lit` and match it.
+                    prop if direct(view.styles_mut(), prop, p) => {}
                     prop => {
                         if let (Some(&prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
                             if is_transform(prop) {
@@ -1694,6 +1698,33 @@ fn interactions(mut view: View, slots: [Vec<(Prop, Lit)>; 4]) -> View {
     view
 }
 
+/// Writes `p` if it is a number, a colour or a `true` of one of the
+/// commonest styles, as [`apply`] would write its [`Lit`]: whether it did.
+#[inline(always)]
+fn direct(s: &mut zgx::style::Styles, prop: u16, p: &RawProp) -> bool {
+    let n = || f64::from_bits(p.a) as f32;
+    let color = || {
+        let [r, g, b, a] = p.word.to_be_bytes();
+        Color(r, g, b, a)
+    };
+    match (p.tag, Prop::ALL.get(usize::from(prop))) {
+        (tag::NUM, Some(Prop::W)) => _ = s.w(n()),
+        (tag::NUM, Some(Prop::H)) => _ = s.h(n()),
+        (tag::NUM, Some(Prop::P)) => _ = s.p(n()),
+        (tag::NUM, Some(Prop::Px)) => _ = s.px(n()),
+        (tag::NUM, Some(Prop::Py)) => _ = s.py(n()),
+        (tag::NUM, Some(Prop::Gap)) => _ = s.gap(n()),
+        (tag::NUM, Some(Prop::TextSize)) => _ = s.text_size(n()),
+        (tag::NUM, Some(Prop::LineHeight)) => _ = s.line_height(n()),
+        (tag::COLOR, Some(Prop::Bg)) => _ = s.bg(color()),
+        (tag::COLOR, Some(Prop::TextColor)) => _ = s.text_color(color()),
+        (tag::BOOL, Some(Prop::WFull)) if p.word != 0 => _ = s.w_full(),
+        (tag::BOOL, Some(Prop::HFull)) if p.word != 0 => _ = s.h_full(),
+        _ => return false,
+    }
+    true
+}
+
 pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
     Some(match p.tag {
         tag::NUM => Lit::Num(f64::from_bits(p.a) as f32),
@@ -2324,6 +2355,53 @@ impl Rows {
 #[cfg(test)]
 mod tests {
     use super::utf8;
+
+    /// What `direct` writes is what `lit` and `apply` write, for every
+    /// style and tag, and it writes nothing else: a `false` it leaves to
+    /// them, as it does every other style.
+    #[test]
+    fn a_direct_style_is_written_as_apply_writes_it() {
+        use super::{Prop, RawProp, apply, direct, lit, tag};
+        use zgx::style::Styles;
+        let mut took = 0;
+        for (at, prop) in Prop::ALL.iter().enumerate() {
+            for (tag, word, a) in [
+                (tag::NUM, 0, 12.5_f64.to_bits()),
+                (tag::COLOR, 0x1a2b3c4d, 0),
+                (tag::BOOL, 1, 0),
+                (tag::BOOL, 0, 0),
+            ] {
+                let p = RawProp {
+                    prop: at as u16,
+                    tag,
+                    slot: 0,
+                    word,
+                    a,
+                    b: 0,
+                    c: 0,
+                };
+                let mut written = Styles::default();
+                if !direct(&mut written, p.prop, &p) {
+                    continue;
+                }
+                took += 1;
+                let mut applied = Styles::default();
+                let lit = lit(&p).expect("a literal");
+                apply(&mut applied, *prop, &lit);
+                assert!(
+                    written == applied,
+                    "{} (tag {tag}, word {word})",
+                    prop.name()
+                );
+                assert!(
+                    written != Styles::default(),
+                    "{} wrote nothing",
+                    prop.name()
+                );
+            }
+        }
+        assert_eq!(took, 12);
+    }
 
     /// Every length a word read handles apart (under four, under eight,
     /// a vector's worth and its remainder), with a non-ASCII byte at each
