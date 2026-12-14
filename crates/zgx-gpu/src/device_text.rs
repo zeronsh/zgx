@@ -27,7 +27,7 @@ pub(crate) struct DeviceTexts {
 #[derive(Clone, PartialEq)]
 pub(crate) struct DeviceText {
     id: NodeId,
-    text: Arc<str>,
+    text: zgx::TextStr,
     color: Color,
     size: f32,
     font: zgx::text_layout::FontStyle,

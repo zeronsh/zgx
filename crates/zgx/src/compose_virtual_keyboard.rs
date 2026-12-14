@@ -129,7 +129,7 @@ impl Navigation {
                                 .or_else(|| {
                                     let (_, _, item) =
                                         rows.visible.iter().find(|(i, ..)| *i == index)?;
-                                    Some(semantics.get(*item)?.label.clone())
+                                    Some(semantics.get(*item)?.label.as_str().to_owned())
                                 })
                         });
                     match found {

@@ -8793,7 +8793,7 @@ impl FromLua for ComputedText {
 
 fn render_text(text: &Text, vm: &Vm) -> String {
     match text {
-        Text::Literal(s) => s.clone(),
+        Text::Literal(s) => s.as_str().to_owned(),
         Text::Template(segments) => {
             let mut out = String::new();
             for segment in segments {
@@ -8828,6 +8828,13 @@ fn render_text(text: &Text, vm: &Vm) -> String {
         Text::Computed(Computed::Message(message)) => message_text(message),
     }
 }
+/// [`render_text`] for a span: a literal's own text, shared, not copied.
+fn span_text(text: &Text, vm: &Vm) -> std::sync::Arc<str> {
+    match text {
+        Text::Literal(s) => s.clone().into(),
+        text => render_text(text, vm).into(),
+    }
+}
 /// A message's text now: kept out of `render_text`, whose script texts
 /// re-render on every change.
 #[inline(never)]
@@ -8852,7 +8859,7 @@ fn copy_text(text: &Text) -> Text {
 }
 fn lower_text(text: &Text, vm: &Rc<Vm>) -> View {
     match text {
-        Text::Literal(s) => zgx::compose::text(s.clone()),
+        Text::Literal(s) => zgx::compose::text_str(s.clone()),
         Text::Template(segments) => {
             let segments: Vec<_> = segments
                 .iter()
@@ -10562,7 +10569,7 @@ fn lower_rich(spans: &[Span], vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
                         None => d,
                     }
                 };
-                let mut out: TextSpan = text_span(render_text(&span.text, &vm));
+                let mut out: TextSpan = text_span(span_text(&span.text, &vm));
                 if let Some(c) = color {
                     out = out.text_color(c);
                 }
