@@ -201,7 +201,7 @@ fn up_from_the_first_row_reaches_the_header_which_sorts_moves_and_resizes() {
             descending: false
         })
     );
-    key(&mut f.ui, Key::Character(" ".into()));
+    key(&mut f.ui, Key::Space);
     assert!(f.sort.get().unwrap().descending, "then descending");
     key(&mut f.ui, Key::Enter);
     assert_eq!(f.sort.get(), None, "then none");
@@ -587,12 +587,12 @@ fn ctrl_moves_the_current_row_alone_and_space_then_chooses_it_off_macos() {
         "Ctrl+Down: the current row alone"
     );
     key_with(&mut ui, Key::ArrowDown, ctrl);
-    key_with(&mut ui, Key::Character(" ".into()), ctrl);
+    key_with(&mut ui, Key::Space, ctrl);
     assert_eq!(rows(&selection.get()), [0, 2], "Ctrl+Space adds it");
     key_with(&mut ui, Key::ArrowUp, ctrl);
-    key_with(&mut ui, Key::Character(" ".into()), ctrl);
+    key_with(&mut ui, Key::Space, ctrl);
     assert_eq!(rows(&selection.get()), [0, 1, 2]);
-    key_with(&mut ui, Key::Character(" ".into()), ctrl);
+    key_with(&mut ui, Key::Space, ctrl);
     assert_eq!(rows(&selection.get()), [0, 2], "and takes it away");
     key_with(&mut ui, Key::ArrowDown, shift);
     assert_eq!(rows(&selection.get()), [1, 2], "Shift: from the anchor");

@@ -889,7 +889,7 @@ fn grid_keys(grid: &Rc<Grid>, cx: &mut EventContext) {
                 grid.header.set(false);
             }
             Key::Enter => grid.cycle_sort(&at.column),
-            Key::Character(s) if s == " " => grid.cycle_sort(&at.column),
+            Key::Space => grid.cycle_sort(&at.column),
             _ => return,
         }
         cx.prevent_default();
@@ -951,7 +951,7 @@ fn grid_keys(grid: &Rc<Grid>, cx: &mut EventContext) {
                 edit(at.row, &at.column, String::new());
             }
         }
-        Key::Character(s) if apart && s == " " => grid.select(r, false, true),
+        Key::Space if apart => grid.select(r, false, true),
         Key::Character(s) if command && s.eq_ignore_ascii_case("a") => {
             grid.selection.set(GridSelection::all(rows));
         }
