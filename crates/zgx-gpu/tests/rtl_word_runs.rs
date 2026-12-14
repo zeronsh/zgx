@@ -2,7 +2,6 @@
 //! lacks in the next family) keeps its visual order: the "." at the word's
 //! left, where Chrome draws it. zgx laid the faces' runs left to right, the
 //! "." between the word and the one before it.
-use std::sync::Arc;
 use zgx::text_layout::{FontFamily, FontStyle};
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -24,7 +23,7 @@ fn a_right_to_left_words_runs_keep_its_order() {
         fallbacks: [FontFamily::Named("Geist".into())].into(),
         ..Default::default()
     };
-    let text: Arc<str> = "שלום שלום.".into();
+    let text: zgx::TextStr = "שלום שלום.".into();
     let (places, ..) = zgx_gpu::plain_glyph_places(
         &mut fonts, &mut cache, &text, 16., &font, 1_000., 100., 1., 0.,
     )
