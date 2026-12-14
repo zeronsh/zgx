@@ -98,15 +98,41 @@ float sigma(Blur b, float2 p)
     if ((b.effect.y <= 0.0)) {
         return b.effect.z;
     }
-    float2 d = min((p - b.bounds.xy), ((b.bounds.xy + b.bounds.zw) - p));
-    float t = clamp((min(d.x, d.y) / b.effect.y), 0.0, 1.0);
-    return ((b.effect.z * t) * t);
+    float2 d_1 = min((p - b.bounds.xy), ((b.bounds.xy + b.bounds.zw) - p));
+    float t_2 = clamp((min(d_1.x, d_1.y) / b.effect.y), 0.0, 1.0);
+    return ((b.effect.z * t_2) * t_2);
 }
 
 int2 mirrored(int2 x, int2 lo, int2 hi)
 {
     int2 m = ((x < lo) ? asint(asuint(asint(asuint(asint(asuint(int(2)) * asuint(lo))) - asuint((int(1)).xx))) - asuint(x)) : x);
     return clamp(((m >= hi) ? asint(asuint(asint(asuint(asint(asuint(int(2)) * asuint(hi))) - asuint((int(1)).xx))) - asuint(m)) : m), lo, asint(asuint(hi) - asuint((int(1)).xx)));
+}
+
+float4 lerp_(float4 a, float4 b_1, float t)
+{
+    return ((a * (1.0 - t)) + (b_1 * t));
+}
+
+float4 bilerp(float4 a_1, float4 b_2, float4 c, float4 d, float2 t_1)
+{
+    const float4 _e6 = lerp_(a_1, b_2, t_1.x);
+    const float4 _e8 = lerp_(c, d, t_1.x);
+    const float4 _e10 = lerp_(_e6, _e8, t_1.y);
+    return _e10;
+}
+
+float4 texel(int2 c_1, int2 lo_1, int2 hi_1)
+{
+    const int2 _e4 = mirrored(c_1, lo_1, hi_1);
+    float4 _e6 = source.Load(int3(_e4, int(0)));
+    return _e6;
+}
+
+float4 halves(int2 at)
+{
+    float4 _e3 = original.Load(int3(at, int(0)));
+    return _e3;
 }
 
 int2 naga_f2i32(float2 value) {
@@ -120,16 +146,16 @@ uint2 NagaDimensions2D(Texture2D<float4> tex)
     return ret.xy;
 }
 
-float4 sampled(Blur b_1, float2 p_1)
+float4 sampled(Blur b_3, float2 p_1)
 {
     bool local = (bool)0;
 
-    int2 lo_1 = naga_f2i32(b_1.area.xy);
-    int2 hi_1 = naga_f2i32(b_1.area.zw);
+    int2 lo_2 = naga_f2i32(b_3.area.xy);
+    int2 hi_2 = naga_f2i32(b_3.area.zw);
     float2 q = (p_1 - (0.5).xx);
-    int2 c = naga_f2i32(floor(q));
-    if (all((c >= lo_1))) {
-        local = all((asint(asuint(c) + asuint((int(1)).xx)) < hi_1));
+    int2 c_2 = naga_f2i32(floor(q));
+    if (all((c_2 >= lo_2))) {
+        local = all((asint(asuint(c_2) + asuint((int(1)).xx)) < hi_2));
     } else {
         local = false;
     }
@@ -138,23 +164,18 @@ float4 sampled(Blur b_1, float2 p_1)
         float4 _e31 = source.SampleLevel(linear_, (p_1 / float2(NagaDimensions2D(source))), 0.0);
         return _e31;
     }
-    float2 t_1 = (q - floor(q));
-    const int2 _e35 = mirrored(c, lo_1, hi_1);
-    float4 _e37 = source.Load(int3(_e35, int(0)));
-    const int2 _e43 = mirrored(asint(asuint(c) + asuint(int2(int(1), int(0)))), lo_1, hi_1);
-    float4 _e45 = source.Load(int3(_e43, int(0)));
-    float4 top = lerp(_e37, _e45, t_1.x);
-    const int2 _e53 = mirrored(asint(asuint(c) + asuint(int2(int(0), int(1)))), lo_1, hi_1);
-    float4 _e55 = source.Load(int3(_e53, int(0)));
-    const int2 _e60 = mirrored(asint(asuint(c) + asuint((int(1)).xx)), lo_1, hi_1);
-    float4 _e62 = source.Load(int3(_e60, int(0)));
-    float4 bottom = lerp(_e55, _e62, t_1.x);
-    return lerp(top, bottom, t_1.y);
+    float2 t_3 = (q - floor(q));
+    const float4 _e34 = texel(c_2, lo_2, hi_2);
+    const float4 _e39 = texel(asint(asuint(c_2) + asuint(int2(int(1), int(0)))), lo_2, hi_2);
+    const float4 _e44 = texel(asint(asuint(c_2) + asuint(int2(int(0), int(1)))), lo_2, hi_2);
+    const float4 _e48 = texel(asint(asuint(c_2) + asuint((int(1)).xx)), lo_2, hi_2);
+    const float4 _e49 = bilerp(_e34, _e39, _e44, _e48, t_3);
+    return _e49;
 }
 
-float4 half_(Blur b_2, Slot s, float2 k)
+float4 half_(Blur b_4, Slot s, float2 k)
 {
-    const float4 _e11 = sampled(b_2, ((s.grid.xy + (2.0 * k)) + (1.0).xx));
+    const float4 _e11 = sampled(b_4, ((s.grid.xy + (2.0 * k)) + (1.0).xx));
     return _e11;
 }
 
@@ -199,7 +220,7 @@ float4 along(Vertex v_7, int2 step_)
     float st = (s_2.grid.w / dot(s_2.region.zw, float2(step_)));
     int r = naga_f2i32(ceil((3.0 * st)));
     float q_1 = exp((-0.5 / (st * st)));
-    int at = dot(l, step_);
+    int at_1 = dot(l, step_);
     int extent = dot(n_1, step_);
     float2 size = float2(NagaDimensions2D(source));
     float2 axis = float2(step_);
@@ -237,9 +258,9 @@ float4 along(Vertex v_7, int2 step_)
             int _e66 = i_1;
             float wb = ((_e66 < r) ? _e65 : 0.0);
             int _e69 = i_1;
-            if ((asint(asuint(asint(asuint(at) - asuint(_e69))) - asuint(int(1))) >= int(0))) {
+            if ((asint(asuint(asint(asuint(at_1) - asuint(_e69))) - asuint(int(1))) >= int(0))) {
                 int _e77 = i_1;
-                local_1 = (asint(asuint(asint(asuint(at) + asuint(_e77))) + asuint(int(1))) < extent);
+                local_1 = (asint(asuint(asint(asuint(at_1) + asuint(_e77))) + asuint(int(1))) < extent);
             } else {
                 local_1 = false;
             }
@@ -273,9 +294,9 @@ float4 along(Vertex v_7, int2 step_)
                         int _e117 = i_1;
                         int _e118 = k_1;
                         int j = asint(asuint(_e117) + asuint(_e118));
-                        const int _e121 = mirror(asint(asuint(at) - asuint(j)), extent);
-                        const int _e123 = mirror(asint(asuint(at) + asuint(j)), extent);
-                        int2 across = asint(asuint(l) - asuint(asint(asuint(step_) * asuint(at))));
+                        const int _e121 = mirror(asint(asuint(at_1) - asuint(j)), extent);
+                        const int _e123 = mirror(asint(asuint(at_1) + asuint(j)), extent);
+                        int2 across = asint(asuint(l) - asuint(asint(asuint(step_) * asuint(at_1))));
                         float4 _e126 = sum;
                         float4 _e132 = source.Load(int3(asint(asuint(asint(asuint(o) + asuint(across))) + asuint(asint(asuint(step_) * asuint(_e121)))), int(0)));
                         float4 _e138 = source.Load(int3(asint(asuint(asint(asuint(o) + asuint(across))) + asuint(asint(asuint(step_) * asuint(_e123)))), int(0)));
@@ -293,16 +314,16 @@ float4 along(Vertex v_7, int2 step_)
     return (_e157 / (_e158).xxxx);
 }
 
-float coverage(Blur b_3, float2 p_2)
+float coverage(Blur b_5, float2 p_2)
 {
-    float2 half_1 = (b_3.bounds.zw * 0.5);
-    float2 q_2 = ((p_2 - b_3.bounds.xy) - half_1);
-    float r_1 = ((q_2.y < 0.0) ? ((q_2.x > 0.0) ? b_3.shape.y : b_3.shape.x) : ((q_2.x > 0.0) ? b_3.shape.z : b_3.shape.w));
+    float2 half_1 = (b_5.bounds.zw * 0.5);
+    float2 q_2 = ((p_2 - b_5.bounds.xy) - half_1);
+    float r_1 = ((q_2.y < 0.0) ? ((q_2.x > 0.0) ? b_5.shape.y : b_5.shape.x) : ((q_2.x > 0.0) ? b_5.shape.z : b_5.shape.w));
     if ((r_1 <= 0.0)) {
         return 1.0;
     }
-    float2 d_1 = ((abs(q_2) - half_1) + (r_1).xx);
-    float sdf = ((length(max(d_1, (0.0).xx)) + min(max(d_1.x, d_1.y), 0.0)) - r_1);
+    float2 d_2 = ((abs(q_2) - half_1) + (r_1).xx);
+    float sdf = ((length(max(d_2, (0.0).xx)) + min(max(d_2.x, d_2.y), 0.0)) - r_1);
     return clamp((0.5 - sdf), 0.0, 1.0);
 }
 
@@ -314,23 +335,23 @@ float kept(float4 box, float4 radii, float2 p_3)
     float2 half_size = (box.zw * 0.5);
     float2 q_3 = ((p_3 - box.xy) - half_size);
     float radius = ((q_3.y < 0.0) ? ((q_3.x > 0.0) ? radii.y : radii.x) : ((q_3.x > 0.0) ? radii.z : radii.w));
-    float2 d_2 = ((abs(q_3) - half_size) + (radius).xx);
-    return clamp((0.5 - ((length(max(d_2, (0.0).xx)) + min(max(d_2.x, d_2.y), 0.0)) - radius)), 0.0, 1.0);
+    float2 d_3 = ((abs(q_3) - half_size) + (radius).xx);
+    return clamp((0.5 - ((length(max(d_3, (0.0).xx)) + min(max(d_3.x, d_3.y), 0.0)) - radius)), 0.0, 1.0);
 }
 
-float amount(Blur b_4, float2 p_4)
+float amount(Blur b_6, float2 p_4)
 {
-    const float _e4 = coverage(b_4, p_4);
-    const float _e8 = kept(b_4.round0_, b_4.radii0_, p_4);
-    const float _e12 = kept(b_4.round1_, b_4.radii1_, p_4);
-    return (((b_4.effect.x * _e4) * _e8) * _e12);
+    const float _e4 = coverage(b_6, p_4);
+    const float _e8 = kept(b_6.round0_, b_6.radii0_, p_4);
+    const float _e12 = kept(b_6.round1_, b_6.radii1_, p_4);
+    return (((b_6.effect.x * _e4) * _e8) * _e12);
 }
 
-float4 level(Blur b_5, uint k_2, float2 p_5)
+float4 level(Blur b_7, uint k_2, float2 p_5)
 {
-    Slot s_3 = ConstructSlot(asfloat(slots.Load4((b_5.slots.x + k_2)*64+0)), asfloat(slots.Load4((b_5.slots.x + k_2)*64+16)), asuint(slots.Load4((b_5.slots.x + k_2)*64+32)), asfloat(slots.Load4((b_5.slots.x + k_2)*64+48)));
-    float2 t_2 = clamp((((p_5 - s_3.region.xy) / s_3.region.zw) - (0.5).xx), (0.0).xx, (s_3.atlas.zw - (1.0).xx));
-    float4 _e39 = source.SampleLevel(linear_, (((s_3.atlas.xy + t_2) + (0.5).xx) / float2(NagaDimensions2D(source))), 0.0);
+    Slot s_3 = ConstructSlot(asfloat(slots.Load4((b_7.slots.x + k_2)*64+0)), asfloat(slots.Load4((b_7.slots.x + k_2)*64+16)), asuint(slots.Load4((b_7.slots.x + k_2)*64+32)), asfloat(slots.Load4((b_7.slots.x + k_2)*64+48)));
+    float2 t_4 = clamp((((p_5 - s_3.region.xy) / s_3.region.zw) - (0.5).xx), (0.0).xx, (s_3.atlas.zw - (1.0).xx));
+    float4 _e39 = source.SampleLevel(linear_, (((s_3.atlas.xy + t_4) + (0.5).xx) / float2(NagaDimensions2D(source))), 0.0);
     return _e39;
 }
 
@@ -345,35 +366,37 @@ uint naga_f2u32(float value) {
     return uint(clamp(value, 0.0, 4294967000.0));
 }
 
-Blend blurred(Blur b_6, float2 p_6)
+Blend blurred(Blur b_8, float2 p_6)
 {
-    uint n_2 = b_6.slots.y;
+    uint n_2 = b_8.slots.y;
     if ((n_2 == 1u)) {
-        const float4 _e7 = level(b_6, 0u, p_6);
+        const float4 _e7 = level(b_8, 0u, p_6);
         const Blend blend = ConstructBlend(_e7, 1.0);
         return blend;
     }
-    const float _e10 = sigma(b_6, p_6);
-    if ((_e10 <= b_6.effect.w)) {
-        const float4 _e16 = level(b_6, (n_2 - 1u), p_6);
-        const Blend blend_1 = ConstructBlend(_e16, (_e10 / b_6.effect.w));
+    const float _e10 = sigma(b_8, p_6);
+    if ((_e10 <= b_8.effect.w)) {
+        const float4 _e16 = level(b_8, (n_2 - 1u), p_6);
+        const Blend blend_1 = ConstructBlend(_e16, (_e10 / b_8.effect.w));
         return blend_1;
     }
-    float octave = log2((b_6.effect.z / _e10));
+    float octave = log2((b_8.effect.z / _e10));
     uint k_3 = naga_f2u32(min(floor(octave), float((n_2 - 2u))));
-    const float4 _e31 = level(b_6, k_3, p_6);
-    const float4 _e34 = level(b_6, (k_3 + 1u), p_6);
-    const Blend blend_2 = ConstructBlend(lerp(_e31, _e34, clamp((octave - float(k_3)), 0.0, 1.0)), 1.0);
+    const float4 _e31 = level(b_8, k_3, p_6);
+    const float4 _e34 = level(b_8, (k_3 + 1u), p_6);
+    const float4 _e40 = lerp_(_e31, _e34, clamp((octave - float(k_3)), 0.0, 1.0));
+    const Blend blend_2 = ConstructBlend(_e40, 1.0);
     return blend_2;
 }
 
-float4 composite(Blur b_7, float4 p_7)
+float4 composite(Blur b_9, float4 p_7)
 {
-    Slot s_4 = ConstructSlot(asfloat(slots.Load4(b_7.slots.z*64+0)), asfloat(slots.Load4(b_7.slots.z*64+16)), asuint(slots.Load4(b_7.slots.z*64+32)), asfloat(slots.Load4(b_7.slots.z*64+48)));
+    Slot s_4 = ConstructSlot(asfloat(slots.Load4(b_9.slots.z*64+0)), asfloat(slots.Load4(b_9.slots.z*64+16)), asuint(slots.Load4(b_9.slots.z*64+32)), asfloat(slots.Load4(b_9.slots.z*64+48)));
     float4 before = original.Load(int3(asint(asuint(naga_f2i32(s_4.atlas.xy)) + asuint(naga_f2i32((p_7.xy - s_4.region.xy)))), int(0)));
-    const Blend _e20 = blurred(b_7, p_7.xy);
-    const float _e23 = amount(b_7, p_7.xy);
-    return lerp(before, _e20.color, (_e23 * _e20.weight));
+    const Blend _e20 = blurred(b_9, p_7.xy);
+    const float _e23 = amount(b_9, p_7.xy);
+    const float4 _e26 = lerp_(before, _e20.color, (_e23 * _e20.weight));
+    return _e26;
 }
 
 Vertex ConstructVertex(float4 arg0, uint arg1) {
@@ -409,45 +432,44 @@ float4 fs_reduce(FragmentInput_fs_reduce fragmentinput_fs_reduce) : SV_Target0
 {
     Vertex v = { fragmentinput_fs_reduce.p_9, fragmentinput_fs_reduce.index_2 };
     Slot s_5 = ConstructSlot(asfloat(slots.Load4(v.index*64+0)), asfloat(slots.Load4(v.index*64+16)), asuint(slots.Load4(v.index*64+32)), asfloat(slots.Load4(v.index*64+48)));
-    Blur b_8 = ConstructBlur(asfloat(blurs.Load4(s_5.owner.x*144+0)), asfloat(blurs.Load4(s_5.owner.x*144+16)), asfloat(blurs.Load4(s_5.owner.x*144+32)), asfloat(blurs.Load4(s_5.owner.x*144+48)), asuint(blurs.Load4(s_5.owner.x*144+64)), asfloat(blurs.Load4(s_5.owner.x*144+80)), asfloat(blurs.Load4(s_5.owner.x*144+96)), asfloat(blurs.Load4(s_5.owner.x*144+112)), asfloat(blurs.Load4(s_5.owner.x*144+128)));
+    Blur b_10 = ConstructBlur(asfloat(blurs.Load4(s_5.owner.x*144+0)), asfloat(blurs.Load4(s_5.owner.x*144+16)), asfloat(blurs.Load4(s_5.owner.x*144+32)), asfloat(blurs.Load4(s_5.owner.x*144+48)), asuint(blurs.Load4(s_5.owner.x*144+64)), asfloat(blurs.Load4(s_5.owner.x*144+80)), asfloat(blurs.Load4(s_5.owner.x*144+96)), asfloat(blurs.Load4(s_5.owner.x*144+112)), asfloat(blurs.Load4(s_5.owner.x*144+128)));
     float2 p_17 = (s_5.region.xy + ((v.p.xy - s_5.atlas.xy) * s_5.region.zw));
     switch(naga_f2i32(s_5.grid.z)) {
         case 1: {
-            const int2 _e33 = mirrored(naga_f2i32(floor(p_17)), naga_f2i32(b_8.area.xy), naga_f2i32(b_8.area.zw));
-            float4 _e35 = source.Load(int3(_e33, int(0)));
-            return _e35;
+            const float4 _e32 = texel(naga_f2i32(floor(p_17)), naga_f2i32(b_10.area.xy), naga_f2i32(b_10.area.zw));
+            return _e32;
         }
         case 2: {
-            const float4 _e36 = sampled(b_8, p_17);
-            return _e36;
+            const float4 _e33 = sampled(b_10, p_17);
+            return _e33;
         }
         case 4: {
             float2 u = (((p_17 - s_5.grid.xy) / (2.0).xx) - (0.5).xx);
             float2 k_4 = floor(u);
-            float2 t_3 = (u - k_4);
-            const float4 _e48 = half_(b_8, s_5, k_4);
-            const float4 _e53 = half_(b_8, s_5, (k_4 + float2(1.0, 0.0)));
-            const float4 _e60 = half_(b_8, s_5, (k_4 + float2(0.0, 1.0)));
-            const float4 _e64 = half_(b_8, s_5, (k_4 + (1.0).xx));
-            return lerp(lerp(_e48, _e53, t_3.x), lerp(_e60, _e64, t_3.x), t_3.y);
+            float2 t_5 = (u - k_4);
+            const float4 _e45 = half_(b_10, s_5, k_4);
+            const float4 _e50 = half_(b_10, s_5, (k_4 + float2(1.0, 0.0)));
+            const float4 _e55 = half_(b_10, s_5, (k_4 + float2(0.0, 1.0)));
+            const float4 _e59 = half_(b_10, s_5, (k_4 + (1.0).xx));
+            const float4 _e60 = bilerp(_e45, _e50, _e55, _e59, t_5);
+            return _e60;
         }
         default: {
             float2 u_1 = (((p_17 - s_5.grid.xy) / (4.0).xx) - (0.5).xx);
             float2 k_5 = floor(u_1);
-            float2 t_4 = (u_1 - k_5);
+            float2 t_6 = (u_1 - k_5);
             int2 o_1 = asint(asuint(int(2)) * asuint(naga_f2i32(s_5.atlas.xy)));
             int2 n_3 = asint(asuint(int(2)) * asuint(naga_f2i32(s_5.atlas.zw)));
-            const float2 _e90 = quarter0_(s_5);
-            int2 j_1 = naga_f2i32((k_5 - _e90));
-            int2 at_1 = asint(asuint(o_1) + asuint(clamp(j_1, (int(0)).xx, asint(asuint(n_3) - asuint((int(1)).xx)))));
+            const float2 _e82 = quarter0_(s_5);
+            int2 j_1 = naga_f2i32((k_5 - _e82));
+            int2 at_2 = asint(asuint(o_1) + asuint(clamp(j_1, (int(0)).xx, asint(asuint(n_3) - asuint((int(1)).xx)))));
             int2 next = asint(asuint(o_1) + asuint(clamp(asint(asuint(j_1) + asuint((int(1)).xx)), (int(0)).xx, asint(asuint(n_3) - asuint((int(1)).xx)))));
-            float4 _e112 = original.Load(int3(at_1, int(0)));
-            float4 _e118 = original.Load(int3(int2(next.x, at_1.y), int(0)));
-            float4 top_1 = lerp(_e112, _e118, t_4.x);
-            float4 _e126 = original.Load(int3(int2(at_1.x, next.y), int(0)));
-            float4 _e129 = original.Load(int3(next, int(0)));
-            float4 bottom_1 = lerp(_e126, _e129, t_4.x);
-            return lerp(top_1, bottom_1, t_4.y);
+            const float4 _e102 = halves(at_2);
+            const float4 _e106 = halves(int2(next.x, at_2.y));
+            const float4 _e110 = halves(int2(at_2.x, next.y));
+            const float4 _e111 = halves(next);
+            const float4 _e112 = bilerp(_e102, _e106, _e110, _e111, t_6);
+            return _e112;
         }
     }
 }
@@ -456,13 +478,13 @@ float4 fs_reduce4_(FragmentInput_fs_reduce4_ fragmentinput_fs_reduce4_) : SV_Tar
 {
     Vertex v_1 = { fragmentinput_fs_reduce4_.p_10, fragmentinput_fs_reduce4_.index_3 };
     Slot s_6 = ConstructSlot(asfloat(slots.Load4(v_1.index*64+0)), asfloat(slots.Load4(v_1.index*64+16)), asuint(slots.Load4(v_1.index*64+32)), asfloat(slots.Load4(v_1.index*64+48)));
-    Blur b_9 = ConstructBlur(asfloat(blurs.Load4(s_6.owner.x*144+0)), asfloat(blurs.Load4(s_6.owner.x*144+16)), asfloat(blurs.Load4(s_6.owner.x*144+32)), asfloat(blurs.Load4(s_6.owner.x*144+48)), asuint(blurs.Load4(s_6.owner.x*144+64)), asfloat(blurs.Load4(s_6.owner.x*144+80)), asfloat(blurs.Load4(s_6.owner.x*144+96)), asfloat(blurs.Load4(s_6.owner.x*144+112)), asfloat(blurs.Load4(s_6.owner.x*144+128)));
+    Blur b_11 = ConstructBlur(asfloat(blurs.Load4(s_6.owner.x*144+0)), asfloat(blurs.Load4(s_6.owner.x*144+16)), asfloat(blurs.Load4(s_6.owner.x*144+32)), asfloat(blurs.Load4(s_6.owner.x*144+48)), asuint(blurs.Load4(s_6.owner.x*144+64)), asfloat(blurs.Load4(s_6.owner.x*144+80)), asfloat(blurs.Load4(s_6.owner.x*144+96)), asfloat(blurs.Load4(s_6.owner.x*144+112)), asfloat(blurs.Load4(s_6.owner.x*144+128)));
     const float2 _e11 = quarter0_(s_6);
     float2 k_6 = (2.0 * ((_e11 + floor(v_1.p.xy)) - (2.0 * s_6.atlas.xy)));
-    const float4 _e22 = half_(b_9, s_6, k_6);
-    const float4 _e27 = half_(b_9, s_6, (k_6 + float2(1.0, 0.0)));
-    const float4 _e33 = half_(b_9, s_6, (k_6 + float2(0.0, 1.0)));
-    const float4 _e38 = half_(b_9, s_6, (k_6 + (1.0).xx));
+    const float4 _e22 = half_(b_11, s_6, k_6);
+    const float4 _e27 = half_(b_11, s_6, (k_6 + float2(1.0, 0.0)));
+    const float4 _e33 = half_(b_11, s_6, (k_6 + float2(0.0, 1.0)));
+    const float4 _e38 = half_(b_11, s_6, (k_6 + (1.0).xx));
     return ((((_e22 + _e27) + _e33) + _e38) * 0.25);
 }
 
@@ -514,10 +536,10 @@ Mixed ConstructMixed(float4 arg0, float4 arg1) {
 Mixed fs_mix(FragmentInput_fs_mix fragmentinput_fs_mix)
 {
     Vertex v_6 = { fragmentinput_fs_mix.p_15, fragmentinput_fs_mix.index_8 };
-    Blur b_10 = ConstructBlur(asfloat(blurs.Load4(v_6.index*144+0)), asfloat(blurs.Load4(v_6.index*144+16)), asfloat(blurs.Load4(v_6.index*144+32)), asfloat(blurs.Load4(v_6.index*144+48)), asuint(blurs.Load4(v_6.index*144+64)), asfloat(blurs.Load4(v_6.index*144+80)), asfloat(blurs.Load4(v_6.index*144+96)), asfloat(blurs.Load4(v_6.index*144+112)), asfloat(blurs.Load4(v_6.index*144+128)));
-    const Blend _e7 = blurred(b_10, v_6.p.xy);
-    const float _e10 = amount(b_10, v_6.p.xy);
-    float a = (_e10 * _e7.weight);
-    const Mixed mixed = ConstructMixed((_e7.color * a), (a).xxxx);
+    Blur b_12 = ConstructBlur(asfloat(blurs.Load4(v_6.index*144+0)), asfloat(blurs.Load4(v_6.index*144+16)), asfloat(blurs.Load4(v_6.index*144+32)), asfloat(blurs.Load4(v_6.index*144+48)), asuint(blurs.Load4(v_6.index*144+64)), asfloat(blurs.Load4(v_6.index*144+80)), asfloat(blurs.Load4(v_6.index*144+96)), asfloat(blurs.Load4(v_6.index*144+112)), asfloat(blurs.Load4(v_6.index*144+128)));
+    const Blend _e7 = blurred(b_12, v_6.p.xy);
+    const float _e10 = amount(b_12, v_6.p.xy);
+    float a_2 = (_e10 * _e7.weight);
+    const Mixed mixed = ConstructMixed((_e7.color * a_2), (a_2).xxxx);
     return mixed;
 }

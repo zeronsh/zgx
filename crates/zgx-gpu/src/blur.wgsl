@@ -56,6 +56,19 @@ fn mirrored(x:vec2<i32>, lo:vec2<i32>, hi:vec2<i32>)->vec2<i32>{
 }
 // The area's bilinear sample at target point `p`, as a texture's: the four
 // pixels around it, mirrored where they leave the area.
+// `a` to `b` and `c` to `d` by `t.x`, then the two by `t.y`, as `mix` weighs
+// them: a bilinear sample's four texels. (A function of its own: naga
+// resolves `mix`'s overloads at every call, a cost each app's start pays.)
+// `a` to `b` by `t`, as `mix` weighs them (`mix` itself, its overloads
+// resolved at every call, cost each app's start more than all else here).
+fn lerp(a:vec4<f32>, b:vec4<f32>, t:f32)->vec4<f32>{return a*(1.-t)+b*t;}
+fn bilerp(a:vec4<f32>, b:vec4<f32>, c:vec4<f32>, d:vec4<f32>, t:vec2<f32>)->vec4<f32>{
+ return lerp(lerp(a,b,t.x),lerp(c,d,t.x),t.y);
+}
+// The area's pixel `c`, mirrored where it leaves the area.
+fn texel(c:vec2<i32>, lo:vec2<i32>, hi:vec2<i32>)->vec4<f32>{return textureLoad(source,mirrored(c,lo,hi),0);}
+// The halves' texel `at` (`fs_reduce4`'s).
+fn halves(at:vec2<i32>)->vec4<f32>{return textureLoad(original,at,0);}
 fn sampled(b:Blur, p:vec2<f32>)->vec4<f32>{
  let lo=vec2<i32>(b.area.xy);let hi=vec2<i32>(b.area.zw);
  let q=p-.5;let c=vec2<i32>(floor(q));
@@ -63,9 +76,7 @@ fn sampled(b:Blur, p:vec2<f32>)->vec4<f32>{
   return textureSampleLevel(source,linear,p/vec2<f32>(textureDimensions(source)),0.);
  }
  let t=q-floor(q);
- let top=mix(textureLoad(source,mirrored(c,lo,hi),0),textureLoad(source,mirrored(c+vec2(1,0),lo,hi),0),t.x);
- let bottom=mix(textureLoad(source,mirrored(c+vec2(0,1),lo,hi),0),textureLoad(source,mirrored(c+1,lo,hi),0),t.x);
- return mix(top,bottom,t.y);
+ return bilerp(texel(c,lo,hi),texel(c+vec2i(1,0),lo,hi),texel(c+vec2i(0,1),lo,hi),texel(c+1,lo,hi),t);
 }
 // Texel `k` of the first halving (2 px a texel from the grid's corner):
 // the area's sample at its centre.
@@ -82,21 +93,19 @@ fn quarter0(s:Slot)->vec2<f32>{return floor((s.region.xy-s.grid.xy)/4.);}
  let s=slots[v.index];let b=blurs[s.owner.x];
  let p=s.region.xy+(v.p.xy-s.atlas.xy)*s.region.zw;
  switch i32(s.grid.z) {
-  case 1 { return textureLoad(source,mirrored(vec2<i32>(floor(p)),vec2<i32>(b.area.xy),vec2<i32>(b.area.zw)),0); }
+  case 1 { return texel(vec2<i32>(floor(p)),vec2<i32>(b.area.xy),vec2<i32>(b.area.zw)); }
   case 2 { return sampled(b,p); }
   case 4 {
    let u=(p-s.grid.xy)/2.-.5;let k=floor(u);let t=u-k;
-   return mix(mix(half(b,s,k),half(b,s,k+vec2(1.,0.)),t.x),mix(half(b,s,k+vec2(0.,1.)),half(b,s,k+1.),t.x),t.y);
+   return bilerp(half(b,s,k),half(b,s,k+vec2(1.,0.)),half(b,s,k+vec2(0.,1.)),half(b,s,k+1.),t);
   }
   default {
    // From `fs_reduce4`'s texels, held to the slot's place in the halves.
    let u=(p-s.grid.xy)/4.-.5;let k=floor(u);let t=u-k;
    let o=2*vec2<i32>(s.atlas.xy);let n=2*vec2<i32>(s.atlas.zw);
    let j=vec2<i32>(k-quarter0(s));
-   let at=o+clamp(j,vec2(0),n-1);let next=o+clamp(j+1,vec2(0),n-1);
-   let top=mix(textureLoad(original,at,0),textureLoad(original,vec2(next.x,at.y),0),t.x);
-   let bottom=mix(textureLoad(original,vec2(at.x,next.y),0),textureLoad(original,next,0),t.x);
-   return mix(top,bottom,t.y);
+   let at=o+clamp(j,vec2i(0),n-1);let next=o+clamp(j+1,vec2i(0),n-1);
+   return bilerp(halves(at),halves(vec2(next.x,at.y)),halves(vec2(at.x,next.y)),halves(next),t);
   }
  }
 }
@@ -143,8 +152,8 @@ fn along(v:Vertex, step:vec2<i32>)->vec4<f32>{
  }
  return sum/total;
 }
-@fragment fn fs_across(v:Vertex)->@location(0) vec4<f32>{return along(v,vec2(1,0));}
-@fragment fn fs_down(v:Vertex)->@location(0) vec4<f32>{return along(v,vec2(0,1));}
+@fragment fn fs_across(v:Vertex)->@location(0) vec4<f32>{return along(v,vec2i(1,0));}
+@fragment fn fs_down(v:Vertex)->@location(0) vec4<f32>{return along(v,vec2i(0,1));}
 fn coverage(b:Blur, p:vec2<f32>)->f32{
  let half=b.bounds.zw*.5;let q=p-b.bounds.xy-half;
  let r=select(select(b.shape.w,b.shape.z,q.x>0.),select(b.shape.x,b.shape.y,q.x>0.),q.y<0.);
@@ -178,14 +187,14 @@ fn blurred(b:Blur, p:vec2<f32>)->Blend{
  let s=sigma(b,p);
  if s<=b.effect.w{return Blend(level(b,n-1u,p),s/b.effect.w);}
  let octave=log2(b.effect.z/s);let k=u32(min(floor(octave),f32(n-2u)));
- return Blend(mix(level(b,k,p),level(b,k+1u,p),clamp(octave-f32(k),0.,1.)),1.);
+ return Blend(lerp(level(b,k,p),level(b,k+1u,p),clamp(octave-f32(k),0.,1.)),1.);
 }
 // Without dual-source blending: the area's pixels as they were, from their slot.
 fn composite(b:Blur, p:vec4<f32>)->vec4<f32>{
  let s=slots[b.slots.z];
  let before=textureLoad(original,vec2<i32>(s.atlas.xy)+vec2<i32>(p.xy-s.region.xy),0);
  let blend=blurred(b,p.xy);
- return mix(before,blend.color,amount(b,p.xy)*blend.weight);
+ return lerp(before,blend.color,amount(b,p.xy)*blend.weight);
 }
 @fragment fn fs(v:Vertex)->@location(0) vec4<f32>{return composite(blurs[v.index],v.p);}
 // Drawn at presentation: the retained target and the drawable.
