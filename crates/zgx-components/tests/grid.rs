@@ -620,3 +620,103 @@ fn a_selection_toggles_and_joins_its_ranges() {
         [1, 2, 3, 7]
     );
 }
+
+#[test]
+fn space_ctrl_slash_ctrl_shift_click_and_a_right_click_choose_as_each_platform_does() {
+    let mut ui = Ui::new(500., 300.);
+    let columns = ui.signal(vec![GridColumn::new("name", "Name", 160.)]);
+    let (sort, current) = (ui.signal(None), ui.signal(None));
+    let selection = ui.signal(GridSelection::default());
+    let source = GridSource::new(|| 50, |r, _| format!("Row {r}")).selection(selection.clone());
+    ui.mount(column().w(500.).h(300.).child(data_grid(
+        "Rows",
+        columns,
+        sort,
+        current.clone(),
+        source,
+    )));
+    ui.prepare_frame();
+    ui.prepare_frame();
+    let grid = with_role(&ui, Role::Grid)[0];
+    ui.input.focus(&ui.scene, Some(grid));
+    ui.prepare_frame();
+    let rows = |s: &GridSelection| s.rows().collect::<Vec<_>>();
+    let (ctrl, shift) = (
+        Modifiers {
+            control: true,
+            ..Default::default()
+        },
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    let windows = cfg!(windows);
+    let linux = cfg!(all(unix, not(target_os = "macos")));
+    // Space alone: the current row chosen alone on Windows (Shift: from
+    // the anchor), as WPF's ListBox; added on Linux, as GTK's lists;
+    // nothing in AppKit's tables.
+    if !cfg!(target_os = "macos") {
+        key_with(&mut ui, Key::ArrowDown, ctrl);
+        key_with(&mut ui, Key::ArrowDown, ctrl);
+        key(&mut ui, Key::Space);
+        assert_eq!(
+            rows(&selection.get()),
+            if windows { vec![2] } else { vec![0, 2] }
+        );
+        key_with(&mut ui, Key::ArrowDown, ctrl);
+        key_with(&mut ui, Key::ArrowDown, ctrl);
+        key_with(&mut ui, Key::Space, shift);
+        assert_eq!(
+            rows(&selection.get()),
+            if windows {
+                vec![2, 3, 4]
+            } else {
+                vec![0, 2, 4]
+            }
+        );
+    } else {
+        key(&mut ui, Key::Space);
+        assert_eq!(rows(&selection.get()), [0]);
+    }
+    // Ctrl+/ selects all off macOS, as GTK's and WPF's lists.
+    key_with(&mut ui, Key::Character("/".into()), command());
+    assert_eq!(selection.get().len(), if linux || windows { 50 } else { 1 });
+
+    let cell = |ui: &Ui, row: usize| {
+        with_role(ui, Role::Cell)
+            .into_iter()
+            .find(|c| text_of(ui, *c) == format!("Row {row}"))
+            .unwrap()
+    };
+    let press = |ui: &mut Ui, row: usize, button: PointerButton, modifiers: Modifiers| {
+        let b = ui.scene.borrow().bounds(cell(ui, row));
+        let (x, y) = (b.x + 10., b.y + 10.);
+        ui.dispatch_with_modifiers(InputEvent::PointerDown { x, y, button }, modifiers);
+        ui.dispatch_with_modifiers(InputEvent::PointerUp { x, y, button }, modifiers);
+        ui.prepare_frame();
+    };
+    let both = Modifiers {
+        shift: true,
+        ..command()
+    };
+    // ⌘/Ctrl+Shift+click adds the rows from the anchor to those chosen,
+    // as AppKit's, GTK's, WPF's and Win32's lists.
+    press(&mut ui, 1, PointerButton::Primary, Modifiers::default());
+    press(&mut ui, 3, PointerButton::Primary, shift);
+    press(&mut ui, 6, PointerButton::Primary, command());
+    press(&mut ui, 8, PointerButton::Primary, both);
+    assert_eq!(rows(&selection.get()), [1, 2, 3, 6, 7, 8]);
+    // A right press on Windows chooses an unchosen row alone and keeps a
+    // chosen one's selection, as Win32's and WPF's lists before their
+    // menu; elsewhere the selection stays.
+    press(&mut ui, 2, PointerButton::Secondary, Modifiers::default());
+    assert_eq!(rows(&selection.get()), [1, 2, 3, 6, 7, 8]);
+    press(&mut ui, 4, PointerButton::Secondary, Modifiers::default());
+    if windows {
+        assert_eq!(rows(&selection.get()), [4]);
+        assert_eq!(current.get(), at(4, "name"));
+    } else {
+        assert_eq!(rows(&selection.get()), [1, 2, 3, 6, 7, 8]);
+    }
+}
