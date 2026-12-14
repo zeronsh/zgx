@@ -46,6 +46,7 @@ The types: `Color` is `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, `"rgb(…)"`, `"rgba
 | --- | --- | --- | --- |
 | `direction` | `"row" \| "row_reverse" \| "column" \| "column_reverse"` | `column` (`row` in a row) | |
 | `grow` | `number` | `0` | share of the free space along the parent's axis |
+| `order` | `number` | `0` | where it is laid out among its flex or grid siblings, lower first, equal ones in document order (CSS `order`); it still paints, takes focus and is read in document order |
 | `shrink` | `number` | `1` | share of an overflow given up; `0` means it never shrinks. It shrinks no further than its content needs unless `min_w`/`min_h` say otherwise |
 | `basis` | `Length` | its size | |
 | `flex_wrap`, `wrap_reverse` | `boolean` | `false` | wrap children onto lines |

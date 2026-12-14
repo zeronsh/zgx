@@ -206,6 +206,12 @@ pub struct LayoutOptions {
     pub min_height: Option<Length>,
     /// The largest height (CSS `max-height`); unset, the style's.
     pub max_height: Option<Length>,
+    /// Whether it has an `order` (`Styled::order`), which the scene holds
+    /// (`Scene::set_order`): here, so that its parent, finding options on
+    /// a child, lays them out as a flex or grid, asking the scene nothing
+    /// of every container. In a byte the options had spare.
+    #[doc(hidden)]
+    pub ordered: Option<bool>,
 }
 /// The grid lines a placement reaches at most, either way (`normalized`).
 const GRID_LINES: i16 = 10_000;
@@ -355,7 +361,8 @@ impl LayoutOptions {
             min_width,
             max_width,
             min_height,
-            max_height
+            max_height,
+            ordered
         );
         self.inset.merge(other.inset);
         self.margin.merge(other.margin);

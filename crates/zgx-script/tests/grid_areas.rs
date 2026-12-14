@@ -60,3 +60,23 @@ fn what_css_rejects_stops_the_script_saying_why() {
         assert!(error.contains(says), "{error}");
     }
 }
+
+/// `order` as scripts write it: a state reorders, and order 0 again puts
+/// it back in document order.
+#[test]
+fn order_follows_a_state() {
+    let mut h = Harness::inline(
+        r##"local first = ui.state("first", -1)
+        ui.command { id = "back", run = function() first:set(0) end }
+        return ui.row { w = 300,
+            ui.div { id = "a", w = 10, h = 10 },
+            ui.div { id = "b", w = 20, h = 10, order = first },
+        }"##,
+    );
+    assert_eq!(rect(&mut h, "b").x, 0.);
+    assert_eq!(rect(&mut h, "a").x, 20.);
+    assert!(h.host.run_command("back"));
+    assert_eq!(rect(&mut h, "a").x, 0.);
+    assert_eq!(rect(&mut h, "b").x, 10.);
+    assert_eq!(h.error(), None);
+}

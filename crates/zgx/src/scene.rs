@@ -2384,6 +2384,9 @@ struct ColdMaps {
     blend_bounds: Vec<NodeId>,
     /// Nodes that stick in their scroll view (`set_sticky`).
     sticky: NodeMap<Sticky>,
+    /// Nodes laid out out of document order among their siblings, by their
+    /// `order` (`set_order`).
+    orders: NodeMap<i32>,
     /// Nodes whose translation rests on whole device pixels
     /// (`set_pixel_snap`), put on the pixel grid once a frame as it flushes
     /// (`snap_to_pixels`). Empty in most scenes, where that costs a length
@@ -3447,7 +3450,11 @@ fn contents_style(mut own: Style, lead: &Style) -> Style {
     };
     let mine = own.layout_options.as_deref().copied().unwrap_or_default();
     own.layout_options = match &lead.layout_options {
-        None if mine.visible.is_none() && mine.clip_x.is_none() && mine.clip_y.is_none() => {
+        None if mine.visible.is_none()
+            && mine.clip_x.is_none()
+            && mine.clip_y.is_none()
+            && mine.ordered.is_none() =>
+        {
             match mine.display {
                 Some(crate::layout::Display::None) => own.layout_options,
                 _ => None,
@@ -3458,6 +3465,8 @@ fn contents_style(mut own: Style, lead: &Style) -> Style {
             options.visible = mine.visible;
             options.clip_x = mine.clip_x;
             options.clip_y = mine.clip_y;
+            // Its order is its own (`set_order` holds it by this node).
+            options.ordered = mine.ordered;
             if mine.display == Some(crate::layout::Display::None) {
                 options.display = mine.display;
             }
@@ -4799,6 +4808,7 @@ impl Scene {
                 + map_bytes(&cold.raised)
                 + map_bytes(&cold.outside_fade)
                 + map_bytes(&cold.sticky)
+                + map_bytes(&cold.orders)
                 + map_bytes(&cold.column_memos)
                 + vec_bytes(&cold.column_kept)
                 + map_bytes(&cold.size_calcs)
@@ -9808,6 +9818,9 @@ impl Scene {
             if !cold.sticky.is_empty() {
                 cold.sticky.retain(|id, _| live(id));
             }
+            if !cold.orders.is_empty() {
+                cold.orders.retain(|id, _| live(id));
+            }
         }
         self.popups.retain(live);
         self.popup_roles.retain(|(root, _)| live(root));
@@ -10171,6 +10184,7 @@ impl Scene {
                 || cold.raised.contains_key(&id)
                 || cold.stacked.contains_key(&id)
                 || cold.sticky.contains_key(&id)
+                || cold.orders.contains_key(&id)
                 || cold.size_calcs.contains_key(&id)
                 || cold.balanced.contains_key(&id)
                 || cold.hit_targets.contains_key(&id)
@@ -10220,6 +10234,46 @@ impl Scene {
         // frame is due (`flush` reports damage only with a node dirty).
         self.damage_subtree(id);
         self.invalidate(id, PAINT);
+    }
+    /// Whether any node has an `order` (`set_order`).
+    #[inline]
+    pub(crate) fn any_order(&self) -> bool {
+        self.cold
+            .as_ref()
+            .is_some_and(|cold| !cold.orders.is_empty())
+    }
+    /// `id`'s `order` among its siblings (`set_order`), 0 unset.
+    pub(crate) fn order_of(&self, id: NodeId) -> i32 {
+        let order = self.cold.as_ref().and_then(|cold| cold.orders.get(&id));
+        order.copied().unwrap_or(0)
+    }
+    /// Lay `id` out among its flex or grid siblings by `order`, lower first,
+    /// equal ones in document order (CSS `order`), or in document order with
+    /// `None`. It paints, takes focus and is read in document order still.
+    #[doc(hidden)]
+    pub fn set_order(&mut self, id: NodeId, order: Option<i32>) {
+        let held = self
+            .cold
+            .as_ref()
+            .and_then(|cold| cold.orders.get(&id))
+            .copied();
+        if held == order {
+            return;
+        }
+        let maps = self.cold.get_or_insert_default();
+        match order {
+            Some(order) => {
+                maps.orders.insert(id, order);
+            }
+            None => {
+                maps.orders.remove(&id);
+            }
+        }
+        self.sync_cold(id);
+        // Its parent lays its children out again, in their new order.
+        let node = self.node_mut(id);
+        node.style_writes = node.style_writes.wrapping_add(1);
+        self.invalidate_layout(id);
     }
     /// Keep `id` at `top` below the top of the scroll view around it once
     /// scrolling would take it past, inside its parent (CSS's `position:
@@ -10972,6 +11026,7 @@ impl Scene {
                 self.contents_count -= 1;
             }
             maps.sticky.remove(&id);
+            maps.orders.remove(&id);
             maps.size_calcs.remove(&id);
             maps.balanced.remove(&id);
             maps.text_shadows.remove(&id);
