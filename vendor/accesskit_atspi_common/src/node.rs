@@ -437,9 +437,13 @@ impl NodeWrapper<'_> {
         self.0.position_in_set().map(|p| (p + 1).to_string())
     }
 
+    // zgx patch: an item's own size of set first (ARIA's `aria-setsize` is
+    // the item's), then its container's: a tree's items each count their
+    // own siblings, which their tree and their parent item don't say.
     fn size_of_set(&self) -> Option<String> {
         self.0
-            .size_of_set_from_container(&filter)
+            .size_of_set()
+            .or_else(|| self.0.size_of_set_from_container(&filter))
             .map(|s| s.to_string())
     }
 

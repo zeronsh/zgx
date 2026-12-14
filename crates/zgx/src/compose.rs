@@ -7233,7 +7233,11 @@ fn mount_portal(
         {
             let (open, built) = (open.clone(), built.clone());
             let binding = ui.input.listen(anchor, move |cx| {
-                if cx.phase == EventPhase::Capture || open.with_untracked(|o| *o) {
+                // Not a key its trigger took itself (a select's, choosing).
+                if cx.phase == EventPhase::Capture
+                    || cx.default_prevented()
+                    || open.with_untracked(|o| *o)
+                {
                     return;
                 }
                 let opens = match cx.event {
@@ -7740,10 +7744,21 @@ fn mount_portal_panel(
         parent_visible,
         dismiss_backdrop,
         if is_menu { Role::Menu } else { Role::Dialog },
+        // A submenu under its menu; a select's menu under the select, as a
+        // Win32, WPF, AppKit or GTK combo box's list is (and a browser's
+        // `<select>`'s).
         menu_context
             .as_ref()
             .and_then(|menu| menu.parent.as_ref())
-            .and_then(|parent| parent.panel.get()),
+            .and_then(|parent| parent.panel.get())
+            .or_else(|| {
+                anchor.filter(|anchor| {
+                    is_menu
+                        && !is_submenu
+                        && (ui.semantics.borrow().get(*anchor))
+                            .is_some_and(|s| s.role == Role::ComboBox)
+                })
+            }),
         if is_submenu { anchor } else { None },
         anchor,
         panel_focusable,
@@ -11796,7 +11811,9 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
     // Composite widgets keep one Tab stop, as a browser's do.
     let focus_group = focus_group.or(match role {
         Some(Role::ListBox) => Some(crate::input::FocusGroup::Vertical),
-        Some(Role::TabList | Role::Toolbar) => Some(crate::input::FocusGroup::Horizontal),
+        Some(Role::TabList | Role::Toolbar | Role::MenuBar) => {
+            Some(crate::input::FocusGroup::Horizontal)
+        }
         // Every arrow, as a browser's radio buttons take them.
         Some(Role::RadioGroup) => Some(crate::input::FocusGroup::Both),
         _ => None,

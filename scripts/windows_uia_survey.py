@@ -39,6 +39,19 @@ LIST_KEYS = {
     "Survey multi": ["shift+down", "shift+down", "shift+up", "ctrl+down", "ctrl+down", "ctrl+space", "shift+down",
                      "down", "shift+end", "shift+home", "ctrl+a", "home"],
 }
+# Each control through its keys, the same on every platform's survey: how
+# it starts (a click on the named element, or focus given to the control)
+# and the keys after. The menu bar starts in the entry; macOS has none.
+CONTROL_KEYS = {
+    "Survey tree": ("click", "Fruits", ["right", "right", "down", "down", "right", "down", "left", "left", "end", "home",
+                                        "left"]),
+    "Survey tab strip": ("click", "Alpha", ["right", "right", "right", "left", "end", "home"]),
+    "Survey scale": ("focus", "Survey scale", ["right", "up", "pageup", "pagedown", "end", "home", "left"]),
+    "Survey spin": ("focus", "Survey spin", ["up", "up", "down", "pageup", "pagedown", "end", "home"]),
+    "Survey drop down": ("focus", "Survey drop down", ["down", "up", "alt+down", "down", "enter", "space", "escape"]),
+    "Survey menu bar": ("click", "Survey entry", ["f10", "down", "down", "down", "right", "escape", "right", "escape",
+                                                  "escape"]),
+}
 HERE = pathlib.Path(__file__).resolve().parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -50,7 +63,16 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Win32 text survey'
-$form.ClientSize = New-Object System.Drawing.Size(900, 760)
+$form.ClientSize = New-Object System.Drawing.Size(1000, 760)
+# The menu bar a Win32 window has (MainMenu: a real HMENU, as Notepad's).
+$menus = New-Object System.Windows.Forms.MainMenu
+$file = $menus.MenuItems.Add('File')
+[void]$file.MenuItems.Add('New'); [void]$file.MenuItems.Add('Open')
+$recent = $file.MenuItems.Add('Recent')
+[void]$recent.MenuItems.Add('First'); [void]$recent.MenuItems.Add('Second')
+$edit = $menus.MenuItems.Add('Edit')
+[void]$edit.MenuItems.Add('Undo'); [void]$edit.MenuItems.Add('Redo')
+$form.Menu = $menus
 $form.StartPosition = 'Manual'
 $form.Location = New-Object System.Drawing.Point(40, 20)
 $panel = New-Object System.Windows.Forms.FlowLayoutPanel
@@ -78,6 +100,26 @@ $list = List 'Survey list' 16 (1..30 | ForEach-Object { "Row $_" }) $false
 $fruits = List 'Survey fruits' 336 ('FRUITS' -split ',') $false
 $fruits.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq 'Delete' -and $s.FocusedItem) { $s.Items.Remove($s.FocusedItem) } })
 $multi = List 'Survey multi' 520 ('FRUITS' -split ',') $true
+# A third column, as zgx's: a tree (SysTreeView32) of two closed branches
+# and a leaf, and a strip of three tabs.
+$tree = New-Object System.Windows.Forms.TreeView
+$tree.AccessibleName = 'Survey tree'; $tree.HideSelection = $false; $tree.ItemHeight = 28
+$tree.Location = New-Object System.Drawing.Point(736, 16); $tree.Size = New-Object System.Drawing.Size(200, 168)
+foreach ($line in 'Fruits,Lychee,Persimmon', 'Vegetables,Carrot,Leek', 'Grains') {
+    $branch = $line -split ','
+    $node = $tree.Nodes.Add($branch[0])
+    foreach ($leaf in ($branch | Select-Object -Skip 1)) { [void]$node.Nodes.Add($leaf) }
+}
+$form.Controls.Add($tree)
+$strip = New-Object System.Windows.Forms.TabControl
+$strip.AccessibleName = 'Survey tab strip'
+$strip.Location = New-Object System.Drawing.Point(736, 200); $strip.Size = New-Object System.Drawing.Size(200, 80)
+foreach ($name in 'Alpha', 'Beta', 'Gamma') {
+    $page = New-Object System.Windows.Forms.TabPage
+    $page.Text = $name
+    [void]$strip.TabPages.Add($page)
+}
+$form.Controls.Add($strip)
 function Add($control, $name, $width) {
     if ($name) { $control.AccessibleName = $name }
     if ($width) { $control.Width = $width }
@@ -129,7 +171,7 @@ WPF = r"""
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 $A = [System.Windows.Automation.AutomationProperties]
 $window = New-Object System.Windows.Window
-$window.Title = 'WPF text survey'; $window.Width = 940; $window.Height = 820
+$window.Title = 'WPF text survey'; $window.Width = 1040; $window.Height = 850
 $window.WindowStartupLocation = 'Manual'; $window.Left = 40; $window.Top = 20
 $panel = New-Object System.Windows.Controls.StackPanel
 $panel.Margin = 16; $panel.Width = 460
@@ -165,7 +207,53 @@ $fruits.Add_KeyDown({
     }
 })
 $multi = List 'Survey multi' ('FRUITS' -split ',') 'Extended' 0
-$window.Content = $outer
+# A third column, as zgx's: a tree of two closed branches and a leaf, and a
+# strip of three tabs.
+$third = New-Object System.Windows.Controls.StackPanel
+$third.Margin = 16
+[void]$outer.Children.Add($third)
+$tree = New-Object System.Windows.Controls.TreeView
+$A::SetName($tree, 'Survey tree'); $tree.Width = 200; $tree.Height = 168; $tree.HorizontalAlignment = 'Left'
+foreach ($line in 'Fruits,Lychee,Persimmon', 'Vegetables,Carrot,Leek', 'Grains') {
+    $branch = $line -split ','
+    $node = New-Object System.Windows.Controls.TreeViewItem
+    $node.Header = $branch[0]
+    foreach ($leaf in ($branch | Select-Object -Skip 1)) {
+        $child = New-Object System.Windows.Controls.TreeViewItem
+        $child.Header = $leaf
+        [void]$node.Items.Add($child)
+    }
+    [void]$tree.Items.Add($node)
+}
+[void]$third.Children.Add($tree)
+$strip = New-Object System.Windows.Controls.TabControl
+$A::SetName($strip, 'Survey tab strip'); $strip.Width = 200; $strip.Height = 80; $strip.Margin = '0,16,0,0'
+$strip.HorizontalAlignment = 'Left'
+foreach ($name in 'Alpha', 'Beta', 'Gamma') {
+    $item = New-Object System.Windows.Controls.TabItem
+    $item.Header = $name
+    [void]$strip.Items.Add($item)
+}
+[void]$third.Children.Add($strip)
+# The menu bar above them, as a WPF window has one (Menu docked at the top).
+$menu = New-Object System.Windows.Controls.Menu
+function MenuItem($parent, $header) {
+    $item = New-Object System.Windows.Controls.MenuItem
+    $item.Header = $header
+    [void]$parent.Items.Add($item)
+    $item
+}
+$file = MenuItem $menu 'File'
+[void](MenuItem $file 'New'); [void](MenuItem $file 'Open')
+$recent = MenuItem $file 'Recent'
+[void](MenuItem $recent 'First'); [void](MenuItem $recent 'Second')
+$edit = MenuItem $menu 'Edit'
+[void](MenuItem $edit 'Undo'); [void](MenuItem $edit 'Redo')
+$dock = New-Object System.Windows.Controls.DockPanel
+[System.Windows.Controls.DockPanel]::SetDock($menu, 'Top')
+[void]$dock.Children.Add($menu)
+[void]$dock.Children.Add($outer)
+$window.Content = $dock
 function Add($control, $name, $width) {
     if ($name) { $A::SetName($control, $name) }
     if ($width) { $control.Width = $width }
@@ -432,6 +520,24 @@ def survey(args):
                 else:
                     steps.append(step(k, lambda k=k: win.key(k)))
             result["lists"][name] = dict(steps=steps)
+        # Each control through CONTROL_KEYS: where focus is, what the focused
+        # element is now (open or closed, chosen, its value) and what is told.
+        result["controls"] = {}
+        for name, (how, start, keys) in CONTROL_KEYS.items():
+            target = find(start)
+            if target is None:
+                result["controls"][name] = dict(error="no " + start)
+                continue
+            if how == "click":
+                steps = [step("click " + start, lambda target=target: click(target, 30))]
+            else:
+                steps = [step("focus " + start, lambda: uia.ask("focus " + start))]
+            for k in keys:
+                steps.append(step(k, lambda k=k: win.key(k)))
+            # A menu or a drop-down left open closes before the next.
+            win.key("escape")
+            settle()
+            result["controls"][name] = dict(steps=steps)
         # Over the controls, from the password field.
         click(find("Survey password"), 20)
         settle()
@@ -456,7 +562,8 @@ def survey(args):
 # The controls compared, by name: the reference's own and zgx's alike.
 COMPARED = ("Survey", "Survey entry", "Survey text view", "Survey password", "Survey button", "Survey check",
             "Survey scale", "Survey spin", "One", "Two", "Tab one", "Tab two", "Survey drop down", "Survey progress",
-            "Survey list", "Row 1", "Row 2")
+            "Survey list", "Row 1", "Row 2", "Survey tree", "Fruits", "Grains", "Survey tab strip", "Alpha", "Beta",
+            "File", "Edit")
 # What follows where focus and the pointer are, or where a window lies, not
 # what a control is.
 PASSING = {"focused", "rect", "offscreen", "depth", "automation_id", "class", "framework"}
@@ -507,6 +614,21 @@ def compare(zgx, other):
         if told(a) != told(b) or a.get("focused") != b.get("focused") or a.get("chosen") != b.get("chosen"):
             print(f"   {a['step']}: zgx {told(a)} at {a.get('focused')} chosen {a.get('chosen')}")
             print(f"   {' ' * len(a['step'])}  {them} {told(b)} at {b.get('focused')} chosen {b.get('chosen')}")
+    for name in CONTROL_KEYS:
+        print(f"\n== {name}, key by key: focus, the focused element's state, and what is told")
+        zs, os_ = (((survey.get("controls") or {}).get(name) or {}).get("steps", []) for survey in (zgx, other))
+        if not zs or not os_:
+            print(f"   zgx {((zgx.get('controls') or {}).get(name) or {}).get('error')}  "
+                  f"{them} {((other.get('controls') or {}).get(name) or {}).get('error')}")
+        for a, b in zip(zs, os_):
+            def seen(s):
+                return s.get("focused"), s.get("focused_state")
+            mark = "" if seen(a) == seen(b) else "   <- differs"
+            print(f"   {a['step']:14} zgx {seen(a)}{mark}")
+            print(f"   {'':14} {them:3} {seen(b)}")
+            if told(a) != told(b):
+                print(f"   {'':14} told: zgx {told(a)}")
+                print(f"   {'':14}       {them} {told(b)}")
     print("\n== Tab from the password field")
     for survey, who in ((zgx, "zgx"), (other, them)):
         print(f"   {who}: " + ", ".join(t.get("focused") or "none" for t in survey["tab"] if t["step"].startswith("Tab ")))

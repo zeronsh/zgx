@@ -35,6 +35,7 @@ def gtk4_app():
     import ctypes
     g = ctypes.CDLL("libgtk-4.so.1")
     glib = ctypes.CDLL("libglib-2.0.so.0")
+    gio = ctypes.CDLL("libgio-2.0.so.0")
     P, D = ctypes.c_void_p, ctypes.c_double
     for name in ("gtk_window_new", "gtk_box_new", "gtk_entry_new", "gtk_password_entry_new", "gtk_text_view_new",
                  "gtk_text_view_get_buffer", "gtk_button_new_with_label", "gtk_check_button_new_with_label",
@@ -52,14 +53,31 @@ def gtk4_app():
     g.gtk_init()
     win = P(g.gtk_window_new())
     g.gtk_window_set_title(win, b"GTK4 text survey")
-    g.gtk_window_set_default_size(win, 900, 720)
+    g.gtk_window_set_default_size(win, 1000, 760)
     sides = P(g.gtk_box_new(0, 0))
+    # The menu bar above them all (GtkPopoverMenuBar), its items' actions
+    # real so that none shows dimmed.
+    for name in ("gtk_popover_menu_bar_new_from_model", "g_simple_action_group_new", "g_simple_action_new"):
+        (getattr(g, name) if name.startswith("gtk") else getattr(gio, name)).restype = P
+    menus = P(g.gtk_builder_new_from_string(GTK4_MENUS.encode(), -1))
+    group = P(gio.g_simple_action_group_new())
+    gio.g_simple_action_new.argtypes = [ctypes.c_char_p, P]
+    gio.g_action_map_add_action.argtypes = [P, P]
+    for action in (b"new", b"open", b"first", b"second", b"undo", b"redo"):
+        gio.g_action_map_add_action(group, P(gio.g_simple_action_new(action, None)))
+    g.gtk_widget_insert_action_group.argtypes = [P, ctypes.c_char_p, P]
+    g.gtk_widget_insert_action_group(win, b"s", group)
+    g.gtk_popover_menu_bar_new_from_model.argtypes = [P]
+    menu_bar = P(g.gtk_popover_menu_bar_new_from_model(P(g.gtk_builder_get_object(menus, b"menubar"))))
+    whole = P(g.gtk_box_new(1, 0))
+    g.gtk_box_append(whole, menu_bar)
+    g.gtk_box_append(whole, sides)
     box = P(g.gtk_box_new(1, 8))
     g.gtk_widget_set_size_request(box, 460, -1)
     g.gtk_widget_set_margin_start(box, 16)
     g.gtk_widget_set_margin_top(box, 16)
     g.gtk_box_append(sides, box)
-    g.gtk_window_set_child(win, sides)
+    g.gtk_window_set_child(win, whole)
     # Beside them, as zgx's example has them: a list view of rows with a
     # single selection and a scrolled window of lines.
     builder = P(g.gtk_builder_new_from_string(GTK4_SIDE.encode(), -1))
@@ -99,6 +117,47 @@ def gtk4_app():
     gobject_.g_signal_connect_data.argtypes = [P, ctypes.c_char_p, P, P, P, ctypes.c_int]
     gobject_.g_signal_connect_data(controller, b"key-pressed", ctypes.cast(pressed, P), None, None, 0)
     g.gtk_widget_add_controller(P(g.gtk_builder_get_object(builder, b"fruits_view")), controller)
+
+    # A third column, as zgx's: a tree (a list view of a GtkTreeListModel,
+    # each row a GtkTreeExpander) of two closed branches and a leaf, and a
+    # notebook of three tabs.
+    for name in ("gtk_string_list_new", "gtk_tree_list_model_new", "gtk_single_selection_new", "gtk_list_view_new",
+                 "gtk_builder_list_item_factory_new_from_bytes", "gtk_scrolled_window_new", "gtk_string_object_get_string"):
+        getattr(g, name).restype = P
+    glib.g_bytes_new.restype = P
+    glib.g_bytes_new.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    g.gtk_string_list_new.argtypes = [P]
+    g.gtk_string_object_get_string.argtypes = [P]
+    g.gtk_string_object_get_string.restype = ctypes.c_char_p
+
+    def strings(*names):
+        array = (ctypes.c_char_p * (len(names) + 1))(*[n.encode() for n in names], None)
+        return P(g.gtk_string_list_new(array))
+    branches = {b"Fruits": ("Lychee", "Persimmon"), b"Vegetables": ("Carrot", "Leek")}
+
+    @ctypes.CFUNCTYPE(P, P, P)
+    def children(item, data):
+        leaves = branches.get(g.gtk_string_object_get_string(item))
+        # An address: ctypes takes no c_void_p back from a callback.
+        return strings(*leaves).value if leaves else None
+    gtk4_app.tree_callbacks = children
+    g.gtk_tree_list_model_new.argtypes = [P, ctypes.c_int, ctypes.c_int, P, P, P]
+    model = P(g.gtk_tree_list_model_new(strings("Fruits", "Vegetables", "Grains"), 0, 0, ctypes.cast(children, P), None, None))
+    g.gtk_single_selection_new.argtypes = [P]
+    template = GTK4_TREE_ROW.encode()
+    g.gtk_builder_list_item_factory_new_from_bytes.argtypes = [P, P]
+    factory = P(g.gtk_builder_list_item_factory_new_from_bytes(None, P(glib.g_bytes_new(template, len(template)))))
+    g.gtk_list_view_new.argtypes = [P, P]
+    tree = P(g.gtk_list_view_new(P(g.gtk_single_selection_new(model)), factory))
+    third = P(g.gtk_box_new(1, 16))
+    g.gtk_widget_set_margin_start(third, 16)
+    g.gtk_widget_set_margin_top(third, 16)
+    scrolled = P(g.gtk_scrolled_window_new())
+    g.gtk_widget_set_size_request(scrolled, 200, 168)
+    g.gtk_widget_set_halign(scrolled, 1)
+    g.gtk_scrolled_window_set_child(scrolled, tree)
+    g.gtk_box_append(third, scrolled)
+    g.gtk_box_append(sides, third)
 
     def label(widget, name):
         g.gtk_accessible_update_property(widget, 4, name.encode(), -1)  # GTK_ACCESSIBLE_PROPERTY_LABEL
@@ -154,12 +213,73 @@ def gtk4_app():
     notebook = add(g.gtk_notebook_new(), None, 300, 60)
     for tab in (b"Tab one", b"Tab two"):
         g.gtk_notebook_append_page(notebook, P(g.gtk_label_new(tab + b" page")), P(g.gtk_label_new(tab)))
+    strip = P(g.gtk_notebook_new())
+    label(strip, "Survey tab strip")
+    g.gtk_widget_set_size_request(strip, 200, 80)
+    g.gtk_widget_set_halign(strip, 1)
+    for tab in (b"Alpha", b"Beta", b"Gamma"):
+        g.gtk_notebook_append_page(strip, P(g.gtk_label_new(tab + b" page")), P(g.gtk_label_new(tab)))
+    g.gtk_box_append(third, strip)
+    label(tree, "Survey tree")
     g.gtk_window_present(win)
     print("READY", flush=True)
     while True:
         glib.g_main_context_iteration(None, 1)
 
 
+# A tree's row: an expander (its row's branch opens and closes) around a
+# label of the row's string, 28 pixels tall as zgx's.
+GTK4_TREE_ROW = """<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+ <template class="GtkListItem">
+  <property name="child">
+   <object class="GtkTreeExpander" id="expander">
+    <binding name="list-row"><lookup name="item">GtkListItem</lookup></binding>
+    <property name="child">
+     <object class="GtkLabel">
+      <property name="xalign">0</property>
+      <property name="height-request">28</property>
+      <binding name="label"><lookup name="string" type="GtkStringObject"><lookup name="item">expander</lookup></lookup></binding>
+     </object>
+    </property>
+   </object>
+  </property>
+ </template>
+</interface>"""
+# The menus every survey's reference has: File (New, Open, Recent with two)
+# and Edit (Undo, Redo).
+GTK4_MENUS = """<interface>
+ <menu id="menubar">
+  <submenu><attribute name="label">File</attribute>
+   <item><attribute name="label">New</attribute><attribute name="action">s.new</attribute></item>
+   <item><attribute name="label">Open</attribute><attribute name="action">s.open</attribute></item>
+   <submenu><attribute name="label">Recent</attribute>
+    <item><attribute name="label">First</attribute><attribute name="action">s.first</attribute></item>
+    <item><attribute name="label">Second</attribute><attribute name="action">s.second</attribute></item>
+   </submenu>
+  </submenu>
+  <submenu><attribute name="label">Edit</attribute>
+   <item><attribute name="label">Undo</attribute><attribute name="action">s.undo</attribute></item>
+   <item><attribute name="label">Redo</attribute><attribute name="action">s.redo</attribute></item>
+  </submenu>
+ </menu>
+</interface>"""
+# Each control through its keys, as windows_uia_survey.py's CONTROL_KEYS:
+# how it starts (a click on the named element, or focus given to the
+# control) and the keys after (xdotool's names in KEYS).
+CONTROL_KEYS = {
+    "Survey tree": ("click", "Fruits", ["right", "right", "down", "down", "right", "down", "left", "left", "end", "home",
+                                        "left"]),
+    "Survey tab strip": ("click", "Alpha", ["right", "right", "right", "left", "end", "home"]),
+    "Survey scale": ("focus", "Survey scale", ["right", "up", "pageup", "pagedown", "end", "home", "left"]),
+    "Survey spin": ("focus", "Survey spin", ["up", "up", "down", "pageup", "pagedown", "end", "home"]),
+    "Survey drop down": ("focus", "Survey drop down", ["down", "up", "alt+down", "down", "enter", "space", "escape"]),
+    "Survey menu bar": ("click", "Survey entry", ["f10", "down", "down", "down", "right", "escape", "right", "escape",
+                                                  "escape"]),
+}
+KEYS = {"right": "Right", "left": "Left", "up": "Up", "down": "Down", "pageup": "Page_Up", "pagedown": "Page_Down",
+        "end": "End", "home": "Home", "alt+down": "alt+Down", "enter": "Return", "space": "space", "escape": "Escape",
+        "f10": "F10"}
 # The rows of the lists typed into and choosing several, as zgx's example's.
 FRUITS = ("Apple", "Apricot", "Avocado", "Banana", "Blackberry", "Blueberry", "Cherry", "Coconut", "Cranberry", "Date",
           "Dragonfruit", "Elderberry", "Fig", "Grape", "Guava", "Kiwi", "Lemon", "Lime", "Mango", "Melon", "Nectarine",
@@ -689,6 +809,62 @@ def survey(args):
             return attempt(lambda: [reads(Atspi.Selection.get_selected_child(lst, i))
                                     for i in range(Atspi.Selection.get_n_selected_children(lst))])
 
+        # Each control through CONTROL_KEYS: where focus is, what the focused
+        # node is now (open or closed, chosen, checked, its value) and what is
+        # told.
+        result["controls"] = {}
+
+        # GTK4's AT-SPI takes no grab_focus: a click on it instead that
+        # changes nothing, a slider's on its knob, a drop-down's closed again.
+        def focus(target):
+            try:
+                if Atspi.Component.grab_focus(target):
+                    return
+            except GLib.Error:
+                pass
+            box = extents(target)
+            x, y = box.x + min(box.width // 2, 30), box.y + box.height // 2
+            if target.get_role_name() == "slider" and "Value" in target.get_interfaces():
+                low, high = Atspi.Value.get_minimum_value(target), Atspi.Value.get_maximum_value(target)
+                at = (Atspi.Value.get_current_value(target) - low) / (high - low) if high > low else 0
+                x = box.x + 12 + int(at * max(box.width - 24, 0))
+            subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True)
+            if target.get_role_name() == "combo box":
+                settle()
+                key("Escape")()
+        shown_states = {"expandable", "expanded", "collapsed", "selected", "checked", "pressed", "focused"}
+        for name, (how, start, keys) in CONTROL_KEYS.items():
+            target = find(start)
+            if target is None:
+                result["controls"][name] = dict(error="no " + start)
+                continue
+
+            def control_step(label, action):
+                entry = step(label, action)
+                node = focused()
+                if node is not None:
+                    now = dict(states=sorted(set(states(node)) & shown_states))
+                    if "Value" in node.get_interfaces():
+                        now["value"] = attempt(lambda: Atspi.Value.get_current_value(node))
+                    attributes = attempt(node.get_attributes) or {}
+                    if isinstance(attributes, dict):
+                        now.update({k: v for k, v in attributes.items() if k in ("posinset", "setsize", "level")})
+                    entry["focused_state"] = now
+                return entry
+            if how == "click":
+                box = extents(target)
+                x, y = box.x + min(box.width // 2, 30), box.y + min(box.height // 2, 12)
+                steps = [control_step("click " + start, lambda x=x, y=y: subprocess.run(
+                    ["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True))]
+            else:
+                steps = [control_step("focus " + start, lambda target=target: focus(target))]
+            for k in keys:
+                steps.append(control_step(k, key(KEYS[k])))
+            # A menu or a drop-down left open closes before the next.
+            key("Escape")()
+            settle()
+            result["controls"][name] = dict(steps=steps)
+
         # Each list through LIST_KEYS, from a click on its first row: the
         # focused row and the rows chosen after each.
         result["lists"] = {}
@@ -791,7 +967,8 @@ def survey(args):
 # The controls compared, by name: GTK4's own and zgx's alike.
 COMPARED = ("Survey", "Survey entry", "Survey text view", "Survey password", "Survey button", "Survey check",
             "Survey scale", "Survey spin", "One", "Two", "Tab one", "Tab two", "Survey drop down", "Survey progress",
-            "Survey list", "Survey scrolled")
+            "Survey list", "Survey scrolled", "Survey tree", "Fruits", "Grains", "Survey tab strip", "Alpha", "Beta",
+            "File", "Edit")
 # States that follow where focus and the pointer are, not what a control is.
 PASSING = {"focused", "active", "showing", "visible", "selectable-text"}
 
@@ -870,6 +1047,21 @@ def compare(zgx, gtk):
     for a, b in zip(*((survey.get("scrolled") or {}).get("steps", []) for survey in (zgx, gtk))):
         print(f"   {a['step']}: zgx {told(a)} showing {a.get('showing')}")
         print(f"   {' ' * len(a['step'])}  gtk4 {told(b)} showing {b.get('showing')}")
+    for name in CONTROL_KEYS:
+        print(f"\n== {name}, key by key: focus, the focused node's state, and what is told")
+        zs, gs = (((survey.get("controls") or {}).get(name) or {}).get("steps", []) for survey in (zgx, gtk))
+        if not zs or not gs:
+            print(f"   zgx {((zgx.get('controls') or {}).get(name) or {}).get('error')}  "
+                  f"gtk4 {((gtk.get('controls') or {}).get(name) or {}).get('error')}")
+        for a, b in zip(zs, gs):
+            def seen(s):
+                return s.get("focused"), s.get("focused_state")
+            mark = "" if seen(a) == seen(b) else "   <- differs"
+            print(f"   {a['step']:14} zgx  {seen(a)}{mark}")
+            print(f"   {'':14} gtk4 {seen(b)}")
+            if told(a) != told(b):
+                print(f"   {'':14} told: zgx  {told(a)}")
+                print(f"   {'':14}       gtk4 {told(b)}")
     # Tab from the password field: the controls in the order focus reached them.
     print("\n== Tab from the password field")
     for survey, who in ((zgx, "zgx"), (gtk, "gtk4")):
