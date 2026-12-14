@@ -72,12 +72,13 @@ pub use shader_check::{check_fill_shader_whole, check_is_known, check_layer_shad
 mod surfaces;
 #[cfg(target_os = "macos")]
 pub use surfaces::{PixelBuffer, SurfaceReadback, blank_surface};
-/// The direct Metal path's first-frame libraries built ahead (build.rs):
-/// whether each still has its source's hash, or none built (no Metal
-/// toolchain where zgx was built): for tests.
+/// The direct Metal path's libraries built ahead (build.rs: the first
+/// frame's two, and the polyline strokes'): whether each still has its
+/// source's hash, or none built (no Metal toolchain where zgx was built):
+/// for tests.
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
-pub fn debug_built_metal_libraries() -> Option<[bool; 2]> {
+pub fn debug_built_metal_libraries() -> Option<[bool; 3]> {
     metal_frame::built_libraries()
 }
 /// The first-frame libraries loaded from those built ahead, and those
@@ -1258,6 +1259,67 @@ fn push_draw(
             bounds,
             shading: kind,
             // A backdrop filter goes under the first run alone.
+            blur: draw.blur.clone().filter(|_| start == draw.start),
+            ..draw.clone()
+        });
+        start = end;
+    }
+}
+/// A sharp box shadow's quad (`sigma` the least, 0.001; not a transformed
+/// one): drawn by the corners module (`push_sharp`).
+fn sharp_shadow_quad(quad: &Quad) -> bool {
+    quad.options[2] < 0.5 && quad.shape[2] > 0. && quad.shape[2] < 0.0015
+}
+/// `push_draw` for a box with a sharp shadow (`GpuRenderer::sharp_shadow`):
+/// the shadow's quads drawn with `Shading::Continuous` (the corners module,
+/// which antialiases their edge), the rest as `push_draw` splits them, so
+/// its fill keeps the shader it has. Drawn whole (under a backdrop blur, or
+/// into a layer), the box is `Continuous` unless a tiled shadow of its own
+/// needs `Full` (its sharp one stepped then). Out of line: only such boxes
+/// reach it.
+#[cold]
+#[inline(never)]
+fn push_sharp(draws: &mut Vec<Draw>, quads: &[Quad], draw: Draw, polylines: bool, scale: f32) {
+    let items = &quads[draw.start as usize..draw.end as usize];
+    let split = draw.blur.is_none() && !matches!(draw.source, TextureSource::Layer(_));
+    let whole = match items.iter().any(|quad| full_shading(quad) == Shading::Full) {
+        true => Shading::Full,
+        false => Shading::Continuous,
+    };
+    let kind_of = |quad: &Quad| {
+        if polylines && quad.mask[2] > 0. {
+            Shading::Polyline
+        } else if !split {
+            whole
+        } else if sharp_shadow_quad(quad) {
+            Shading::Continuous
+        } else {
+            shading(quad, scale)
+        }
+    };
+    let mut start = draw.start;
+    while start < draw.end {
+        let kind = kind_of(&quads[start as usize]);
+        let tiled = matches!(kind, Shading::Full);
+        let mut end = start + 1;
+        // (A tiled shadow's run takes its box's plain quads after it, as
+        // `push_draw`'s does; a sharp one's doesn't: its box's fill keeps
+        // its own shader.)
+        while end < draw.end && {
+            let next = kind_of(&quads[end as usize]);
+            next == kind || tiled && matches!(next, Shading::Plain)
+        } {
+            end += 1;
+        }
+        let bounds = match (start, end) == (draw.start, draw.end) {
+            true => draw.bounds,
+            false => quad_bounds(&quads[start as usize..end as usize]),
+        };
+        draws.push(Draw {
+            start,
+            end,
+            bounds,
+            shading: kind,
             blur: draw.blur.clone().filter(|_| start == draw.start),
             ..draw.clone()
         });
@@ -3759,6 +3821,36 @@ struct Patchable {
     /// leaves don't count as frames that would patch until one does.
     refused: bool,
 }
+/// A frame walked whole to be kept that wasn't, for the items drawn in
+/// layers of their own among it (`ids`): frames after it keep none (nor
+/// walk to) while each is there with no composite change, in the flushes
+/// read since (up to `flushes`). One of them composited otherwise makes it
+/// `stale`: frames walk to keep again, and the next refused holds it again,
+/// with the same items (an item whose opacity moves each frame refuses
+/// each frame: noted once, not each frame).
+struct KeepBlock {
+    ids: Vec<NodeId>,
+    flushes: u64,
+    stale: bool,
+}
+impl KeepBlock {
+    /// Whether it blocks keeping in `scene`: `None` when a flush went
+    /// unread or one of its items is gone, stale (`false`) from the first
+    /// of its items composited otherwise (now drawn flat, perhaps).
+    fn holds(&mut self, scene: &Scene) -> Option<bool> {
+        let (covered, repaints) = scene.repaints();
+        let whole =
+            *covered.start() == self.flushes + 1 && self.ids.iter().all(|&id| scene.contains(id));
+        self.flushes = *covered.end();
+        if !whole {
+            return None;
+        }
+        self.stale |= repaints.iter().any(|&(id, flags)| {
+            flags & zgx::scene::repaint::COMPOSITE != 0 && self.ids.contains(&id)
+        });
+        Some(!self.stale)
+    }
+}
 /// The items a frame loop leaves (`render_flat`, which may return early),
 /// dropped out of line: their drop inlined at each of its exits grows the
 /// loop, which then costs every frame more instructions (measured: 0.5%).
@@ -6245,6 +6337,12 @@ pub struct GpuRenderer {
     /// Keep no frame to patch (`debug_never_keep`): a reference drawing
     /// every frame afresh.
     never_keep: bool,
+    /// Frames that walked the window whole to keep it (`debug_keep_walks`).
+    keep_walks: usize,
+    /// Kept frames refused by layered items still there (`KeepBlock`).
+    keep_block: Option<Box<KeepBlock>>,
+    /// `KeepBlock`s made (`debug_keep_blocks`).
+    keep_blocks: usize,
     /// Texts a kept frame patched (at most `SHAPED_LIKE`): the ones a kept
     /// frame gives spare room to grow into (`text_room`).
     changed_texts: rustc_hash::FxHashSet<NodeId>,
@@ -6460,6 +6558,10 @@ pub struct GpuRenderer {
     shadow_tile_retry: Option<Box<ShadowTileRetry>>,
     /// Whether this frame's shadows read a corner tile (`shadow_tile`).
     shadows_tiled: bool,
+    /// Whether the shadow `shadow_tile` last took is sharp, its pipeline
+    /// ready (`sharp_shadow`): its box's draw goes to `push_tile_draws`,
+    /// whose runs (`push_sharp`) draw that shadow's edge antialiased.
+    sharp_shadow: bool,
     /// Frame of the last atlas recycle, to detect thrashing.
     atlas_recycled_at: u64,
     /// Compiled on the first backdrop filter.
@@ -7716,6 +7818,9 @@ impl GpuRenderer {
             kept_upload: None,
             kept_ordered: 0,
             never_keep: false,
+            keep_walks: 0,
+            keep_block: None,
+            keep_blocks: 0,
             changed_texts: Default::default(),
             box_draws: Vec::new(),
             draw_made: false,
@@ -7773,6 +7878,7 @@ impl GpuRenderer {
             shadow_tile_credit: (0, 259 * 259),
             shadow_tile_retry: None,
             shadows_tiled: false,
+            sharp_shadow: false,
             // As if last recycled long ago: the first fill recycles.
             atlas_recycled_at: 0_u64.wrapping_sub(ATLAS_THRASH_FRAMES),
             blur_scratch: None,
@@ -8392,6 +8498,50 @@ impl GpuRenderer {
     #[doc(hidden)]
     pub fn debug_kept_items(&self) -> Option<usize> {
         self.kept.as_ref().map(|kept| kept.items.len())
+    }
+    /// A frame walked whole to be kept was (`kept`), and frames after try
+    /// again as they would have; or wasn't: blocked while the layered items
+    /// among `items` that refused it stay as they are (`KeepBlock`), those
+    /// of a stale block again. Refused for none of them (effects, planes),
+    /// frames keep trying.
+    #[cold]
+    #[inline(never)]
+    fn keep_settled(&mut self, scene: &Scene, items: &[zgx::scene::PaintItem<'_>], kept: bool) {
+        match (&mut self.keep_block, kept) {
+            (_, true) => {
+                self.keep_block = None;
+                return;
+            }
+            (Some(block), false) => {
+                block.stale = false;
+                return;
+            }
+            (None, false) => {}
+        }
+        let ids: Vec<NodeId> = items
+            .iter()
+            .filter(|item| item.isolated || changes_unmarked(item.kind))
+            .map(|item| item.id)
+            .collect();
+        self.keep_block = (!ids.is_empty()).then(|| {
+            Box::new(KeepBlock {
+                ids,
+                flushes: *scene.repaints().0.end(),
+                stale: false,
+            })
+        });
+        self.keep_blocks += usize::from(self.keep_block.is_some());
+    }
+    /// `KeepBlock`s made since the renderer was. For tests.
+    #[doc(hidden)]
+    pub fn debug_keep_blocks(&self) -> usize {
+        self.keep_blocks
+    }
+    /// Frames that walked the window whole to keep it to patch, kept or
+    /// not. For tests.
+    #[doc(hidden)]
+    pub fn debug_keep_walks(&self) -> usize {
+        self.keep_walks
     }
     /// Test hook: keep no frame to patch, drawing each afresh (a reference
     /// for frames patched into a kept one).
@@ -9191,7 +9341,16 @@ impl GpuRenderer {
         // first, a full repaint), one after a patched frame, so that
         // patching goes on after a change it can't patch, or one after
         // frames it would have patched.
+        let blocked = match self.keep_block.as_mut().map(|block| block.holds(scene)) {
+            Some(Some(blocks)) => blocks,
+            Some(None) => {
+                self.keep_block = None;
+                false
+            }
+            None => false,
+        };
         let mut keep = !maintained
+            && !blocked
             && !self.never_keep
             && !loops_baked
             && self.plane.is_none()
@@ -9261,6 +9420,7 @@ impl GpuRenderer {
             }
             None => (scene.layer_items(start), merged),
         };
+        self.keep_walks += usize::from(keep);
         // Fades its walk passed draw their bands as one; a frame kept to
         // patch would draw them item by item.
         // A frame kept to patch fades item by item: kept only where that is
@@ -9355,6 +9515,7 @@ impl GpuRenderer {
         self.prepare_effects(scene, &items, self.plane_offset().unwrap_or_default())?;
         // Kept only if every item draws flat (no layer, no effect) from
         // what the scene marks when it changes.
+        let wanted = keep && !stacked;
         let keep = keep
             && !stacked
             && self.effect_jobs.is_empty()
@@ -9363,6 +9524,13 @@ impl GpuRenderer {
             && items
                 .iter()
                 .all(|item| !item.isolated && !changes_unmarked(item.kind));
+        // Walked whole to be kept, and not kept for items in layers of
+        // their own: frames after walk only their damage until one of them
+        // goes or changes how it composites (a window scrolling over a
+        // layered item walked whole each frame for nothing).
+        if wanted && (!keep || self.keep_block.is_some()) {
+            self.keep_settled(scene, &items, keep);
+        }
         self.banding = banding;
         let mut stats = match keep {
             true => self.render_keeping(scene, items, inherited, damage, merged, viewport)?,
@@ -13372,18 +13540,30 @@ impl GpuRenderer {
                                 // Its box blurred read from its corners' tile
                                 // in the atlas (draw.wgsl's shadow), but a
                                 // continuous corner's, which isn't CSS's.
+                                // Under an opaque box, a pixel inside it
+                                // (`opaque_inset`).
+                                let inset = match curved {
+                                    true => 0.,
+                                    false => opaque_inset(style, item.effects.opacity),
+                                };
                                 let (tile, at) = match curved {
                                     true => (0., [0.; 2]),
-                                    false => self.shadow_tile(
-                                        decoration::shadow_tile_corners(
-                                            corners,
-                                            core.width,
-                                            core.height,
-                                        ),
-                                        sigma,
-                                        (core.width, core.height),
-                                        &mut stats,
-                                    ),
+                                    false => {
+                                        let tile = self.shadow_tile(
+                                            decoration::shadow_tile_corners(
+                                                corners,
+                                                core.width,
+                                                core.height,
+                                            ),
+                                            sigma,
+                                            (core.width, core.height),
+                                            &mut stats,
+                                        );
+                                        // A sharp one's box drawn apart, as a
+                                        // tiled canvas is (`sharp_shadow`).
+                                        canvas_tiled |= self.sharp_shadow;
+                                        tile
+                                    }
                                 };
                                 let quad = Quad {
                                     rect: [outer.x, outer.y, outer.width, outer.height],
@@ -13397,9 +13577,14 @@ impl GpuRenderer {
                                     fade: [core.x, core.y, core.width, core.height],
                                     // (Its tile's place, negated, in `options.xy`.)
                                     options: [at[0], at[1], 0., 1.],
-                                    shape: [shadow_hole_radius(own, corners), tile, sigma, 0.],
+                                    shape: [
+                                        (shadow_hole_radius(own, corners) - inset).max(0.),
+                                        tile,
+                                        sigma,
+                                        0.,
+                                    ],
                                     border: corners,
-                                    mask: [0., spread, 0., 0.],
+                                    mask: [0., spread + inset, 0., 0.],
                                 };
                                 let hole = own.iter().copied().fold(0., f32::max);
                                 // (Continuous corners' shadows paint under their
@@ -17745,7 +17930,9 @@ impl GpuRenderer {
         Some((image, rect))
     }
     /// A canvas drawn in tiles (`canvas_tiles`): a draw a tile, each of its
-    /// own image, as `draw` would be. Out of line, as `canvas_tiles`.
+    /// own image, as `draw` would be. Out of line, as `canvas_tiles`. A box
+    /// with a sharp shadow comes here too (`sharp_shadow`), for
+    /// `push_sharp`: so drawing asks nothing more of any other item's draw.
     #[cold]
     #[inline(never)]
     fn push_tile_draws(
@@ -17756,6 +17943,20 @@ impl GpuRenderer {
         scene: &Scene,
         node: NodeId,
     ) {
+        // A box with a sharp shadow (no canvas's quad is one). Its runs
+        // aren't tiles: `canvas_tiles` clears them before it makes any.
+        // (One whose shader fill or continuous corners draw it already draws
+        // as it would.)
+        let items = &quads[draw.start as usize..draw.end as usize];
+        if items.iter().any(sharp_shadow_quad) {
+            let polylines = items.iter().any(|quad| quad.mask[2] > 0.);
+            let (split, scale) = (self.split_shading, self.scale);
+            match draw.shading {
+                Shading::Full => push_sharp(draws, quads, draw.clone(), polylines, scale),
+                _ => push_draw(draws, quads, draw.clone(), split, polylines, scale, None),
+            }
+            return;
+        }
         let runs = std::mem::take(&mut self.tile_runs);
         let mut at = draw.start;
         for (i, &(image, end)) in runs.iter().enumerate() {
@@ -19660,6 +19861,25 @@ impl GpuRenderer {
         self.write_texels(&atlas, (x, y, cell_width, cell_height), &mut rgba);
         Ok((x + 1, y + 1))
     }
+    /// A sharp box shadow (no blur) on the item being drawn: its draw takes
+    /// the corners module for the shadow's quads (`push_sharp`), whose edge
+    /// it antialiases over a device pixel (`SHARP_SHADOW_LINES`). Stepped
+    /// while that pipeline compiles, and drawn again once compiled
+    /// (`images_awaited`). Out of line, and reached only from
+    /// `shadow_tile`: frames of boxes without sharp shadows never come here.
+    #[cold]
+    #[inline(never)]
+    fn sharp_shadow(&mut self) -> (f32, [f32; 2]) {
+        self.sharp_shadow = self.prepare_continuous();
+        match self.sharp_shadow {
+            // (Its box's draw is a tiled canvas's, `canvas_tiled`, whose
+            // runs `push_tile_draws` asks for: none, here.)
+            true if self.tile_runs.is_empty() => self.tile_runs.push((SHARP_RUN, 0)),
+            true => {}
+            false => self.images_awaited = true,
+        }
+        (0., [0.; 2])
+    }
     /// A shadow's corner tile (`decoration::shadow_tile`, or for a box too
     /// small for one `shadow_tile_whole`, the box's own) in the atlas, made
     /// the first time, for a box `size`: as draw.wgsl's shadow reads it, its
@@ -19667,6 +19887,8 @@ impl GpuRenderer {
     /// centre, negated (nothing reads a negative there), for `options.xy`;
     /// 0 for none (a box too small or a corner too round for its blur, or
     /// no room).
+    /// A sharp shadow's (`sigma` the least, 0.001) is none: the corners
+    /// module draws its edge (`sharp_shadow`).
     #[inline(never)]
     fn shadow_tile(
         &mut self,
@@ -19675,6 +19897,10 @@ impl GpuRenderer {
         size: (f32, f32),
         stats: &mut GpuStats,
     ) -> (f32, [f32; 2]) {
+        if sigma <= 0.001 {
+            return self.sharp_shadow();
+        }
+        self.sharp_shadow = false;
         let Some(side) = decoration::shadow_tile_side(corners, sigma, size.0, size.1) else {
             return (0., [0.; 2]);
         };
@@ -22939,6 +23165,9 @@ fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
 /// Where shadows' corner tiles sit among `image_cells`: this bit and a hash
 /// of their corners and sigma.
 const SHADOW_CELL: u64 = 1 << 62;
+/// `tile_runs`' one run for a box with a sharp shadow (`sharp_shadow`),
+/// whose draw goes where a tiled canvas's does.
+const SHARP_RUN: u64 = u64::MAX;
 /// `untile_shadows` for the quads of each draw sampling another texture
 /// than the atlas.
 #[cold]
@@ -24792,7 +25021,13 @@ pub(crate) fn image_effect_source() -> String {
 }
 /// draw.wgsl's lines working out a box's corner, and what they become for
 /// continuous corners: a second `shade` that way, not a copy to keep in step.
-const CONTINUOUS_LINES: [(&str, &str); 5] = [
+const CONTINUOUS_LINES: [(&str, &str); 6] = [
+    // A continuous corner's ring over its slopes' sum, as `CALayer`'s: its
+    // distance (`corner_edge`) is no unit gradient's.
+    (
+        wgsl_text!("     let aa=length(slope);\n"),
+        wgsl_text!("     let aa=select(length(slope),slope.x+slope.y,continuous);\n"),
+    ),
     (
         wgsl_text!("   let distance=reach+min(max(q.x,q.y),0.)-radius;\n"),
         wgsl_text!(
@@ -24830,9 +25065,11 @@ const CONTINUOUS_LINES: [(&str, &str); 5] = [
         ),
     ),
     (
-        wgsl_text!("let aa=max(select(dx+dy,max(dx,dy),radius<=0.),min(0.5,1./viewport.z));"),
         wgsl_text!(
-            "let aa=select(max(select(dx+dy,max(dx,dy),radius<=0.),min(0.5,1./viewport.z)),dx+dy,continuous);"
+            "let aa=max(select(length(slope),max(dx,dy),radius<=0.),min(0.5,1./viewport.z));"
+        ),
+        wgsl_text!(
+            "let aa=select(max(select(length(slope),max(dx,dy),radius<=0.),min(0.5,1./viewport.z)),dx+dy,continuous);"
         ),
     ),
 ];
@@ -24868,12 +25105,31 @@ const REACH_LINES: [(&str, &str); 3] = [
         ),
     ),
 ];
+/// draw.wgsl's line shading a box shadow's blur, and what it becomes for a
+/// sharp one (`sigma` the least, 0.001), whose quads the corners module
+/// draws (`push_sharp`): antialiased over a device pixel across its edge,
+/// as Chrome's is (and draw.wgsl's `rounded`), where the erfc of so small a
+/// sigma stepped on whichever side of a pixel's centre the edge fell. (Not
+/// over its slopes' sum, as a box's own edge: round a corner that reached
+/// pixels past the shadow, which its damage doesn't. Here, not in
+/// draw.wgsl: there it cost a frame of dense cards without a shadow 2.2% of
+/// the GPU's time.)
+const SHARP_SHADOW_LINES: [(&str, &str); 1] = [(
+    wgsl_text!("     color.a*=0.5-0.5*e;\n"),
+    wgsl_text!(
+        "     color.a*=select(0.5-0.5*e,saturate(0.5-distance*viewport.z),v.shape.z<.0015);\n"
+    ),
+)];
 /// The module of `Shading::Continuous`: draw.wgsl, its corners those of
-/// continuous.wgsl where `shape.w` asks, and reaching past the middle where
-/// they do (reach.wgsl).
+/// continuous.wgsl where `shape.w` asks, reaching past the middle where
+/// they do (reach.wgsl), and its sharp box shadows' edges antialiased.
 pub(crate) fn continuous_source() -> String {
     let mut source = wgsl!("draw.wgsl").to_owned();
-    for (line, continuous) in REACH_LINES.into_iter().chain(CONTINUOUS_LINES) {
+    for (line, continuous) in REACH_LINES
+        .into_iter()
+        .chain(CONTINUOUS_LINES)
+        .chain(SHARP_SHADOW_LINES)
+    {
         assert!(
             source.matches(line).count() == 1,
             "draw.wgsl's corner line: {line}"
@@ -25393,6 +25649,26 @@ fn push_shadow(
         return;
     }
     push_shadow_bands(quads, quad, (hole, radius), scale);
+}
+/// How far inside its box a box shadow's hole lies: a logical pixel under
+/// a box whose background colour is opaque (and not faded by its opacity),
+/// as Chrome's `PaintNormalBoxShadow` has it, so the shadow runs under the
+/// box's antialiased edge rather than showing what lies under both there
+/// as a light seam; none under one that shows what's under it.
+#[inline(never)]
+fn opaque_inset(style: &zgx::scene::QuadStyle, opacity: f32) -> f32 {
+    let background = match style
+        .decoration
+        .as_deref()
+        .and_then(|d| d.background.as_ref())
+    {
+        Some(zgx::decoration::Background::Brush(zgx::canvas::Brush::Solid(color))) => *color,
+        _ => style.fill,
+    };
+    match background.3 == 255 && opacity >= 1. {
+        true => 1.,
+        false => 0.,
+    }
 }
 /// `push_shadow` for a box large enough to have an interior to leave out.
 #[inline(never)]
