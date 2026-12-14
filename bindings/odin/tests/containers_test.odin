@@ -42,6 +42,58 @@ show_makes_the_branch_its_state_picks :: proc(t: ^testing.T) {
 	testing.expect(t, !ui.has_text(h, "summary"))
 }
 
+@(private = "file")
+Named :: struct {
+	id: string,
+}
+@(private = "file")
+renamed: ui.Str
+@(private = "file")
+titles_made: int
+@(private = "file")
+named := [3]Named{{"a"}, {"b"}, {"c"}}
+@(private = "file")
+is_renamed :: proc(n: ^Named) -> bool {return ui.get(renamed) == n.id}
+@(private = "file")
+renaming :: proc() -> ui.Node {return ui.text({fmt.tprintf("renaming %s", (^Named)(context.user_ptr).id)})}
+@(private = "file")
+named_title :: proc() -> ui.Node {
+	titles_made += 1
+	return ui.text({fmt.tprintf("title %s", (^Named)(context.user_ptr).id)})
+}
+@(private = "file")
+open_now: ui.Bool
+
+@(test)
+show_follows_a_proc_as_luaus_follows_a_function :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	renamed = ui.state("")
+	open_now = ui.state(false)
+	ui.mount(h, ui.column({
+		ui.show(is_renamed, renaming, named_title, &named[0]),
+		ui.show(is_renamed, renaming, named_title, &named[1]),
+		ui.show(is_renamed, renaming, named_title, &named[2]),
+		ui.show(proc() -> bool {return ui.get(open_now)}, details, summary),
+	}))
+	for s in ([]string{"title a", "title b", "title c", "summary"}) {
+		testing.expectf(t, ui.has_text(h, s), "%s shows", s)
+	}
+	testing.expect_value(t, titles_made, 3)
+	// What each reads changes for all three; only the one it turns makes
+	// its other branch.
+	ui.set(renamed, "b")
+	testing.expect(t, ui.has_text(h, "renaming b"))
+	testing.expect(t, !ui.has_text(h, "title b"))
+	testing.expect(t, ui.has_text(h, "title a") && ui.has_text(h, "title c"))
+	testing.expect_value(t, titles_made, 3)
+	ui.set(renamed, "c")
+	testing.expect(t, ui.has_text(h, "renaming c") && ui.has_text(h, "title b"))
+	testing.expect_value(t, titles_made, 4)
+	ui.set(open_now, true)
+	testing.expect(t, ui.has_text(h, "details") && !ui.has_text(h, "summary"))
+}
+
 tab_view :: proc(tab: int) -> ui.Node {
 	switch tab {
 	case 0:
