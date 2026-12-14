@@ -332,7 +332,8 @@ fn shape_fallback(
     // zgx patch: without spans every glyph has the run's attributes, looked
     // up once rather than for each glyph.
     let one = attrs_list.spans.is_empty();
-    // zgx: and their synthetic slant and weight (`override_fake_italic`).
+    // zgx: and their flags (synthetic slant and weight, the face's:
+    // `override_fake_italic`) worked out once too.
     let run_flags = override_fake_italic(attrs.cache_key_flags, font, &attrs);
     let mut glyph_attrs;
     for (info, pos) in glyph_infos.iter().zip(glyph_positions.iter()) {
@@ -1658,7 +1659,8 @@ fn override_fake_italic(
     font: &Font,
     attrs: &Attrs,
 ) -> CacheKeyFlags {
-    let mut flags = cache_key_flags;
+    // zgx: with its face's (`CacheKeyFlags::SYSTEM_FACE`).
+    let mut flags = cache_key_flags | font.face_flags;
     if !font.italic_or_oblique && (attrs.style == Style::Italic || attrs.style == Style::Oblique) {
         flags |= CacheKeyFlags::FAKE_ITALIC;
     }
