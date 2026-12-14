@@ -411,7 +411,30 @@ shadows_prop :: proc(s: Style, shadows: []Shadow) -> Prop {
 }
 
 // Selectors, for what targets elements: carried with the element.
-id :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ID, name))}
+id :: proc {id_text, id_numbered}
+id_text :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ID, name))}
+// `prefix` and `n` written out (`ui.id("message-", 42)`: "message-42"):
+// a row's id, in the build's scratch with no formatting.
+id_numbered :: proc(prefix: string, n: int) -> Prop {
+	digits: [20]u8
+	at := len(digits)
+	v := u64(n)
+	if n < 0 {v = ~v + 1}
+	for {
+		at -= 1
+		digits[at] = u8('0' + v % 10)
+		v /= 10
+		if v == 0 {break}
+	}
+	if n < 0 {
+		at -= 1
+		digits[at] = '-'
+	}
+	out := make([]u8, len(prefix) + len(digits) - at, context.temp_allocator)
+	copy(out, prefix)
+	copy(out[len(prefix):], digits[at:])
+	return Prop(string_prop(EXTRA_ID, string(out)))
+}
 class :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_CLASS, name))}
 hook :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_HOOK, name))}
 role :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ROLE, name))}

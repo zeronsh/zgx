@@ -54,3 +54,23 @@ a_test_clicks_an_element_by_its_id_and_a_lists_row_by_place :: proc(t: ^testing.
 	testing.expect(t, ui.click_target(h, "go"), "found after a presence changed")
 	testing.expect_value(t, fmt.tprint(clicked[:]), `["go", "second", "third", "tipped", "go", "first", "go"]`)
 }
+
+@(private = "file")
+numbered: [dynamic]string
+
+@(test)
+an_id_written_of_a_prefix_and_a_number_finds_its_element :: proc(t: ^testing.T) {
+	h := ui.headless(ids = true)
+	defer ui.destroy(h)
+	defer delete(numbered)
+	ui.mount(h, ui.column({
+		ui.button({ui.id("message-", 42), ui.on_click(proc() {append(&numbered, "42")}), "Forty-two"}),
+		ui.button({ui.id("at", -7), ui.on_click(proc() {append(&numbered, "-7")}), "Minus seven"}),
+		ui.button({ui.id("n", 0), ui.on_click(proc() {append(&numbered, "0")}), "Zero"}),
+	}))
+	testing.expect(t, ui.click_target(h, "message-42"))
+	testing.expect(t, ui.click_target(h, "at-7"))
+	testing.expect(t, ui.click_target(h, "n0"))
+	testing.expect(t, !ui.click_target(h, "message-4"))
+	testing.expect_value(t, fmt.tprint(numbered[:]), `["42", "-7", "0"]`)
+}

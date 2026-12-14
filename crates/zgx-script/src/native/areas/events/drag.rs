@@ -132,6 +132,30 @@ struct Drags {
     export: Option<Fn3<ExportFn>>,
 }
 
+/// Whether `own` gives any drag property (`apply` has work).
+pub(super) fn given(own: &[RawProp]) -> bool {
+    own.iter().any(|p| {
+        matches!(
+            p.prop,
+            extra::ON_DRAG
+                | extra::DRAG_PREVIEW
+                | extra::DRAG_PREVIEW_ANCHOR
+                | extra::DRAG_PREVIEW_OFFSET
+                | extra::ON_DRAG_END
+                | extra::ON_DRAG_OUTSIDE
+                | extra::DRAG_MOVES_WINDOW
+                | extra::DROP_WHEN
+                | extra::ON_DRAG_OVER
+                | extra::ON_DRAG_LEAVE
+                | extra::ON_DROP
+                | extra::ON_DRAG_SPRING
+                | extra::ON_FILE_DROP
+                | extra::ON_FILE_HOVER
+                | extra::DRAG_EXPORT
+        )
+    })
+}
+
 /// `view` given its node's drag properties among `own`; untouched without.
 ///
 /// # Safety
