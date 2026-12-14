@@ -1840,6 +1840,19 @@ jobs:
           python scripts/windows_capture_probe.py target/debug/examples/atspi_text.exe --output "$env:RUNNER_TEMP\capture-auto" --check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/windows_capture_probe.py target/debug/examples/atspi_text.exe --output "$env:RUNNER_TEMP\capture-gpu" --renderer gpu --check
+      # A mouse wheel's notches turned by SendInput scroll as WinUI 3's
+      # ScrollViewer does (scripts/windows_scroll_feel.py, measured against
+      # it): 5% of the view a line, eased out over about 250 ms. Optimized,
+      # as its frames are counted, without LTO, which only costs link time.
+      - name: Wheel scrolls as WinUI's
+        timeout-minutes: 20
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: |
+          cargo build --release -p zgx-desktop --example scroll_feel --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/windows_scroll_feel.py --zgx target/release/examples/scroll_feel.exe --check
       # zgx-script's unit tests (its file events wait on Windows' own
       # notifications) and its bundled script paths (caught a Windows
       # separator bug), in one run.
