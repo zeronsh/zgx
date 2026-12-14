@@ -320,6 +320,10 @@ impl FontFeatures {
         self.0.as_deref().unwrap_or(&[])
     }
     /// These features with `tag` set to `value`, in place of any it had.
+    /// Not for zgx's tags that paint and layout ask of every text
+    /// (`KEEP_WORDS`, `RTL`, `WHITE_SPACE`: `with_keep_words`, `with_rtl`,
+    /// `with_white_space` note them in `MADE`), so that a label setting
+    /// `tnum` every frame pays nothing for them.
     #[doc(hidden)]
     #[cold]
     #[inline(never)]
@@ -330,11 +334,6 @@ impl FontFeatures {
         match settings.binary_search_by_key(&tag, |(t, _)| *t) {
             Ok(at) => settings[at].1 = value,
             Err(at) => settings.insert(at, (tag, value)),
-        }
-        // Its other tags were noted as these were made: only `tag` is new.
-        let made = Self::made_bit(tag);
-        if made != 0 {
-            MADE.fetch_or(made, std::sync::atomic::Ordering::Relaxed);
         }
         Self(Some(settings.into()))
     }

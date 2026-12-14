@@ -2202,10 +2202,7 @@ impl TextCache {
             // Text that keeps its words whole, or its white space otherwise,
             // is measured by cosmic-text's line breaking, as it is laid out.
             // (Its first span's: a text's lines wrap as one, `lay_out`.)
-            let keeps = zgx::text_layout::FontFeatures::wrap_made_anywhere()
-                && (key.spans.first()).is_some_and(|(_, font, ..)| {
-                    font.features.keep_words() || white_space_kept(font)
-                });
+            let keeps = zgx::text_layout::FontFeatures::wrap_made_anywhere() && keeps_whole(&key);
             let compact = match keeps {
                 true => None,
                 false => Compact::of(&lines, metrics.font_size, &mut self.slab),
@@ -2715,6 +2712,16 @@ impl TextCache {
         by_age.sort_unstable();
         by_age.into_iter().map(|(_, hash)| hash).collect()
     }
+}
+
+/// Whether text of `key` keeps its words whole or its white space (its
+/// first span's: a text's lines wrap as one), so cosmic-text's line
+/// breaking measures it: out of line, as few texts ask.
+#[cold]
+#[inline(never)]
+fn keeps_whole(key: &Key) -> bool {
+    (key.spans.first())
+        .is_some_and(|(_, font, ..)| font.features.keep_words() || white_space_kept(font))
 }
 
 /// Whether a text in `font` keeps its white space other than as written

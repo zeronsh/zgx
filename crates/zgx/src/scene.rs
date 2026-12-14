@@ -4057,8 +4057,10 @@ pub struct Scene {
     /// `corner_radii`'s), so asking whether any do is one load.
     corner_boxes: u32,
     /// Whether `set_kind_known` has more to do than set a kind: boxes with
-    /// radii of their own (`corner_boxes`), or a pixel scale to put borders
-    /// on (`set_box_kind`). One load, as `corner_boxes` alone was.
+    /// radii of their own (`corner_boxes`), a pixel scale to put borders
+    /// on (`set_box_kind`), or a paragraph to give its box's base level
+    /// once a node has run right to left (`FONT_RTL`). One load, as
+    /// `corner_boxes` alone was.
     kinds_watched: bool,
     /// Absolute nodes whose containing block is an ancestor above their
     /// parent: their parents leave them out, and `place_escaped` positions
@@ -4289,6 +4291,19 @@ fn directed(text: &Arc<crate::rich_text::RichText>, rtl: bool) -> NodeKind {
     }
 }
 impl Scene {
+    /// `kind` as node `id` takes it once a node has run right to left
+    /// (`FONT_RTL`), where that differs: a paragraph with its box's base
+    /// level (`directed`). Out of line, on the paths only such a scene
+    /// takes (`set_kind_watched`, `set_directed_leaf_kind`).
+    #[cold]
+    #[inline(never)]
+    fn directed_kind(&self, id: NodeId, kind: &NodeKind) -> Option<NodeKind> {
+        let rtl = self.node(id).rtl;
+        match kind {
+            NodeKind::RichText { text } if text.rtl() != rtl => Some(directed(text, rtl)),
+            _ => None,
+        }
+    }
     /// A scene with only its root, a `width` by `height` viewport.
     pub fn new(width: f32, height: f32) -> Self {
         let root = NodeId {
@@ -7126,9 +7141,13 @@ impl Scene {
         if !turned && !moved {
             return;
         }
-        self.node_mut(id).rtl = rtl;
+        let node = self.node_mut(id);
+        node.rtl = rtl;
+        // Its text is asked again whether it runs right to left (`text_ink`).
+        node.bounds_valid.set(node.bounds_valid.get() & !NON_RTL);
         if rtl {
             self.font_work |= FONT_RTL;
+            self.kinds_watched = true;
         }
         // Children first: a contents node lays out as its last child.
         if turned {
@@ -9073,6 +9092,13 @@ impl Scene {
     /// `set_kind_known` where corners or a pixel scale are to be seen to.
     #[inline(never)]
     fn set_kind_watched(&mut self, id: NodeId, kind: NodeKind, corners: bool) {
+        // A paragraph takes its box's base level, once a node has run right
+        // to left (`kind` itself is never written, so a caller hands its own
+        // over).
+        let kind = match self.font_work & FONT_RTL {
+            0 => kind,
+            _ => self.directed_kind(id, &kind).unwrap_or(kind),
+        };
         // A box's border on device pixels, with a pixel scale set
         // (`set_box_kind`). (Of a text, nothing: compose's text goes by
         // `set_text_kind`.)
@@ -9091,7 +9117,8 @@ impl Scene {
     }
     /// `kinds_watched`, after the corners or pixel scale changed.
     fn watch_kinds(&mut self) {
-        self.kinds_watched = self.corner_boxes != 0 || self.pixel_scale > 0.;
+        self.kinds_watched =
+            self.corner_boxes != 0 || self.pixel_scale > 0. || self.font_work & FONT_RTL != 0;
     }
     /// Box `id`'s border (`quad`'s) on device pixels at the pixel scale
     /// (`round_border`), and what it was given kept for the next scale
@@ -9166,15 +9193,6 @@ impl Scene {
         }
         if let (NodeKind::Text { .. }, NodeKind::Text { .. }) = (&self.node(id).kind, &kind) {
             return self.set_text_over_text(id, kind);
-        }
-        // A paragraph takes its box's base level, once a node has run right
-        // to left: set again as one (`kind` itself is never written, so a
-        // caller hands its own over).
-        if self.font_work & FONT_RTL != 0
-            && let NodeKind::RichText { text } = &kind
-            && text.rtl() != self.node(id).rtl
-        {
-            return self.set_node_kind(id, directed(text, self.node(id).rtl));
         }
         // Renderer caches are keyed by node and kind; only a different kind or
         // a replaced texture-backed resource can leave one stale. Text and
@@ -11035,7 +11053,9 @@ impl Scene {
             if maps.corner_radii.remove(&id).is_some() {
                 self.corner_boxes -= 1;
                 // (`watch_kinds`, beside the maps borrowed.)
-                self.kinds_watched = self.corner_boxes != 0 || self.pixel_scale > 0.;
+                self.kinds_watched = self.corner_boxes != 0
+                    || self.pixel_scale > 0.
+                    || self.font_work & FONT_RTL != 0;
             }
             maps.outline_inners.remove(&id);
             maps.steps.remove(&id);
@@ -12517,9 +12537,26 @@ impl Scene {
         if node.measurement.is_none() || !old.metrics_differ(new) {
             return self.set_kind(id, kind);
         }
-        // Its box's base level, as `set_node_kind` gives it.
-        if self.font_work & FONT_RTL != 0 && new.rtl() != node.rtl {
-            return self.set_leaf_kind(id, directed(new, node.rtl));
+        // Its box's base level, as `set_kind` gives it.
+        if self.font_work & FONT_RTL != 0 {
+            return self.set_directed_leaf_kind(id, kind);
+        }
+        self.damage_subtree(id);
+        let node = self.node_mut(id);
+        node.kind = kind;
+        node.boxed &= !HIT_INSIDE;
+        self.invalidate(id, PAINT);
+        self.invalidate_content_layout(id);
+    }
+    /// The rest of `set_leaf_kind` once a node has run right to left
+    /// (`FONT_RTL`): a paragraph with its box's base level is compared
+    /// again. Out of line, and never back into `set_leaf_kind`, whose own
+    /// code stays as it was.
+    #[cold]
+    #[inline(never)]
+    fn set_directed_leaf_kind(&mut self, id: NodeId, kind: NodeKind) {
+        if let Some(kind) = self.directed_kind(id, &kind) {
+            return self.set_leaf_kind(id, kind);
         }
         self.damage_subtree(id);
         let node = self.node_mut(id);
@@ -14516,15 +14553,18 @@ impl Scene {
             size
         };
         // ASCII holds none: a reply streaming in is checked a word at a
-        // time, not a character at a time.
+        // time, not a character at a time. A paragraph in a box running
+        // right to left (`boxed`) is never noted as holding none, so its
+        // test is here, past the note (the box's turn clears it).
         #[inline(always)]
-        fn rtl<T: AsRef<str> + ?Sized>(text: &T, flags: &std::cell::Cell<u8>) -> bool {
+        fn rtl<T: AsRef<str> + ?Sized>(text: &T, flags: &std::cell::Cell<u8>, boxed: bool) -> bool {
             let validity = flags.get();
             if validity & NON_RTL != 0 {
                 return false;
             }
             let text = text.as_ref();
-            let rtl = !text.is_ascii()
+            let rtl = boxed
+                || !text.is_ascii()
                 && text.chars().any(|c| {
                 matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
             });
@@ -14538,7 +14578,7 @@ impl Scene {
                 text, font_size, ..
             } => {
                 // Headless approximations are not what a renderer draws.
-                if rtl(text, &node.bounds_valid)
+                if rtl(text, &node.bounds_valid, false)
                     || (self.font_measurer.is_none() && self.font_shaper.is_none())
                 {
                     return bounds;
@@ -14560,8 +14600,7 @@ impl Scene {
             }
             NodeKind::RichText { text } => {
                 if text.options() != Default::default()
-                    || (self.font_work & FONT_RTL != 0 && text.rtl())
-                    || rtl(text.text(), &node.bounds_valid)
+                    || rtl(text.text(), &node.bounds_valid, node.rtl)
                     || !self.rich_measurer.is_native()
                 {
                     return bounds;
@@ -24459,6 +24498,55 @@ mod tests {
         scene.flush();
         let bounds = scene.bounds(label);
         assert_eq!(scene.text_ink(label, bounds), bounds);
+    }
+    /// A paragraph's proof that it holds no right-to-left script is let go
+    /// when its box turns right to left: its ink is its whole box (its
+    /// lines start from the right), and its own extent again turned back.
+    #[test]
+    fn a_paragraph_in_a_box_turned_right_to_left_inks_its_whole_box() {
+        use crate::rich_text::{RichText, TextRun};
+        let mut scene = Scene::new(300., 100.);
+        scene.set_rich_text_measurer(|text, _| (text.text().chars().count() as f32 * 4., 10.));
+        let paragraph = NodeKind::RichText {
+            text: Arc::new(
+                RichText::new(
+                    "hello",
+                    vec![TextRun {
+                        range: 0..5,
+                        font_size: 10.,
+                        ..Default::default()
+                    }],
+                )
+                .unwrap(),
+            ),
+        };
+        let id = scene.append(
+            scene.root(),
+            paragraph,
+            Style {
+                width: Some(200.),
+                height: Some(20.),
+                ..Style::default()
+            },
+        );
+        scene.flush();
+        let bounds = scene.bounds(id);
+        let ink = scene.text_ink(id, bounds);
+        assert_ne!(ink, bounds, "left to right: the text's own extent");
+        assert_eq!(
+            scene.text_ink(id, bounds),
+            ink,
+            "asked again, the proof kept"
+        );
+        scene.set_direction(id, Some(Direction::Rtl));
+        scene.flush();
+        let bounds = scene.bounds(id);
+        assert_eq!(scene.text_ink(id, bounds), bounds, "right to left");
+        assert_eq!(scene.text_ink(id, bounds), bounds, "asked again");
+        scene.set_direction(id, Some(Direction::Ltr));
+        scene.flush();
+        let bounds = scene.bounds(id);
+        assert_eq!(scene.text_ink(id, bounds), ink, "turned back");
     }
     #[test]
     fn a_texts_base_level_follows_its_direction_through_font_changes() {

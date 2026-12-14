@@ -323,6 +323,16 @@ fn cased(
     buffer
 }
 
+/// zgx: the case `features` draw their text in (`cased`'s `transform`,
+/// zgx's `_ttf` feature), 0 for its own.
+#[cold]
+#[inline(never)]
+fn transform_of(features: &[crate::Feature]) -> u32 {
+    (features.iter())
+        .find(|feature| feature.tag.as_bytes() == b"_ttf")
+        .map_or(0, |feature| feature.value)
+}
+
 fn shape_fallback(
     scratch: &mut ShapeBuffer,
     glyphs: &mut Vec<ShapeGlyph>,
@@ -361,24 +371,23 @@ fn shape_fallback(
 
     let attrs = attrs_list.get_span(start_run);
     let mut rb_font_features = Vec::new();
-    let mut transform = 0;
 
     // Convert attrs::Feature to harfrust::Feature
     for feature in &attrs.font_features.features {
-        // zgx: text drawn in another case (`text_transform`), its own
-        // characters kept for carets and selections: only text with
-        // features compares a tag for it.
-        if feature.tag.as_bytes() == b"_ttf" {
-            transform = feature.value;
-        }
         rb_font_features.push(harfrust::Feature::new(
             harfrust::Tag::new(feature.tag.as_bytes()),
             feature.value,
             0..usize::MAX,
         ));
     }
-    if transform != 0 {
-        buffer = cased(buffer, line, start_run, end_run, transform);
+    // zgx: text drawn in another case (`text_transform`), its own
+    // characters kept for carets and selections: only text with features
+    // looks for it, out of line.
+    if !attrs.font_features.features.is_empty() {
+        let transform = transform_of(&attrs.font_features.features);
+        if transform != 0 {
+            buffer = cased(buffer, line, start_run, end_run, transform);
+        }
     }
 
     let language = buffer.language();
