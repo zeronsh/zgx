@@ -573,10 +573,10 @@ pub(crate) fn host_built(build: &Rc<dyn Fn() -> View>, applied: Rc<Applied>) -> 
 /// and last child, its own children kept as they come and go.
 ///
 /// One keyed region holds what goes before and after it (`Slot`), and
-/// the element (in a box that hides it) and what is in its place a box in
-/// a region of its own (`wrapped`): a point adds seven nodes (the three
-/// regions, the two boxes, and the first and last child's regions), and
-/// reads its entries once as they change (`followed`).
+/// the element (which hides itself) and what is in its place a box in a
+/// region of its own (`wrapped`): a point adds six nodes (the three
+/// regions, the box, and the first and last child's regions), and reads
+/// its entries once as they change (`followed`).
 pub(crate) fn mount_point(
     element: View,
     at: Rc<Selectable>,
@@ -603,23 +603,19 @@ pub(crate) fn mount_point(
         // come (`compose::portable_adopting`: portable from its first
         // move, nothing before).
         let held_at: Rc<std::cell::Cell<Option<zgx::scene::NodeId>>> = Rc::default();
-        // What wraps it holds what is in its place too: the element (or
-        // what replaces it), then the wraps, as in a script's tree.
-        // In its place while shown, hidden while one replaces or removes
-        // it, or filters it hidden (`display_contents` set by the style,
-        // which `hidden` would not override).
+        // Hidden while one replaces or removes it, or filters it hidden.
         let gone_of = entries.clone();
-        let held = div().child(element).reactive_style(move || {
-            let styles = zgx::style::Styles::new();
+        let held = element.more_style(move |_, out| {
             let entries = gone_of();
             let gone = entries.iter().any(|hook| hook.in_place().is_some())
                 || filtered(&entries, Filtered::Hidden, crate::Value::Bool(false))
                     == crate::Value::Bool(true);
-            match gone {
-                true => styles.hidden(),
-                false => styles.display_contents(),
+            if gone {
+                *out = Some(out.take().unwrap_or_else(zgx::style::Styles::new).hidden());
             }
         });
+        // What wraps it holds what is in its place too: the element (or
+        // what replaces it), then the wraps, as in a script's tree.
         let element = {
             let at = held_at.clone();
             div()
