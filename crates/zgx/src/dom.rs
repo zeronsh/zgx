@@ -2069,7 +2069,7 @@ fn primitive(
                 .focus_group
                 .or(match a.role {
                     Some(Role::ListBox) => Some(crate::input::FocusGroup::Vertical),
-                    Some(Role::TabList | Role::Toolbar) => {
+                    Some(Role::TabList | Role::Toolbar | Role::MenuBar) => {
                         Some(crate::input::FocusGroup::Horizontal)
                     }
                     Some(Role::RadioGroup) => Some(crate::input::FocusGroup::Both),
@@ -2212,6 +2212,7 @@ pub fn aria_role(role: Role) -> Option<&'static str> {
         Role::ListBox => "listbox",
         Role::ListBoxOption => "option",
         Role::Toolbar => "toolbar",
+        Role::MenuBar => "menubar",
         Role::Status => "status",
         Role::TabList => "tablist",
         Role::Tab => "tab",

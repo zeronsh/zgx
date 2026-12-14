@@ -1240,9 +1240,14 @@ impl AccessibilityTree {
                 n.set_max_numeric_value(v);
             }
             // What it moves by: UIA's RangeValue SmallChange, AT-SPI's
-            // minimum increment.
+            // minimum increment. A slider's and a spin button's Page Up and
+            // Down move ten steps: UIA's LargeChange says so, as Win32's
+            // trackbar and WPF's slider say what theirs move.
             if let Some(step) = scene.numeric_step(id) {
                 n.set_numeric_value_step(step);
+                if matches!(semantic.role, Role::Slider | Role::SpinButton) {
+                    n.set_numeric_value_jump(step * 10.);
+                }
             }
             if matches!(
                 semantic.role,
@@ -1789,19 +1794,24 @@ impl AccessibilityTree {
             }
         }
         // Where each list's items are in it ("3 of 5", as a browser's
-        // `<li>` reads), for items the app doesn't say it of: only a tree
-        // with a list counts.
+        // `<li>` reads), and each menu's or menu bar's items (as Win32's
+        // menus say, separators uncounted), for items the app doesn't say it
+        // of: only a tree with a list or a menu counts.
         let mut list_items: HashMap<NodeId, (usize, usize)> = HashMap::default();
-        if ordered.iter().any(|(_, s)| s.role == Role::List) {
+        let counts_items = |role: Role| matches!(role, Role::List | Role::Menu | Role::MenuBar);
+        if ordered.iter().any(|(_, s)| counts_items(s.role)) {
             let mut counts: HashMap<NodeId, usize> = HashMap::default();
             let mut lists: Vec<(NodeId, NodeId, usize)> = Vec::new();
             for (id, semantic) in &ordered {
                 let Some(&list) = parents.get(id) else {
                     continue;
                 };
-                if semantic.role == Role::ListItem
-                    && semantics.get(list).is_some_and(|s| s.role == Role::List)
-                {
+                let in_set = |parent: Role| match semantic.role {
+                    Role::ListItem => parent == Role::List,
+                    Role::MenuItem => matches!(parent, Role::Menu | Role::MenuBar),
+                    _ => false,
+                };
+                if semantics.get(list).is_some_and(|s| in_set(s.role)) {
                     let count = counts.entry(list).or_default();
                     *count += 1;
                     lists.push((*id, list, *count));
@@ -2557,6 +2567,7 @@ fn role(r: Role) -> accesskit::Role {
         Role::ListBox => accesskit::Role::ListBox,
         Role::ListBoxOption => accesskit::Role::ListBoxOption,
         Role::Toolbar => accesskit::Role::Toolbar,
+        Role::MenuBar => accesskit::Role::MenuBar,
         Role::Status => accesskit::Role::Status,
         Role::TabList => accesskit::Role::TabList,
         Role::Tab => accesskit::Role::Tab,
@@ -5461,6 +5472,51 @@ mod vocabulary_tests {
         assert!(after.contains(&(Some(3), Some(4))), "{after:?}");
     }
 
+    /// A menu bar's items and a menu's say where they are in it ("1 of 2"),
+    /// as Win32's menus do; a separator isn't one of them.
+    #[test]
+    fn menu_items_say_where_they_are_in_their_menu() {
+        let mut ui = Ui::new(400., 300.);
+        ui.mount(
+            column()
+                .child(
+                    row()
+                        .role(Role::MenuBar)
+                        .child(button().role(Role::MenuItem).child("File"))
+                        .child(button().role(Role::MenuItem).child("Edit")),
+                )
+                .child(
+                    column()
+                        .role(Role::Menu)
+                        .child(button().role(Role::MenuItem).child("Undo"))
+                        .child(row().h(1.))
+                        .child(button().role(Role::MenuItem).child("Redo")),
+                ),
+        );
+        let nodes = project(&mut ui);
+        assert_eq!(find(&nodes, accesskit::Role::MenuBar).len(), 1);
+        let places: Vec<_> = find(&nodes, accesskit::Role::MenuItem)
+            .iter()
+            .map(|n| {
+                (
+                    n.label().map(str::to_owned),
+                    n.position_in_set(),
+                    n.size_of_set(),
+                )
+            })
+            .collect();
+        let at = |label: &str| {
+            places
+                .iter()
+                .find(|(l, ..)| l.as_deref() == Some(label))
+                .map(|(_, position, size)| (*position, *size))
+        };
+        assert_eq!(at("File"), Some((Some(0), Some(2))), "{places:?}");
+        assert_eq!(at("Edit"), Some((Some(1), Some(2))), "{places:?}");
+        assert_eq!(at("Undo"), Some((Some(0), Some(2))), "{places:?}");
+        assert_eq!(at("Redo"), Some((Some(1), Some(2))), "{places:?}");
+    }
+
     #[test]
     fn headings_say_their_level_and_are_named_by_their_text() {
         let mut ui = Ui::new(400., 300.);
@@ -6114,6 +6170,19 @@ mod atspi_tests {
         };
         assert_eq!(level("Alpha").as_deref(), Some("1"));
         assert_eq!(level("Apple").as_deref(), Some("2"));
+        // And where among its own siblings, as a GTK tree's rows: the two
+        // roots, Alpha's one leaf (before, the roots had no size and Apple
+        // took its parent's 2).
+        let place = |name| {
+            let attributes = named(AtspiRole::TreeItem, name).attributes().unwrap();
+            (
+                attributes.get("posinset").cloned(),
+                attributes.get("setsize").cloned(),
+            )
+        };
+        assert_eq!(place("Alpha"), (Some("1".into()), Some("2".into())));
+        assert_eq!(place("Beta"), (Some("2".into()), Some("2".into())));
+        assert_eq!(place("Apple"), (Some("1".into()), Some("1".into())));
     }
 
     /// A data grid's Selection is its rows chosen, as a GtkColumnView's is
@@ -6930,6 +6999,8 @@ mod slider_tests {
         assert!(!spin.supports_action(Action::Click));
         assert_eq!(spin.numeric_value(), Some(3.));
         assert_eq!(spin.numeric_value_step(), Some(1.));
+        // Page Up and Down move ten steps: UIA's LargeChange.
+        assert_eq!(spin.numeric_value_jump(), Some(10.));
         assert_eq!(
             (spin.min_numeric_value(), spin.max_numeric_value()),
             (Some(0.), Some(10.))
@@ -7003,6 +7074,9 @@ mod slider_tests {
         // A slider's own step, told as well.
         let volume = sent("volume");
         assert_eq!(volume.numeric_value_step(), Some(5.));
+        // Page Up and Down move ten (UIA's LargeChange), as Win32's
+        // trackbar and WPF's slider tell what theirs move.
+        assert_eq!(volume.numeric_value_jump(), Some(50.));
         assert_eq!(volume.numeric_value(), Some(20.));
     }
 }

@@ -11701,7 +11701,9 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
     // Composite widgets keep one Tab stop, as a browser's do.
     let focus_group = focus_group.or(match role {
         Some(Role::ListBox) => Some(crate::input::FocusGroup::Vertical),
-        Some(Role::TabList | Role::Toolbar) => Some(crate::input::FocusGroup::Horizontal),
+        Some(Role::TabList | Role::Toolbar | Role::MenuBar) => {
+            Some(crate::input::FocusGroup::Horizontal)
+        }
         // Every arrow, as a browser's radio buttons take them.
         Some(Role::RadioGroup) => Some(crate::input::FocusGroup::Both),
         _ => None,

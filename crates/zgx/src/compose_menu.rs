@@ -240,11 +240,14 @@ pub(crate) fn mount(
         // A submenu opens towards the line's end: right to left, the left.
         // The panels are in an overlay; the menu's own trigger says which
         // way its text runs.
-        let rtl = {
+        let root = {
             let mut root = menu.clone();
             while let Some(parent) = root.parent.clone() {
                 root = parent;
             }
+            root
+        };
+        let rtl = {
             let scene = ui.scene.borrow();
             root.trigger
                 .filter(|t| scene.contains(*t))
@@ -255,6 +258,23 @@ pub(crate) fn mount(
         } else {
             (Key::ArrowLeft, Key::ArrowRight)
         };
+        // In a menu bar's menu, the arrows away from a submenu go to the
+        // bar's next menu, opened, as Win32's, GTK's and AppKit's do.
+        let to_neighbour = |forward: bool| {
+            let trigger = root.trigger?;
+            let next = bar_neighbour(&ui, trigger, forward)?;
+            menu.close_chain();
+            ui.input.focus(&ui.scene, Some(next));
+            ui.input.dispatch_to(&ui.scene, next, InputEvent::Activate);
+            Some(())
+        };
+        if *key == back && !menu.submenu {
+            if to_neighbour(false).is_some() {
+                cx.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         if *key == back && menu.submenu {
             menu.open.set(false);
             if let Some(trigger) = menu.trigger {
@@ -273,6 +293,9 @@ pub(crate) fn mount(
                 .find(|child| child.submenu && child.trigger == Some(cx.target));
             if let Some(child) = child {
                 child.open.set(true);
+                cx.prevent_default();
+                cx.stop_propagation();
+            } else if to_neighbour(true).is_some() {
                 cx.prevent_default();
                 cx.stop_propagation();
             }
@@ -316,6 +339,44 @@ pub(crate) fn mount(
     });
 }
 
+/// The item of the menu bar holding `trigger` before or after it (`forward`),
+/// round its ends; none if it isn't in a menu bar of two or more.
+fn bar_neighbour(ui: &Ui, trigger: NodeId, forward: bool) -> Option<NodeId> {
+    let scene = ui.scene.borrow();
+    if !scene.contains(trigger) {
+        return None;
+    }
+    let semantics = ui.semantics.borrow();
+    let bar = scene.ancestors(trigger).find(|node| {
+        semantics
+            .get(*node)
+            .is_some_and(|n| n.role == Role::MenuBar)
+    })?;
+    let mut pending = vec![bar];
+    let mut items = Vec::new();
+    while let Some(node) = pending.pop() {
+        // Not `is_enabled`: the open menu's focus scope holds the bar out.
+        if let Some(n) = semantics.get(node)
+            && n.role == Role::MenuItem
+        {
+            if !n.disabled {
+                items.push(node);
+            }
+            continue;
+        }
+        pending.extend(scene.children(node).iter().rev().copied());
+    }
+    let at = items.iter().position(|node| *node == trigger)?;
+    if items.len() < 2 {
+        return None;
+    }
+    let next = if forward {
+        (at + 1) % items.len()
+    } else {
+        (at + items.len() - 1) % items.len()
+    };
+    Some(items[next])
+}
 /// A chosen item flashes off and on, then its menu closes and `then` (its
 /// action) runs, as AppKit's menus confirm a choice (where menus are windows
 /// of their own, but on Windows, whose menus close at once). Choosing again

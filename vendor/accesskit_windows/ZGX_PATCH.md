@@ -148,8 +148,15 @@ WebView2 set it. 0.35.1 and upstream main still leave it out.
     empty), where a Win32 list view's items are selection items and its
     selection names them. macOS's adapter has the same patch (`table_rows`).
     - Tested by `tests::grid_selection::a_grids_chosen_rows_are_its_selection`.
+13. An item's size of set is its own (`size_of_set`), else its container's.
+    Upstream read the container's alone, as AccessKit put the count on the
+    list: zgx gives each item its own (ARIA's `aria-setsize`), so a tree's
+    items said 0 of their size and each item's text the size of the item's
+    siblings, where a Win32 tree view's items say theirs ("1 of 3", a
+    branch's leaves "1 of 2"). The AT-SPI adapter has the same patch.
+    - Tested by `tests::set_size::each_tree_item_counts_its_own_siblings`.
 
-Items 9 to 12 came from `scripts/windows_uia_survey.py`, which reads zgx's
+Items 9 to 13 came from `scripts/windows_uia_survey.py`, which reads zgx's
 `atspi_text` example and Win32's (WinForms) and WPF's own controls through
 UI Automation on CI's Windows runner (`.github/workflows/uia-survey-windows.yml`,
 run by hand) and prints where they differ; `docs/validation.md` keeps what
