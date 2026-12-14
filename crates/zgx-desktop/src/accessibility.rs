@@ -1040,7 +1040,7 @@ impl AccessibilityTree {
                         && cached.is_disabled() == disabled
                         && cached.controls() == controls.as_slice()
                         && cached.position_in_set()
-                            == semantic.position_in_set.or(counted.map(|c| c.0))
+                            == set_position(semantic.position_in_set.or(counted.map(|c| c.0)))
                         && cached.size_of_set() == semantic.size_of_set.or(counted.map(|c| c.1))
                         && look.as_ref().is_none_or(|look| look.is_on(cached))
                         && if cuts.is_empty() {
@@ -1318,7 +1318,8 @@ impl AccessibilityTree {
                 n.add_action(Action::Focus);
             }
             let counted = list_items.get(&id);
-            if let Some(position) = semantic.position_in_set.or(counted.map(|c| c.0)) {
+            if let Some(position) = set_position(semantic.position_in_set.or(counted.map(|c| c.0)))
+            {
                 n.set_position_in_set(position);
             }
             if let Some(size) = semantic.size_of_set.or(counted.map(|c| c.1)) {
@@ -1350,10 +1351,10 @@ impl AccessibilityTree {
                     None => {}
                 }
             }
-            if semantic.role == Role::ScrollView && semantic.size_of_set.is_some() {
+            if scrolls(semantic) && semantic.size_of_set.is_some() {
                 n.add_action(Action::Focus);
             }
-            if semantic.role == Role::ScrollView {
+            if scrolls(semantic) {
                 match semantic.scroll_axis.unwrap_or(ScrollAxis::Vertical) {
                     ScrollAxis::Vertical => {
                         n.add_action(Action::ScrollUp);
@@ -2835,6 +2836,19 @@ pub(crate) fn expand_action(ui: &zgx::widgets::Ui, node: NodeId, expand: bool) {
         .dispatch_to(&ui.scene, node, zgx::input::InputEvent::Activate);
 }
 
+/// An item's place in its set as AccessKit counts it, from zero (its
+/// adapters add one for UI Automation and AT-SPI), from zgx's, ARIA's
+/// `aria-posinset`, which counts from one: the first row read "1 of 30".
+fn set_position(position: Option<usize>) -> Option<usize> {
+    position.map(|p| p.saturating_sub(1))
+}
+
+/// Whether `node` scrolls what it holds: a scroll view, or a virtual list
+/// navigated by its rows, which is their list (counted: `size_of_set`).
+fn scrolls(node: &zgx::semantics::SemanticNode) -> bool {
+    node.role == Role::ScrollView || (node.role == Role::List && node.size_of_set.is_some())
+}
+
 pub(crate) fn scroll_action(ui: &zgx::widgets::Ui, node: NodeId, action: Action) -> bool {
     let (axis, direction) = match action {
         Action::ScrollUp => (ScrollAxis::Vertical, -1.),
@@ -2844,9 +2858,11 @@ pub(crate) fn scroll_action(ui: &zgx::widgets::Ui, node: NodeId, action: Action)
         _ => return false,
     };
     if !ui.scene.borrow().contains(node)
-        || !ui.semantics.borrow().get(node).is_some_and(|n| {
-            n.role == Role::ScrollView && n.scroll_axis.unwrap_or(ScrollAxis::Vertical) == axis
-        })
+        || !ui
+            .semantics
+            .borrow()
+            .get(node)
+            .is_some_and(|n| scrolls(n) && n.scroll_axis.unwrap_or(ScrollAxis::Vertical) == axis)
     {
         return false;
     }
@@ -5439,12 +5455,12 @@ mod vocabulary_tests {
         };
         assert_eq!(
             items(&mut ui),
-            [(Some(1), Some(3)), (Some(2), Some(3)), (Some(3), Some(3))]
+            [(Some(0), Some(3)), (Some(1), Some(3)), (Some(2), Some(3))]
         );
         count.set(4);
         let after = items(&mut ui);
-        assert!(after.contains(&(Some(1), Some(4))), "{after:?}");
-        assert!(after.contains(&(Some(4), Some(4))), "{after:?}");
+        assert!(after.contains(&(Some(0), Some(4))), "{after:?}");
+        assert!(after.contains(&(Some(3), Some(4))), "{after:?}");
     }
 
     #[test]
@@ -6100,6 +6116,151 @@ mod atspi_tests {
         };
         assert_eq!(level("Alpha").as_deref(), Some("1"));
         assert_eq!(level("Apple").as_deref(), Some("2"));
+    }
+
+    /// A list a person moves through by its rows is a list to AT-SPI, as a
+    /// GtkListView is: its Selection says which row is chosen, and a row
+    /// chosen anew tells `selection-changed`. A scroll view is a scroll
+    /// pane, as a GtkScrolledWindow is.
+    #[test]
+    fn a_list_tells_its_chosen_row_and_a_scroll_view_is_a_scroll_pane() {
+        use accesskit_atspi_common::{Interface, ObjectEvent};
+        use std::sync::{Arc, Mutex};
+        struct Log(Arc<Mutex<Vec<String>>>);
+        impl AdapterCallback for Log {
+            fn register_interfaces(
+                &self,
+                _: &Adapter,
+                _: accesskit_atspi_common::NodeId,
+                _: InterfaceSet,
+            ) {
+            }
+            fn unregister_interfaces(
+                &self,
+                _: &Adapter,
+                _: accesskit_atspi_common::NodeId,
+                _: InterfaceSet,
+            ) {
+            }
+            fn emit_event(&self, _: &Adapter, event: Event) {
+                if let Event::Object {
+                    event: ObjectEvent::SelectionChanged,
+                    ..
+                } = event
+                {
+                    self.0.lock().unwrap().push("selection-changed".into());
+                }
+            }
+        }
+        let mut ui = Ui::new(600., 400.);
+        let (offset, lines) = (ui.signal(0.), ui.signal(0.));
+        let chosen = ui.signal(0_usize);
+        let shown = chosen.clone();
+        ui.mount(
+            row()
+                .child(
+                    virtual_list(
+                        offset,
+                        28.,
+                        1,
+                        || 10,
+                        |n| n,
+                        move |index, _, _| {
+                            let (shown, at) = (shown.clone(), index.get());
+                            div()
+                                .h(28.)
+                                .role(zgx::semantics::Role::ListItem)
+                                .focusable(true)
+                                .selected_when(move || shown.get() == at)
+                                .child(format!("Row {}", at + 1))
+                        },
+                    )
+                    .keyboard_navigation(true)
+                    .accessible_label("Rows")
+                    .w(200.)
+                    .h(168.),
+                )
+                .child(
+                    scroll(lines)
+                        .accessible_label("Lines")
+                        .w(200.)
+                        .h(120.)
+                        .children((1..=12).map(|n| text(format!("Line {n}")))),
+                ),
+        );
+        ui.prepare_frame();
+        let mut tree = AccessibilityTree::new();
+        let update = tree.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut adapter = Adapter::new(
+            &AppContext::new(None),
+            Log(events.clone()),
+            update,
+            true,
+            WindowBounds::default(),
+            Ignore,
+        );
+        let find = |adapter: &Adapter, name: &str| {
+            let mut nodes = Vec::new();
+            walk(
+                adapter,
+                adapter.platform_node(adapter.root_id()),
+                &mut nodes,
+            );
+            nodes
+                .into_iter()
+                .find(|n| n.name().unwrap() == name)
+                .unwrap_or_else(|| panic!("no {name}"))
+        };
+        let rows = find(&adapter, "Rows");
+        assert_eq!(rows.role().unwrap(), AtspiRole::List);
+        assert!(
+            rows.state().contains(State::Focusable),
+            "focused as its rows are"
+        );
+        assert!(rows.interfaces().unwrap().contains(Interface::Selection));
+        let selected = |adapter: &Adapter| {
+            let rows = find(adapter, "Rows");
+            (0..rows.n_selected_children().unwrap() as usize)
+                .map(|i| {
+                    let child = rows.selected_child(i).unwrap().unwrap();
+                    adapter.platform_node(child).name().unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(selected(&adapter), ["Row 1"]);
+        // The first row reads "1 of 10" (before, "2 of 10": AccessKit counts
+        // from zero, and was given ARIA's count from one).
+        let mut nodes = Vec::new();
+        walk(
+            &adapter,
+            adapter.platform_node(adapter.root_id()),
+            &mut nodes,
+        );
+        let first = nodes
+            .iter()
+            .find(|n| n.role().unwrap() == AtspiRole::ListItem && n.name().unwrap() == "Row 1")
+            .expect("the first row")
+            .attributes()
+            .unwrap();
+        assert_eq!(
+            (first["posinset"].as_str(), first["setsize"].as_str()),
+            ("1", "10")
+        );
+        assert_eq!(
+            find(&adapter, "Lines").role().unwrap(),
+            AtspiRole::ScrollPane
+        );
+        chosen.set(1);
+        ui.prepare_frame();
+        adapter.update(tree.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.));
+        assert_eq!(selected(&adapter), ["Row 2"]);
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .contains(&"selection-changed".to_owned())
+        );
     }
 
     /// Controls' states and relations as GTK's: a slider, a progress bar
