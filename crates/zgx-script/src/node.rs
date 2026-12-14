@@ -1893,7 +1893,8 @@ impl Kind {
 
 #[derive(Clone)]
 pub(crate) enum Text {
-    Literal(String),
+    /// As the scene holds it: a row's literal shown without a copy.
+    Literal(zgx::TextStr),
     /// `"Count: {count}"`: interpolated in Rust, no script call per update.
     Template(Vec<Segment>),
     /// Followed: rerun when what it reads changes.
@@ -4186,7 +4187,7 @@ fn handler(value: mlua::Value) -> mlua::Result<Handler> {
 /// unless it happens to look like `{identifier}`.
 fn template(lua: &Lua, text: &str) -> mlua::Result<Text> {
     if !text.contains(['{', '}']) {
-        return Ok(Text::Literal(text.to_owned()));
+        return Ok(Text::Literal(text.into()));
     }
     let env = env(lua)?;
     let prefix = module_prefix(lua, &env);
@@ -4262,7 +4263,7 @@ fn template(lua: &Lua, text: &str) -> mlua::Result<Text> {
         rest = after;
     }
     if segments.is_empty() {
-        return Ok(Text::Literal(literal));
+        return Ok(Text::Literal(zgx::TextStr::new(&literal)));
     }
     if !literal.is_empty() {
         segments.push(Segment::Literal(literal));
@@ -4288,15 +4289,15 @@ fn text_of(lua: &Lua, value: mlua::Value, what: &str, literal: bool) -> mlua::Re
         return Ok(Text::Template(vec![Segment::State(state, Rc::from([]))]));
     }
     Ok(match value {
-        mlua::Value::String(s) if literal => Text::Literal(lossy(&s, str::to_owned)),
+        mlua::Value::String(s) if literal => Text::Literal(lossy(&s, zgx::TextStr::new)),
         mlua::Value::String(s) => lossy(&s, |text| template(lua, text))?,
         mlua::Value::Function(f) => Text::Computed(Computed::Script(f)),
         mlua::Value::UserData(ref ud) if ud.is::<crate::i18n::MessageUd>() => Text::Computed(
             Computed::Message(ud.borrow::<crate::i18n::MessageUd>()?.0.clone()),
         ),
-        mlua::Value::Number(n) => Text::Literal(Value::Num(n).to_string()),
-        mlua::Value::Integer(n) => Text::Literal(n.to_string()),
-        mlua::Value::Nil => Text::Literal(String::new()),
+        mlua::Value::Number(n) => Text::Literal(Value::Num(n).to_string().into()),
+        mlua::Value::Integer(n) => Text::Literal(n.to_string().into()),
+        mlua::Value::Nil => Text::Literal(zgx::TextStr::empty()),
         other => {
             return Err(mlua::Error::runtime(format!(
                 "{what} takes a string, a state or a function, not {}",
@@ -6544,7 +6545,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             // The content is element 1; the rest are styles.
             let mut args = TextArgs::default();
-            let mut node = Node::new(owner, Kind::Text(Text::Literal(String::new())));
+            let mut node = Node::new(owner, Kind::Text(Text::Literal(zgx::TextStr::empty())));
             fill_from(lua, &mut node, &table, Some(&mut args), lint)?;
             let literal = args.literal.unwrap_or(false);
             node.kind = Kind::Text(text_of(lua, args.content, "ui.text", literal)?);
@@ -6578,7 +6579,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             drop(keys);
             let mut args = TextArgs::default();
-            let empty = Kind::Text(Text::Literal(String::new()));
+            let empty = Kind::Text(Text::Literal(zgx::TextStr::empty()));
             let (owner, lint) = owner_and_lint(lua)?;
             let mut node = Node::new(owner, empty);
             fill_from(lua, &mut node, &table, Some(&mut args), lint)?;

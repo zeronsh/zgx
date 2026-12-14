@@ -26,9 +26,10 @@ use windows::{
         Graphics::Gdi::ClientToScreen,
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemAlloc, FORMATETC, IDataObject},
-            Variant::{VARIANT, VT_I4, VT_UNKNOWN},
+            Variant::{VARIANT, VT_BOOL, VT_I4, VT_UNKNOWN},
         },
         UI::{
+            Input::Ime::{HIMC, IACE_CHILDREN, IACE_DEFAULT, ImmAssociateContextEx},
             TextServices::{
                 CLSID_TF_CategoryMgr, CLSID_TF_DisplayAttributeMgr, CLSID_TF_ThreadMgr,
                 GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE, ITextStoreACP2, ITextStoreACP2_Impl,
@@ -45,6 +46,7 @@ use windows::{
                 TS_E_INVALIDPOS, TS_E_NOLOCK, TS_E_SYNCHRONOUS, TS_LC_CHANGE, TS_LF_READ,
                 TS_LF_READWRITE, TS_LF_SYNC, TS_RT_PLAIN, TS_RUNINFO, TS_S_ASYNC, TS_SELECTION_ACP,
                 TS_SELECTIONSTYLE, TS_SS_NOHIDDENTEXT, TS_STATUS, TS_TEXTCHANGE,
+                TSATTRID_Text_Orientation, TSATTRID_Text_VerticalWriting,
             },
             WindowsAndMessaging::GetClientRect,
         },
@@ -74,12 +76,16 @@ struct Shared {
     /// The document's length when the input method last heard of it.
     told_len: usize,
     layout_changed: bool,
+    /// The input method edited the text under the lock it holds: its layout
+    /// changed, told as the lock ends (`grant`).
+    edited: bool,
     /// What reads an input method's display attributes (how it marks its
     /// composition's clauses), made when one first composes.
     attributes: Option<(ITfCategoryMgr, ITfDisplayAttributeMgr)>,
-    /// The framework asked for the input scope (`RequestSupportedAttrs`),
-    /// to fetch with `RetrieveRequestedAttrs`.
-    scope_asked: bool,
+    /// The attributes the framework asked for (`RequestSupportedAttrs`,
+    /// `RequestAttrsAtPosition`), to fetch with `RetrieveRequestedAttrs`:
+    /// `ATTRIBUTES`' bits.
+    asked: u8,
     /// The input scope it was last told of (`retell_scope`).
     told_scope: i32,
 }
@@ -87,46 +93,38 @@ struct Shared {
 /// The Text Services Framework for one window.
 pub(crate) struct Tsf {
     thread: ITfThreadMgr,
-    document: ITfDocumentMgr,
-    _context: ITfContext,
-    shared: Rc<RefCell<Shared>>,
+    client: u32,
+    hwnd: HWND,
+    /// The focused editor's document, or the last one's while none has
+    /// focus.
+    doc: Document,
+    /// The editor's before it: an input method may still edit it, its
+    /// composition committed as focus left (Microsoft Pinyin writes it again
+    /// after), and its edit lands there. Kept until focus moves on again.
+    retired: Option<Document>,
     focused: bool,
+    /// The editor and selection where the candidates' place last moved.
+    placed: std::cell::Cell<(Option<zgx::scene::NodeId>, (usize, usize, bool))>,
+}
+
+/// A document manager with one context over an editor's text store, as
+/// RichEdit and WPF's TextBox each have their own: an input method's edit
+/// reaches the editor it was composing in, never the next one focused.
+struct Document {
+    manager: ITfDocumentMgr,
+    context: ITfContext,
+    shared: Rc<RefCell<Shared>>,
     /// The context's text-edit sink (`OnEndEdit`), advised while it lives.
     edits: Option<u32>,
 }
 
-/// Whether windows use the framework (`Application::text_services`).
-pub(crate) static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-
-/// Whether a window uses the framework.
-fn enabled() -> bool {
-    choose(
-        zgx::env::var_os("ZGX_TSF").as_deref(),
-        ENABLED.load(std::sync::atomic::Ordering::Relaxed),
-    )
-}
-/// `ZGX_TSF=0` or `1` if set (the user's), else what the app chose.
-fn choose(env: Option<&std::ffi::OsStr>, app: bool) -> bool {
-    match env {
-        Some(value) => value != "0",
-        None => app,
-    }
-}
-
-impl Tsf {
-    /// The framework for window `hwnd` (`scale`: its physical pixels per
-    /// point), when it is on and starts; `None` keeps IMM32's path.
-    pub(crate) fn new(hwnd: HWND, scale: f64) -> Option<Self> {
-        if !enabled() {
-            return None;
-        }
-        // SAFETY: COM was initialized on this thread by winit (OLE, for drag
-        // and drop); every pointer passed is valid for the call.
+impl Document {
+    /// A document for client `client` of `thread`, in window `hwnd`.
+    fn new(thread: &ITfThreadMgr, client: u32, hwnd: HWND, scale: f64) -> Option<Self> {
+        // SAFETY: the thread manager is active; every pointer passed is
+        // valid for the call.
         unsafe {
-            let thread: ITfThreadMgr =
-                CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER).ok()?;
-            let client = thread.Activate().ok()?;
-            let document = thread.CreateDocumentMgr().ok()?;
+            let manager = thread.CreateDocumentMgr().ok()?;
             let shared = Rc::new(RefCell::new(Shared {
                 store: TextStore::new(),
                 sink: None,
@@ -138,17 +136,18 @@ impl Tsf {
                 scale,
                 told_len: 0,
                 layout_changed: false,
+                edited: false,
                 attributes: None,
-                scope_asked: false,
+                asked: 0,
                 told_scope: 0,
             }));
             let store: IUnknown = Store(shared.clone()).into();
             let (mut context, mut cookie) = (None, 0);
-            document
+            manager
                 .CreateContext(client, 0, &store, &mut context, &mut cookie)
                 .ok()?;
             let context = context?;
-            document.Push(&context).ok()?;
+            manager.Push(&context).ok()?;
             // Told after each of an input method's edits, to read how it
             // marked its composition then.
             let edits = context
@@ -156,74 +155,46 @@ impl Tsf {
                 .and_then(|source| source.AdviseSink(&ITfTextEditSink::IID, &store))
                 .ok();
             Some(Self {
-                thread,
-                document,
-                _context: context,
+                manager,
+                context,
                 shared,
-                focused: false,
                 edits,
             })
         }
     }
-    /// The framework for winit's `window` (as `new`).
-    pub(crate) fn for_window(window: &winit::window::Window, scale: f64) -> Option<Self> {
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
-            return None;
-        };
-        Self::new(HWND(handle.hwnd.get() as *mut _), scale)
+    fn editor(&self) -> Option<zgx::scene::NodeId> {
+        self.shared
+            .borrow()
+            .store
+            .editor()
+            .map(|editor| editor.node)
     }
-    /// The editor taking the input method now, or none.
-    pub(crate) fn focus(&mut self, editor: Option<EditorHandle>) {
-        let on = editor.is_some();
-        // A composition open in the editor losing focus ends there: the
-        // input method stops composing (its OnEndComposition commits it
-        // into that editor), and the store commits it if it didn't.
-        // (No borrow is held across the call: it calls back into the store.)
-        let composing = self.shared.borrow().store.is_composing();
-        if composing
-            && let Ok(services) = self._context.cast::<ITfContextOwnerCompositionServices>()
-        {
+    /// End the input method's composition, if the store has one open.
+    fn terminate(&self) {
+        if self.shared.borrow().store.is_composing() {
+            self.end_input_methods();
+        }
+    }
+    /// End the input method's composition, whatever the store holds (no
+    /// borrow is held across the call: it calls back into the store).
+    fn end_input_methods(&self) {
+        if let Ok(services) = self.context.cast::<ITfContextOwnerCompositionServices>() {
             // SAFETY: the context's own services; no lock is held.
             let _ = unsafe { services.TerminateComposition(None) };
         }
-        {
-            let mut shared = self.shared.borrow_mut();
-            shared.store.focus(editor);
-            shared.told_len = shared.store.len();
-        }
-        retell_scope(&self.shared);
-        if on != self.focused {
-            let hwnd = self.shared.borrow().hwnd;
-            // SAFETY: the document manager outlives the association.
-            let _ = unsafe {
-                if on {
-                    self.thread.AssociateFocus(hwnd, &self.document)
-                } else {
-                    self.thread.AssociateFocus(hwnd, None)
-                }
-            };
-            self.focused = on;
-        }
-    }
-    pub(crate) fn set_scale(&self, scale: f64) {
-        self.shared.borrow_mut().scale = scale;
-    }
-    /// Where the input method's candidates go moved.
-    pub(crate) fn layout_changed(&self) {
-        self.shared.borrow_mut().layout_changed = true;
     }
     /// After zgx's dispatch: tell the input method what changed that it
     /// didn't do, then grant a lock it asked for meanwhile.
-    pub(crate) fn after_dispatch(&self) {
-        if self.shared.borrow().lock != 0 {
+    fn after_dispatch(&self) {
+        let shared = &self.shared;
+        if shared.borrow().lock != 0 {
             return;
         }
         // The focused editor's input mode set while it has focus.
-        retell_scope(&self.shared);
-        tell(&self.shared);
+        retell_scope(shared);
+        tell(shared);
         let (sink, mask, layout, cancelled) = {
-            let mut shared = self.shared.borrow_mut();
+            let mut shared = shared.borrow_mut();
             // (Told, it may hold a lock now.)
             if shared.lock != 0 {
                 return;
@@ -244,29 +215,264 @@ impl Tsf {
         }
         // The editor dropped the composition (the app set its text or its
         // selection): the input method ends its own, with nothing of it left
-        // to commit (its OnEndComposition finds none). No borrow is held
-        // across the call: it calls back into the store.
-        if cancelled
-            && let Ok(services) = self._context.cast::<ITfContextOwnerCompositionServices>()
-        {
-            // SAFETY: the context's own services; no lock is held.
-            let _ = unsafe { services.TerminateComposition(None) };
+        // to commit (its OnEndComposition finds none).
+        if cancelled {
+            self.end_input_methods();
         }
-        let pending = self.shared.borrow_mut().pending.take();
+        let pending = shared.borrow_mut().pending.take();
         if let Some(flags) = pending {
-            let _ = grant(&self.shared, flags);
+            let _ = grant(shared, flags);
         }
+    }
+}
+
+impl Drop for Document {
+    fn drop(&mut self) {
+        // SAFETY: the sink this advised, the context this pushed.
+        unsafe {
+            if let (Some(cookie), Ok(source)) =
+                (self.edits.take(), self.context.cast::<ITfSource>())
+            {
+                let _ = source.UnadviseSink(cookie);
+            }
+            let _ = self.manager.Pop(0);
+        }
+    }
+}
+
+/// Whether windows use the framework (`Application::text_services`).
+pub(crate) static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether a window uses the framework.
+fn enabled() -> bool {
+    choose(
+        zgx::env::var_os("ZGX_TSF").as_deref(),
+        ENABLED.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+/// The spy that `ZGX_TSF_SPY` names, loaded and installed before the window's
+/// context is made: it logs what the framework and the text store say to
+/// each other (`scripts/windows_ime_survey/tsf_spy.cpp`, for
+/// `scripts/windows_ime_survey.py`). Debug builds only.
+#[cfg(debug_assertions)]
+fn spy() {
+    use windows::{
+        Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW},
+        core::{HSTRING, s},
+    };
+    type Proc = unsafe extern "system" fn() -> isize;
+    type Install = unsafe extern "system" fn() -> i32;
+    let Some(path) = zgx::env::var_os("ZGX_TSF_SPY") else {
+        return;
+    };
+    // SAFETY: the library is the survey's spy, whose `spy_install` takes
+    // nothing and returns an int; it stays loaded, patching the framework.
+    unsafe {
+        let Ok(spy) = LoadLibraryW(&HSTRING::from(path.as_os_str())) else {
+            eprintln!("ZGX_TSF_SPY: {path:?} doesn't load");
+            return;
+        };
+        if let Some(install) = GetProcAddress(spy, s!("spy_install")) {
+            std::mem::transmute::<Proc, Install>(install)();
+        }
+    }
+}
+
+/// `ZGX_TSF=0` or `1` if set (the user's), else what the app chose.
+fn choose(env: Option<&std::ffi::OsStr>, app: bool) -> bool {
+    match env {
+        Some(value) => value != "0",
+        None => app,
+    }
+}
+
+impl Tsf {
+    /// The framework for window `hwnd` (`scale`: its physical pixels per
+    /// point), when it is on and starts; `None` keeps IMM32's path.
+    pub(crate) fn new(hwnd: HWND, scale: f64) -> Option<Self> {
+        if !enabled() {
+            return None;
+        }
+        // SAFETY: COM was initialized on this thread by winit (OLE, for drag
+        // and drop).
+        let (thread, client) = unsafe {
+            let thread: ITfThreadMgr =
+                CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER).ok()?;
+            let client = thread.Activate().ok()?;
+            (thread, client)
+        };
+        #[cfg(debug_assertions)]
+        spy();
+        let Some(doc) = Document::new(&thread, client, hwnd, scale) else {
+            // SAFETY: deactivating the thread manager activated above.
+            let _ = unsafe { thread.Deactivate() };
+            return None;
+        };
+        // UI Automation is told a composition in its editor's text, as
+        // RichEdit and WPF's TextBox tell theirs.
+        zgx::widgets::tell_compositions(true);
+        Some(Self {
+            thread,
+            client,
+            hwnd,
+            doc,
+            retired: None,
+            focused: false,
+            placed: std::cell::Cell::new((None, (0, 0, false))),
+        })
+    }
+    /// The framework for winit's `window` (as `new`).
+    pub(crate) fn for_window(window: &winit::window::Window, scale: f64) -> Option<Self> {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
+            return None;
+        };
+        Self::new(HWND(handle.hwnd.get() as *mut _), scale)
+    }
+    /// The editor taking the input method now, or none.
+    pub(crate) fn focus(&mut self, editor: Option<EditorHandle>) {
+        let on = editor.is_some();
+        let (now, held) = (editor.as_ref().map(|e| e.node), self.doc.editor());
+        let mut moved = false;
+        if now != held {
+            // A composition open in the editor losing focus ends there: the
+            // input method stops composing (its OnEndComposition commits it
+            // into that editor), and the store commits it if it didn't.
+            self.doc.terminate();
+            self.doc.shared.borrow_mut().store.end_composition();
+            if let Some(editor) = editor {
+                // Another editor: a document of its own (its last one, if
+                // focus is coming back to it), this one kept for the input
+                // method's edits still to come.
+                if held.is_some() {
+                    let next = match self.retired.take() {
+                        Some(doc) if doc.editor() == now => Some(doc),
+                        _ => Document::new(&self.thread, self.client, self.hwnd, self.scale()),
+                    };
+                    if let Some(next) = next {
+                        self.retired = Some(std::mem::replace(&mut self.doc, next));
+                        moved = true;
+                    }
+                }
+                let mut shared = self.doc.shared.borrow_mut();
+                if shared.store.editor().map(|e| e.node) != now {
+                    shared.store.focus(Some(editor));
+                    shared.told_len = shared.store.len();
+                }
+            }
+            // No editor: the document keeps the last one, which an input
+            // method's edits still reach.
+            retell_scope(&self.doc.shared);
+        }
+        let hwnd = self.hwnd;
+        if on && (moved || !self.focused) {
+            // SAFETY: the document manager outlives the association; the
+            // window is this framework's.
+            unsafe {
+                let _ = self.thread.AssociateFocus(hwnd, &self.doc.manager);
+                // The window focused already: its document takes focus now.
+                if windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == hwnd {
+                    let _ = self.thread.SetFocus(&self.doc.manager);
+                }
+            }
+        } else if !on && self.focused {
+            // SAFETY: as above.
+            let _ = unsafe { self.thread.AssociateFocus(hwnd, None) };
+        }
+        if on != self.focused {
+            // IMM32's context too, as a Win32 edit's and WPF's text box's
+            // window has one while it has focus: what drives an input method
+            // through IMM32 from outside (an IME switcher's WM_IME_CONTROL,
+            // `ImmGetOpenStatus`) reaches it, which the framework maps to its
+            // own state. None with no editor, as on IMM32's path.
+            // SAFETY: the window this framework is for; a null context with
+            // IACE_DEFAULT gives it its default one back.
+            let _ = unsafe {
+                ImmAssociateContextEx(
+                    hwnd,
+                    HIMC::default(),
+                    if on { IACE_DEFAULT } else { IACE_CHILDREN },
+                )
+            };
+            self.focused = on;
+        }
+    }
+    fn scale(&self) -> f64 {
+        self.doc.shared.borrow().scale
+    }
+    /// Key `key` is about to reach the editor, the input method having let
+    /// it through: while it composes (an arrow at the composition's end,
+    /// say), the composition ends first, committed where it is, as RichEdit
+    /// and WPF's TextBox end it (`TerminateComposition`) before they act on
+    /// the key. Otherwise the key's move or edit would drop it, and what it
+    /// held would be lost (a reconversion's back to what it was). A key the
+    /// input method took comes as `Process`; a modifier alone acts on nothing.
+    pub(crate) fn before_key(&self, key: &winit::keyboard::Key) {
+        use winit::keyboard::{Key, NamedKey};
+        if !matches!(
+            key,
+            Key::Named(
+                NamedKey::Process
+                    | NamedKey::Shift
+                    | NamedKey::Control
+                    | NamedKey::Alt
+                    | NamedKey::AltGraph
+                    | NamedKey::Super
+                    | NamedKey::Meta
+                    | NamedKey::Hyper
+                    | NamedKey::CapsLock
+                    | NamedKey::NumLock
+                    | NamedKey::ScrollLock
+                    | NamedKey::Fn
+                    | NamedKey::FnLock
+            )
+        ) {
+            self.doc.terminate();
+        }
+    }
+    pub(crate) fn set_scale(&self, scale: f64) {
+        for doc in std::iter::once(&self.doc).chain(&self.retired) {
+            doc.shared.borrow_mut().scale = scale;
+        }
+    }
+    /// Where the input method's candidates go moved: told as a layout
+    /// change where the text moved (a scroll, a resize), not where the caret
+    /// moved with the selection (told as that), as RichEdit and WPF's
+    /// TextBox do.
+    pub(crate) fn layout_changed(&self) {
+        let mut shared = self.doc.shared.borrow_mut();
+        let at = (
+            shared.store.editor().map(|e| e.node),
+            shared.store.selection(),
+        );
+        if self.placed.replace(at) == at {
+            shared.layout_changed = true;
+        }
+    }
+    /// After zgx's dispatch: tell the input method what changed that it
+    /// didn't do, then grant a lock it asked for meanwhile, in the last
+    /// editor's document and the focused one's.
+    pub(crate) fn after_dispatch(&self) {
+        if let Some(retired) = &self.retired {
+            retired.after_dispatch();
+        }
+        self.doc.after_dispatch();
     }
 }
 
 impl Drop for Tsf {
     fn drop(&mut self) {
-        // SAFETY: deactivating the thread manager this activated.
+        // The documents first, then the thread manager this activated.
+        self.retired = None;
+        if let (Some(cookie), Ok(source)) =
+            (self.doc.edits.take(), self.doc.context.cast::<ITfSource>())
+        {
+            // SAFETY: the sink the document advised.
+            let _ = unsafe { source.UnadviseSink(cookie) };
+        }
+        // SAFETY: the context the document pushed; the manager this activated.
         unsafe {
-            if let (Some(cookie), Ok(source)) = (self.edits, self._context.cast::<ITfSource>()) {
-                let _ = source.UnadviseSink(cookie);
-            }
-            let _ = self.document.Pop(0);
+            let _ = self.doc.manager.Pop(0);
             let _ = self.thread.Deactivate();
         }
     }
@@ -390,20 +596,30 @@ fn grant(shared: &Rc<RefCell<Shared>>, flags: u32) -> HRESULT {
     let held = Held::take(shared, flags);
     let sink = shared.borrow().sink.clone();
     // SAFETY: the sink is alive while advised.
-    let result = sink.map_or(HRESULT(0), |sink| unsafe {
+    let result = sink.as_ref().map_or(HRESULT(0), |sink| unsafe {
         sink.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags & TS_LF_READWRITE.0))
             .map_or_else(|e| e.code(), |()| HRESULT(0))
     });
     // What the input method edited under the lock it knows of: the
     // document's length from here. (Only read, with an edit of the app's
     // still to tell, it knows what it did.)
-    {
+    let edited = {
         let mut s = shared.borrow_mut();
         if s.store.told() {
             s.told_len = s.store.len();
         }
-    }
+        let mask = s.sink_mask;
+        std::mem::take(&mut s.edited) && mask & TS_AS_LAYOUT_CHANGE != 0
+    };
     drop(held);
+    // Its edit moved what follows the composition and the composition's own
+    // end: RichEdit and WPF's TextBox each say so as the lock ends, and the
+    // input method asks where its text is now (`GetTextExt`). (Nothing is
+    // borrowed: it asks for a lock in the call.)
+    if edited && let Some(sink) = sink {
+        // SAFETY: the sink is alive while advised; no lock is held.
+        let _ = unsafe { sink.OnLayoutChange(TS_LC_CHANGE, VIEW) };
+    }
     result
 }
 
@@ -436,7 +652,7 @@ impl Store {
         RECT {
             left: origin.x + (f64::from(r.x) * s) as i32,
             top: origin.y + (f64::from(r.y) * s) as i32,
-            right: origin.x + (f64::from(r.x + r.width.max(1.)) * s) as i32,
+            right: origin.x + (f64::from(r.x + r.width) * s) as i32,
             bottom: origin.y + (f64::from(r.y + r.height) * s) as i32,
         }
     }
@@ -531,7 +747,13 @@ impl ITextStoreACP2_Impl for Store_Impl {
                     acpStart: acp(start),
                     acpEnd: acp(end),
                     style: TS_SELECTIONSTYLE {
-                        ase: if at_start { TS_AE_START } else { TS_AE_END },
+                        // A caret's active end is its start, as RichEdit's
+                        // and WPF's TextBox's are.
+                        ase: if at_start || start == end {
+                            TS_AE_START
+                        } else {
+                            TS_AE_END
+                        },
                         fInterimChar: false.into(),
                     },
                 };
@@ -627,6 +849,7 @@ impl ITextStoreACP2_Impl for Store_Impl {
                 .replace(at(start), at(end), units)
                 .unwrap_or(at(start)..at(start));
             shared.told_len = shared.store.len();
+            shared.edited = true;
             Ok(TS_TEXTCHANGE {
                 acpStart: start,
                 acpOldEnd: end,
@@ -683,6 +906,7 @@ impl ITextStoreACP2_Impl for Store_Impl {
                     .replace(start, end, units)
                     .unwrap_or(start..start);
                 shared.told_len = shared.store.len();
+                shared.edited = true;
                 range
             };
             // SAFETY: the caller's out pointers, each optional.
@@ -715,8 +939,7 @@ impl ITextStoreACP2_Impl for Store_Impl {
         Err(E_NOTIMPL.into())
     }
     fn RequestSupportedAttrs(&self, _flags: u32, count: u32, attrs: *const GUID) -> Result<()> {
-        // The one attribute the store has: the editor's input scope.
-        self.0.borrow_mut().scope_asked = asks_scope(count, attrs);
+        self.0.borrow_mut().asked = asked(count, attrs);
         Ok(())
     }
     fn RequestAttrsAtPosition(
@@ -726,8 +949,8 @@ impl ITextStoreACP2_Impl for Store_Impl {
         attrs: *const GUID,
         _flags: u32,
     ) -> Result<()> {
-        // The scope is the whole document's, at every position.
-        self.0.borrow_mut().scope_asked = asks_scope(count, attrs);
+        // Each is the whole document's, at every position.
+        self.0.borrow_mut().asked = asked(count, attrs);
         Ok(())
     }
     fn RequestAttrsTransitioningAtPosition(
@@ -765,32 +988,50 @@ impl ITextStoreACP2_Impl for Store_Impl {
         fetched: *mut u32,
     ) -> Result<()> {
         guard(|| {
-            let scope = {
+            let (asked, scope) = {
                 let mut shared = self.0.borrow_mut();
-                std::mem::take(&mut shared.scope_asked).then(|| shared.store.input_scope())
+                (
+                    std::mem::take(&mut shared.asked),
+                    shared.store.input_scope(),
+                )
             };
-            let (Some(scope), true) = (scope, count > 0 && !values.is_null()) else {
-                // SAFETY: the caller's out pointer.
-                unsafe { *fetched = 0 };
-                return Ok(());
-            };
-            // The scope as the framework takes it: an ITfInputScope in a
-            // VT_UNKNOWN, which the caller releases.
-            let mut value = VARIANT::default();
-            let scopes: ITfInputScope = Scopes(InputScope(scope)).into();
-            // SAFETY: a zeroed VARIANT, its type and pointer set as one; the
-            // caller's buffer, `count` long, and out pointer.
-            unsafe {
-                let inner = &mut *value.Anonymous.Anonymous;
-                inner.vt = VT_UNKNOWN;
-                inner.Anonymous.punkVal = std::mem::ManuallyDrop::new(Some(scopes.into()));
-                values.write(TS_ATTRVAL {
-                    idAttr: GUID_PROP_INPUTSCOPE,
-                    dwOverlapId: 0,
-                    varValue: value,
-                });
-                *fetched = 1;
+            let mut given = 0;
+            for (bit, id) in ATTRIBUTES.iter().enumerate() {
+                if asked & 1 << bit == 0 || given >= count as usize || values.is_null() {
+                    continue;
+                }
+                let mut value = VARIANT::default();
+                // SAFETY: a zeroed VARIANT, its type and value set as one.
+                unsafe {
+                    let inner = &mut *value.Anonymous.Anonymous;
+                    if *id == GUID_PROP_INPUTSCOPE {
+                        // As the framework takes it: an ITfInputScope in a
+                        // VT_UNKNOWN, which the caller releases.
+                        let scopes: ITfInputScope = Scopes(InputScope(scope)).into();
+                        inner.vt = VT_UNKNOWN;
+                        inner.Anonymous.punkVal = std::mem::ManuallyDrop::new(Some(scopes.into()));
+                    } else if *id == TSATTRID_Text_Orientation {
+                        // Left to right, as RichEdit and WPF's TextBox answer.
+                        inner.vt = VT_I4;
+                        inner.Anonymous.lVal = 0;
+                    } else {
+                        // Not vertical: VARIANT_FALSE, as they answer.
+                        inner.vt = VT_BOOL;
+                        inner.Anonymous.boolVal = windows::Win32::Foundation::VARIANT_FALSE;
+                    }
+                }
+                // SAFETY: the caller's buffer, `count` long.
+                unsafe {
+                    values.add(given).write(TS_ATTRVAL {
+                        idAttr: *id,
+                        dwOverlapId: 0,
+                        varValue: value,
+                    });
+                }
+                given += 1;
             }
+            // SAFETY: the caller's out pointer.
+            unsafe { *fetched = given as u32 };
             Ok(())
         })
     }
@@ -816,11 +1057,16 @@ impl ITextStoreACP2_Impl for Store_Impl {
             // Where the range shows; the caret's place where its text has no
             // lines to ask (a password's).
             let end = if end < 0 { shared.store.len() } else { at(end) };
-            let area = shared
+            let mut area = shared
                 .store
                 .area(at(start), end)
                 .or_else(|| shared.store.editor().map(EditorHandle::input_method_area))
                 .unwrap_or_default();
+            // An empty range is a place, no width, as RichEdit and WPF's
+            // TextBox answer.
+            if at(start) >= end {
+                area.width = 0.;
+            }
             // SAFETY: the caller's out pointers.
             unsafe {
                 *rect = Store::screen(&shared, area);
@@ -830,19 +1076,33 @@ impl ITextStoreACP2_Impl for Store_Impl {
         })
     }
     fn GetScreenExt(&self, _view: u32) -> Result<RECT> {
-        let shared = self.0.borrow();
-        let mut client = RECT::default();
-        // SAFETY: a valid window and rect.
-        unsafe {
-            let _ = GetClientRect(shared.hwnd, &mut client);
-            let mut origin = POINT::default();
-            let _ = ClientToScreen(shared.hwnd, &mut origin);
-            client.left += origin.x;
-            client.right += origin.x;
-            client.top += origin.y;
-            client.bottom += origin.y;
-        }
-        Ok(client)
+        guard(|| {
+            let shared = self.0.borrow();
+            let mut client = RECT::default();
+            // SAFETY: a valid window and rect.
+            unsafe {
+                let _ = GetClientRect(shared.hwnd, &mut client);
+                let mut origin = POINT::default();
+                let _ = ClientToScreen(shared.hwnd, &mut origin);
+                client.left += origin.x;
+                client.right += origin.x;
+                client.top += origin.y;
+                client.bottom += origin.y;
+            }
+            // The view the text shows in: the focused editor's box within
+            // the window, as RichEdit and WPF's TextBox answer theirs; the
+            // window's with none.
+            let Some(area) = shared.store.editor().and_then(EditorHandle::view_area) else {
+                return Ok(client);
+            };
+            let r = Store::screen(&shared, area);
+            Ok(RECT {
+                left: r.left.max(client.left),
+                top: r.top.max(client.top),
+                right: r.right.min(client.right),
+                bottom: r.bottom.min(client.bottom),
+            })
+        })
     }
 }
 
@@ -984,13 +1244,28 @@ fn clauses(
     Ok(clauses)
 }
 
-/// Whether `count` attributes at `attrs` ask for the input scope.
-fn asks_scope(count: u32, attrs: *const GUID) -> bool {
+/// The attributes the store has: the editor's input scope, and the text's
+/// orientation and vertical writing, which input methods place their
+/// windows by (horizontal, as RichEdit and WPF's TextBox tell). An
+/// attribute asked for is its bit here.
+const ATTRIBUTES: [GUID; 3] = [
+    GUID_PROP_INPUTSCOPE,
+    TSATTRID_Text_Orientation,
+    TSATTRID_Text_VerticalWriting,
+];
+
+/// Which of `ATTRIBUTES` the `count` attributes at `attrs` ask for.
+fn asked(count: u32, attrs: *const GUID) -> u8 {
     if attrs.is_null() {
-        return false;
+        return 0;
     }
     // SAFETY: the caller's `count` attributes.
-    unsafe { std::slice::from_raw_parts(attrs, count as usize) }.contains(&GUID_PROP_INPUTSCOPE)
+    let attrs = unsafe { std::slice::from_raw_parts(attrs, count as usize) };
+    ATTRIBUTES
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| attrs.contains(id))
+        .fold(0, |bits, (bit, _)| bits | 1 << bit)
 }
 
 /// An editor's input scope (`text_store::input_scope`), as the framework
@@ -1187,8 +1462,9 @@ mod tests {
             scale: 1.,
             told_len: 0,
             layout_changed: false,
+            edited: false,
             attributes: None,
-            scope_asked: false,
+            asked: 0,
             told_scope: 0,
         }));
         let store: ITextStoreACP2 = Store(shared.clone()).into();
@@ -1249,8 +1525,9 @@ mod tests {
             scale: 1.,
             told_len: 0,
             layout_changed: false,
+            edited: false,
             attributes: None,
-            scope_asked: false,
+            asked: 0,
             told_scope: 0,
         }));
         let store: ITextStoreACP2 = Store(shared.clone()).into();
@@ -1269,6 +1546,139 @@ mod tests {
                     .unwrap();
             }
             assert_eq!(store.GetEndACP().unwrap(), 5, "its text is the model's");
+        }
+    }
+
+    /// What the store answers as RichEdit and WPF's TextBox answer theirs
+    /// (scripts/windows_ime_survey.py): the view is the focused field's box,
+    /// not the window's; an empty range's place has no width; a caret's
+    /// active end is its start; and the text is horizontal.
+    #[test]
+    fn the_store_answers_as_richedit_and_wpfs_text_box() {
+        use windows::Win32::{
+            Foundation::VARIANT_FALSE,
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+            },
+        };
+        // SAFETY: a plain window of a system class, never shown.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                windows::core::w!("STATIC"),
+                windows::core::w!(""),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                600,
+                400,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let mut ui = Ui::new(500., 300.);
+        let value = ui.signal(String::from("hello"));
+        let view = ui.mount(
+            column()
+                .child(text("Above"))
+                .child(text_input("Name", value).id("name").size(120., 30.)),
+        );
+        ui.prepare_frame();
+        let shared = Rc::new(RefCell::new(Shared {
+            store: TextStore::new(),
+            sink: None,
+            sink_mask: 0,
+            cancelled: false,
+            lock: 0,
+            pending: None,
+            hwnd,
+            scale: 1.,
+            told_len: 0,
+            layout_changed: false,
+            edited: false,
+            attributes: None,
+            asked: 0,
+            told_scope: 0,
+        }));
+        let store: ITextStoreACP2 = Store(shared.clone()).into();
+        ui.input.focus(&ui.scene, view.find("name"));
+        let editor = ui.focused_editor().unwrap();
+        editor.set_selection(2, 2);
+        shared.borrow_mut().store.focus(Some(editor.clone()));
+        shared.borrow_mut().lock = TS_LF_READ.0;
+        let mut origin = POINT::default();
+        // SAFETY: the window made above; the store's own methods, with out
+        // pointers and buffers valid for each; the values read as written.
+        unsafe {
+            let _ = ClientToScreen(hwnd, &mut origin);
+            let field = editor.view_area().unwrap();
+            assert!(field.y > 0., "below the label: {field:?}");
+            let view = store.GetScreenExt(VIEW).unwrap();
+            assert_eq!(
+                (
+                    view.left,
+                    view.top,
+                    view.right - view.left,
+                    view.bottom - view.top
+                ),
+                (
+                    origin.x + field.x as i32,
+                    origin.y + field.y as i32,
+                    120,
+                    30
+                ),
+                "the field's box"
+            );
+
+            let (mut rect, mut clipped) = (RECT::default(), BOOL::default());
+            store
+                .GetTextExt(VIEW, 2, 2, &mut rect, &mut clipped)
+                .unwrap();
+            assert_eq!(rect.right, rect.left, "a place, no width: {rect:?}");
+            assert!(rect.bottom > rect.top);
+            store
+                .GetTextExt(VIEW, 1, 3, &mut rect, &mut clipped)
+                .unwrap();
+            assert!(rect.right > rect.left, "two letters' width: {rect:?}");
+
+            let mut selection = [TS_SELECTION_ACP::default()];
+            let mut fetched = 0;
+            store
+                .GetSelection(TS_DEFAULT_SELECTION, &mut selection, &mut fetched)
+                .unwrap();
+            assert_eq!(fetched, 1);
+            assert_eq!((selection[0].acpStart, selection[0].acpEnd), (2, 2));
+            assert_eq!(selection[0].style.ase, TS_AE_START, "a caret's");
+            editor.set_selection(1, 3);
+            store
+                .GetSelection(TS_DEFAULT_SELECTION, &mut selection, &mut fetched)
+                .unwrap();
+            assert_eq!(selection[0].style.ase, TS_AE_END, "after a drag forward");
+
+            store
+                .RequestSupportedAttrs(
+                    0,
+                    &[TSATTRID_Text_VerticalWriting, TSATTRID_Text_Orientation],
+                )
+                .unwrap();
+            let mut values = [std::mem::zeroed::<TS_ATTRVAL>(), std::mem::zeroed()];
+            store
+                .RetrieveRequestedAttrs(&mut values, &mut fetched)
+                .unwrap();
+            assert_eq!(fetched, 2);
+            assert_eq!(values[0].idAttr, TSATTRID_Text_Orientation);
+            let orientation = &values[0].varValue.Anonymous.Anonymous;
+            assert_eq!((orientation.vt, orientation.Anonymous.lVal), (VT_I4, 0));
+            assert_eq!(values[1].idAttr, TSATTRID_Text_VerticalWriting);
+            let vertical = &values[1].varValue.Anonymous.Anonymous;
+            assert_eq!(
+                (vertical.vt, vertical.Anonymous.boolVal),
+                (VT_BOOL, VARIANT_FALSE)
+            );
+            let _ = DestroyWindow(hwnd);
         }
     }
 
@@ -1296,8 +1706,9 @@ mod tests {
             scale: 1.,
             told_len: 0,
             layout_changed: false,
+            edited: false,
             attributes: None,
-            scope_asked: false,
+            asked: 0,
             told_scope: 0,
         });
         let failed = guard::<()>(|| {
@@ -1349,7 +1760,7 @@ mod tests {
             let client = unsafe { tsf.thread.Activate() }.unwrap();
             Self {
                 client,
-                context: tsf._context.clone(),
+                context: tsf.doc.context.clone(),
                 composition: Rc::default(),
             }
         }
@@ -1472,7 +1883,7 @@ mod tests {
         };
         tsf.focus(ui.focused_editor());
         let service = Service::new(&tsf);
-        let composing = || tsf.shared.borrow().store.is_composing();
+        let composing = || tsf.doc.shared.borrow().store.is_composing();
         let preedit = || editor.editor.borrow().preedit().map(|p| p.text.clone());
 
         // Right after the atom.
@@ -1531,6 +1942,80 @@ mod tests {
         let _ = unsafe { DestroyWindow(hwnd) };
     }
 
+    /// While the framework has an editor, the window has IMM32's context,
+    /// as a Win32 edit's and a WPF text box's have while focused: what
+    /// drives an input method through IMM32 from outside (an IME switcher's
+    /// WM_IME_CONTROL) reaches it. With no editor it has none, as winit
+    /// leaves a window with no field focused.
+    #[test]
+    fn a_focused_editor_has_imm32s_context_too() {
+        use windows::Win32::{
+            System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+            UI::{
+                Input::Ime::{ImmGetContext, ImmReleaseContext},
+                WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+                },
+            },
+        };
+        if !interactive() {
+            return;
+        }
+        // SAFETY: COM on this test's thread, as winit initializes it.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // SAFETY: a plain window of a system class, never shown.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                windows::core::w!("STATIC"),
+                windows::core::w!(""),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                200,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        // SAFETY: the window made above; a context got is released.
+        let has_context = || unsafe {
+            let context = ImmGetContext(hwnd);
+            let has = !context.is_invalid();
+            if has {
+                let _ = ImmReleaseContext(hwnd, context);
+            }
+            has
+        };
+        // As winit makes its windows: no input method until a field asks.
+        // SAFETY: the window made above.
+        let _ = unsafe { ImmAssociateContextEx(hwnd, HIMC::default(), IACE_CHILDREN) };
+        assert!(!has_context(), "none before an editor");
+        let mut ui = Ui::new(400., 200.);
+        let value = ui.signal("hello".to_owned());
+        let view = ui.mount(column().child(text_input("Name", value).id("name")));
+        ui.prepare_frame();
+        ui.input.focus(&ui.scene, view.find("name"));
+        let Some(mut tsf) = Tsf::new(hwnd, 1.) else {
+            // SAFETY: the window made above.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            panic!("the framework didn't start");
+        };
+        tsf.focus(ui.focused_editor());
+        assert!(
+            has_context(),
+            "the focused editor's window has IMM32's context"
+        );
+        tsf.focus(None);
+        assert!(!has_context(), "and none once no editor has focus");
+        drop(tsf);
+        // SAFETY: the window made above.
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+
     #[test]
     fn query_only_insert_and_get_text_runs_obey_tsf_contract() {
         let mut ui = Ui::new(400., 200.);
@@ -1548,8 +2033,9 @@ mod tests {
             scale: 1.,
             told_len: 0,
             layout_changed: false,
+            edited: false,
             attributes: None,
-            scope_asked: false,
+            asked: 0,
             told_scope: 0,
         }));
         let store: ITextStoreACP2 = Store(shared.clone()).into();
@@ -1655,6 +2141,7 @@ mod tests {
             unsafe { self.1.OnSelectionChange() }
         }
         fn OnLayoutChange(&self, code: TsLayoutCode, view: u32) -> Result<()> {
+            self.0.borrow_mut().push("layout".into());
             unsafe { self.1.OnLayoutChange(code, view) }
         }
         fn OnStatusChange(&self, flags: u32) -> Result<()> {
@@ -1730,9 +2217,9 @@ mod tests {
         tsf.focus(ui.focused_editor());
         tsf.after_dispatch();
         let told = Rc::new(RefCell::new(Vec::new()));
-        let sink = tsf.shared.borrow().sink.clone();
+        let sink = tsf.doc.shared.borrow().sink.clone();
         let sink = sink.expect("the framework advised its sink");
-        tsf.shared.borrow_mut().sink = Some(Recorder(told.clone(), sink).into());
+        tsf.doc.shared.borrow_mut().sink = Some(Recorder(told.clone(), sink).into());
         let service = Service::new(&tsf);
         run(&editor, &tsf, &service, &told);
         drop((service, tsf));
@@ -1789,7 +2276,9 @@ mod tests {
             assert_eq!(*seen.borrow(), "b1");
             let told: Vec<_> = told.borrow().clone();
             assert_eq!(
-                told.iter().filter(|t| *t != "lock").collect::<Vec<_>>(),
+                told.iter()
+                    .filter(|t| !["lock", "layout"].contains(&t.as_str()))
+                    .collect::<Vec<_>>(),
                 ["text 2..2 -> 3"]
             );
         });
@@ -1804,7 +2293,9 @@ mod tests {
         with_framework("ab", |editor, tsf, service, told| {
             let heard = || -> Vec<String> {
                 let told = std::mem::take(&mut *told.borrow_mut());
-                told.into_iter().filter(|t| t != "lock").collect()
+                told.into_iter()
+                    .filter(|t| !["lock", "layout"].contains(&t.as_str()))
+                    .collect()
             };
             editor.insert_text("1");
             let session: ITfEditSession = Session(RefCell::new(Some(Box::new(|_| Ok(()))))).into();
@@ -1832,6 +2323,63 @@ mod tests {
         });
     }
 
+    /// Each of an input method's edits moves its text: the store says so
+    /// once, as the edit's lock ends, as RichEdit and WPF's TextBox do, also
+    /// where the caret stays (n becoming に). Only reading changes nothing.
+    #[test]
+    fn an_input_methods_edit_is_told_as_a_layout_change() {
+        use windows::Win32::UI::TextServices::TF_ES_READ;
+        with_framework("ab", |_, _, service, told| {
+            let layouts = || {
+                let told = std::mem::take(&mut *told.borrow_mut());
+                told.iter().filter(|t| *t == "layout").count()
+            };
+            layouts();
+            service.compose("n");
+            assert_eq!(layouts(), 1);
+            service.compose("に");
+            assert_eq!(layouts(), 1, "the caret stays, the text changed");
+            let session: ITfEditSession = Session(RefCell::new(Some(Box::new(|_| Ok(()))))).into();
+            // SAFETY: zgx's context and the session, both alive.
+            unsafe {
+                service.context.RequestEditSession(
+                    service.client,
+                    &session,
+                    TF_ES_SYNC | TF_ES_READ,
+                )
+            }
+            .unwrap()
+            .ok()
+            .unwrap();
+            assert_eq!(layouts(), 0, "read");
+            service.end("に");
+            assert_eq!(layouts(), 1);
+        });
+    }
+
+    /// The caret moved with the selection is told as that alone, the text
+    /// moved under it (a scroll) as a layout change, as RichEdit and WPF's
+    /// TextBox do: the input method reads where its text is again only then.
+    #[test]
+    fn a_caret_moved_is_a_selection_change_and_a_scroll_a_layout_change() {
+        with_framework("ab", |editor, tsf, _, told| {
+            let laid_out = || {
+                let told = std::mem::take(&mut *told.borrow_mut());
+                told.iter().any(|t| t == "layout")
+            };
+            tsf.layout_changed();
+            tsf.after_dispatch();
+            laid_out();
+            editor.set_selection(1, 1);
+            tsf.layout_changed();
+            tsf.after_dispatch();
+            assert!(!laid_out(), "the caret moved");
+            tsf.layout_changed();
+            tsf.after_dispatch();
+            assert!(laid_out(), "the text moved");
+        });
+    }
+
     /// An app's edit that cancels the open composition is told as its turn
     /// ends, the input method's composition ended with it, and it composes
     /// again.
@@ -1849,16 +2397,125 @@ mod tests {
                 Some("text 0..3 -> 2")
             );
             assert!(service.composition.borrow().is_none(), "ended");
-            assert!(!tsf.shared.borrow().store.is_composing());
+            assert!(!tsf.doc.shared.borrow().store.is_composing());
             assert_eq!(editor.editor.borrow().text(), "Zb");
             editor.set_selection(0, 0);
             tsf.after_dispatch();
             service.compose("n");
-            assert!(tsf.shared.borrow().store.is_composing());
+            assert!(tsf.doc.shared.borrow().store.is_composing());
             service.end("N");
             tsf.after_dispatch();
             assert_eq!(editor.editor.borrow().text(), "NZb");
         });
+    }
+
+    /// A key the input method lets through while it composes (Microsoft's
+    /// Japanese IME's → at the end of a reconversion's reading) commits the
+    /// composition before it acts, as RichEdit and WPF's TextBox do: the
+    /// reading stays, where the key's move would have dropped it and put
+    /// back the text reconverted. A key the input method took (`Process`)
+    /// and a modifier alone leave it composing.
+    #[test]
+    fn a_key_let_through_commits_the_composition_first() {
+        use winit::keyboard::{Key, NamedKey};
+        with_framework("日本語 ab", |editor, tsf, service, _told| {
+            // "日本語" selected and reconverted to its reading.
+            editor.set_selection(0, "日本語".len());
+            tsf.after_dispatch();
+            service.compose("にほんご");
+            assert!(tsf.doc.shared.borrow().store.is_composing());
+            tsf.before_key(&Key::Named(NamedKey::Process));
+            tsf.before_key(&Key::Named(NamedKey::Shift));
+            assert!(
+                tsf.doc.shared.borrow().store.is_composing(),
+                "still composing"
+            );
+            tsf.before_key(&Key::Named(NamedKey::ArrowRight));
+            assert!(!tsf.doc.shared.borrow().store.is_composing());
+            assert!(
+                service.composition.borrow().is_none(),
+                "the input method's ended"
+            );
+            tsf.after_dispatch();
+            assert_eq!(editor.editor.borrow().text(), "にほんご ab");
+            assert_eq!(editor.selection(), ("にほんご".len(), "にほんご".len()));
+        });
+    }
+
+    /// Each focused editor is a document of its own, as each RichEdit and
+    /// WPF TextBox is: an input method's edit after focus moved (Microsoft
+    /// Pinyin writes the composition it was made to commit again, a moment
+    /// later) reaches the editor it was composing in, never the one focused
+    /// next, and focus coming back finds its document again.
+    #[test]
+    fn an_input_methods_late_edit_reaches_the_editor_it_composed_in() {
+        use windows::Win32::{
+            System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+            },
+        };
+        if !interactive() {
+            return;
+        }
+        // SAFETY: COM on this test's thread, as winit initializes it.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // SAFETY: a plain window of a system class, never shown.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                windows::core::w!("STATIC"),
+                windows::core::w!(""),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                200,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let mut ui = Ui::new(400., 200.);
+        let (first, second) = (
+            ui.signal("Hello ".to_owned()),
+            ui.signal("First line".to_owned()),
+        );
+        let view = ui.mount(
+            column()
+                .child(text_input("Entry", first.clone()).id("entry"))
+                .child(text_input("View", second.clone()).id("view")),
+        );
+        ui.prepare_frame();
+        let mut tsf = Tsf::new(hwnd, 1.).expect("the framework");
+        ui.input.focus(&ui.scene, view.find("entry"));
+        ui.focused_editor().unwrap().set_selection(6, 6);
+        tsf.focus(ui.focused_editor());
+        tsf.after_dispatch();
+        let service = Service::new(&tsf);
+        service.compose("ni");
+        // Focus moves on: the composition is committed where it was.
+        ui.input.focus(&ui.scene, view.find("view"));
+        tsf.focus(ui.focused_editor());
+        tsf.after_dispatch();
+        assert_eq!(first.get(), "Hello ni");
+        assert!(service.composition.borrow().is_none(), "ended");
+        // Its edit through the context it composed in, after: in the entry.
+        service.compose("!");
+        service.end("!");
+        tsf.after_dispatch();
+        assert_eq!(second.get(), "First line", "the next editor untouched");
+        assert_eq!(first.get(), "Hello ni!");
+        // Back to the entry: its document again.
+        let entry = tsf.retired.as_ref().map(|doc| doc.context.clone());
+        ui.input.focus(&ui.scene, view.find("entry"));
+        tsf.focus(ui.focused_editor());
+        assert_eq!(Some(tsf.doc.context.clone()), entry);
+        drop((service, tsf));
+        // SAFETY: the window made above.
+        let _ = unsafe { DestroyWindow(hwnd) };
     }
 
     /// A sink that asks for a lock from inside `OnTextChange`, and edits under
@@ -1951,8 +2608,9 @@ mod tests {
             scale: 1.,
             told_len: 0,
             layout_changed: false,
+            edited: false,
             attributes: None,
-            scope_asked: false,
+            asked: 0,
             told_scope: 0,
         }));
         shared.borrow_mut().store.focus(ui.focused_editor());

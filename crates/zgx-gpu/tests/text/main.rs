@@ -3,6 +3,8 @@
 //! listed here.
 #[path = "../aat_caches_lazy.rs"]
 mod aat_caches_lazy;
+#[path = "../caret_place.rs"]
+mod caret_place;
 #[cfg(target_os = "macos")]
 #[path = "../cjk_cascade.rs"]
 mod cjk_cascade;
@@ -20,6 +22,9 @@ mod direct_write_glyphs;
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
 mod editor_selection;
+#[cfg(target_os = "macos")]
+#[path = "../emoji_face.rs"]
+mod emoji_face;
 #[path = "../emoji_presentation.rs"]
 mod emoji_presentation;
 #[path = "../fallback_baseline.rs"]
@@ -28,6 +33,8 @@ mod fallback_baseline;
 mod fallback_per_character;
 #[path = "../fallback_span_strut.rs"]
 mod fallback_span_strut;
+#[path = "../field_normal_line.rs"]
+mod field_normal_line;
 #[path = "../first_font.rs"]
 mod first_font;
 #[cfg(target_os = "macos")]
@@ -67,12 +74,21 @@ mod physical_at;
 mod rtl_editors;
 #[path = "../rtl_fallback_runs.rs"]
 mod rtl_fallback_runs;
+#[path = "../rtl_word_runs.rs"]
+mod rtl_word_runs;
 #[path = "../span_box.rs"]
 mod span_box;
 #[path = "../span_corners.rs"]
 mod span_corners;
 #[path = "../strike_scaled.rs"]
 mod strike_scaled;
+#[cfg(target_os = "macos")]
+#[path = "../synthetic_bold.rs"]
+mod synthetic_bold;
+#[path = "../synthetic_bold_key.rs"]
+mod synthetic_bold_key;
+#[path = "../tab_stops.rs"]
+mod tab_stops;
 #[path = "../text_scripts.rs"]
 mod text_scripts;
 #[path = "../text_selection.rs"]

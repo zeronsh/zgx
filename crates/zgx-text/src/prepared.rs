@@ -27,7 +27,6 @@ use std::{
     collections::VecDeque,
     hash::{Hash, Hasher},
     ops::Range,
-    sync::Arc,
 };
 use zgx::{
     rich_text::RichText,
@@ -83,7 +82,7 @@ type Span = (Range<usize>, FontStyle, f32, (f32, f32));
 /// The spans that determine shapes: merged runs of one font and size.
 #[derive(Clone, PartialEq)]
 struct Key {
-    text: Arc<str>,
+    text: zgx::TextStr,
     /// Runs as shaped: range, font, size and padding across (inline for
     /// the usual one: a key is made for every new text).
     spans: smallvec::SmallVec<[Span; 1]>,
@@ -110,7 +109,7 @@ impl Key {
             }
         }
         Self {
-            text: rich.text_arc(),
+            text: rich.text_arc().into(),
             spans,
             caret_row,
         }
@@ -208,7 +207,7 @@ impl Key {
     }
     /// Plain text's key: one run over all of it, as `Key::of` makes for
     /// that text as rich text.
-    fn plain(text: &Arc<str>, font_size: f32, font: &FontStyle, caret_row: bool) -> Self {
+    fn plain(text: &zgx::TextStr, font_size: f32, font: &FontStyle, caret_row: bool) -> Self {
         Self {
             text: text.clone(),
             spans: smallvec::smallvec![(0..text.len(), font.clone(), font_size, (0., 0.))],
@@ -241,9 +240,13 @@ impl Key {
             .first()
             .is_none_or(|span| span.1.overflow_wrap != OverflowWrap::Normal)
     }
-    /// Whether this is plain text's key (`plain_hash`).
-    fn is_plain(&self, text: &str, font_size: f32, font: &FontStyle) -> bool {
-        self.caret_row && *self.text == *text && self.plain_at(text.len(), font_size, font)
+    /// Whether this is plain text's key (`plain_hash`). (Its text is
+    /// compared as text: a text found is mostly another allocation of it.)
+    #[inline]
+    fn is_plain(&self, text: &zgx::TextStr, font_size: f32, font: &FontStyle) -> bool {
+        self.caret_row
+            && self.text.as_str() == text.as_str()
+            && self.plain_at(text.len(), font_size, font)
     }
     /// Whether this is a plain key for a text `len` bytes long at this size
     /// and font, whatever its text.
@@ -429,6 +432,11 @@ struct Compact {
     /// when empty.
     lines: smallvec::SmallVec<[(Range<u32>, Option<f32>); 1]>,
 }
+/// A compact's size, in every build: its `SmallVec`s keep their inline
+/// items and heap pointer in one union (smallvec's `union`, which this
+/// crate asks for itself). Without it, a build not linking wgpu (whose
+/// wgpu-hal asks for it) tagged each, and a compact was 72 bytes there.
+const _: () = assert!(std::mem::size_of::<Compact>() == 64);
 impl Compact {
     /// `chunk`'s top bits: whether its words' heights were looked at
     /// (`HEIGHTS_FOUND`), and found one (`ONE_HEIGHT`) or differing.
@@ -1320,7 +1328,7 @@ impl Entry {
 enum Source<'a> {
     Rich(&'a RichText),
     Plain {
-        text: &'a Arc<str>,
+        text: &'a zgx::TextStr,
         font_size: f32,
         font: &'a FontStyle,
     },
@@ -1641,7 +1649,7 @@ impl TextCache {
     pub fn measure_plain(
         &mut self,
         fonts: &mut FontSystem,
-        text: &Arc<str>,
+        text: &zgx::TextStr,
         font_size: f32,
         font: &FontStyle,
         width: Option<f32>,
@@ -1660,7 +1668,7 @@ impl TextCache {
     pub fn measure_plain_reach(
         &mut self,
         fonts: &mut FontSystem,
-        text: &Arc<str>,
+        text: &zgx::TextStr,
         font_size: f32,
         font: &FontStyle,
         width: Option<f32>,
@@ -1722,7 +1730,7 @@ impl TextCache {
     pub fn min_content_plain(
         &mut self,
         fonts: &mut FontSystem,
-        text: &Arc<str>,
+        text: &zgx::TextStr,
         font_size: f32,
         font: &FontStyle,
     ) -> (f32, f32) {
@@ -1747,7 +1755,7 @@ impl TextCache {
     fn min_content_anywhere(
         &mut self,
         fonts: &mut FontSystem,
-        text: &Arc<str>,
+        text: &zgx::TextStr,
         font_size: f32,
         font: &FontStyle,
     ) -> (f32, f32) {
@@ -1760,11 +1768,11 @@ impl TextCache {
     fn min_content_copy(
         &mut self,
         fonts: &mut FontSystem,
-        text: &Arc<str>,
+        text: &zgx::TextStr,
         font_size: f32,
         font: &FontStyle,
     ) -> (f32, f32) {
-        let lines: Arc<str> = zgx::text_layout::min_content_lines(text).into();
+        let lines: zgx::TextStr = zgx::text_layout::min_content_lines(text).into();
         let han = match text.contains(['\n', '\r']) {
             false => cosmic_text::line_han(fonts, text),
             true => 0,
@@ -1788,7 +1796,7 @@ impl TextCache {
     pub fn layout_plain(
         &mut self,
         fonts: &mut FontSystem,
-        text: &Arc<str>,
+        text: &zgx::TextStr,
         font_size: f32,
         font: &FontStyle,
         width: Option<f32>,
@@ -1802,7 +1810,7 @@ impl TextCache {
     fn plain_entry(
         &mut self,
         fonts: &mut FontSystem,
-        text: &Arc<str>,
+        text: &zgx::TextStr,
         font_size: f32,
         font: &FontStyle,
         need: Need,
@@ -1835,7 +1843,7 @@ impl TextCache {
     fn plain_stream_entry(
         &mut self,
         fonts: &mut FontSystem,
-        text: &Arc<str>,
+        text: &zgx::TextStr,
         font_size: f32,
         font: &FontStyle,
         need: Need,
@@ -2843,7 +2851,7 @@ mod tests {
             "a\x1eb",
             "a\rb\nc",
         ];
-        let lines = |cache: &mut TextCache, fonts: &mut FontSystem, text: &Arc<str>| {
+        let lines = |cache: &mut TextCache, fonts: &mut FontSystem, text: &zgx::TextStr| {
             let laid = cache.layout_plain(fonts, text, 14., &font, None);
             laid.lines
                 .iter()
@@ -2851,18 +2859,18 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         for text in texts {
-            let text: Arc<str> = text.into();
+            let text: zgx::TextStr = text.into();
             let mut pooled = TextCache::default();
             let spare = pooled.spare_for("one line");
             pooled.recycle(Some(spare));
             let fresh = lines(&mut TextCache::default(), &mut fonts, &text);
             assert_eq!(lines(&mut pooled, &mut fonts, &text), fresh, "{text:?}");
         }
-        let text: Arc<str> = "a\rb".into();
+        let text: zgx::TextStr = "a\rb".into();
         assert_eq!(lines(&mut TextCache::default(), &mut fonts, &text).len(), 2);
     }
     /// Plain text as one run, laid out as rich text is.
-    fn plain(text: &Arc<str>, font_size: f32, font: &FontStyle) -> RichText {
+    fn plain(text: &zgx::TextStr, font_size: f32, font: &FontStyle) -> RichText {
         let run = zgx::rich_text::TextRun {
             range: 0..text.len(),
             font: font.clone(),
@@ -2903,9 +2911,9 @@ mod tests {
                 for font_size in [11., 16., 22.] {
                     let mut cache = TextCache::default();
                     for text in texts {
-                        let text: Arc<str> = text.into();
+                        let text: zgx::TextStr = text.into();
                         let fast = cache.min_content_plain(&mut fonts, &text, font_size, &font);
-                        let copy: Arc<str> = zgx::text_layout::min_content_lines(&text).into();
+                        let copy: zgx::TextStr = zgx::text_layout::min_content_lines(&text).into();
                         let measured = TextCache::default()
                             .measure_plain(&mut fonts, &copy, font_size, &font, None);
                         assert_eq!(
@@ -2914,7 +2922,7 @@ mod tests {
                             "{text:?} at {font_size}: {fast:?} vs {measured:?}"
                         );
                     }
-                    let text: Arc<str> = "Your invoice is ready".into();
+                    let text: zgx::TextStr = "Your invoice is ready".into();
                     let hash =
                         cache.plain_entry(&mut fonts, &text, font_size, &font, Need::Measure);
                     assert!(cache.entries[&hash].min_content(&text).is_some());
@@ -3084,7 +3092,7 @@ mod tests {
         let font = FontStyle::default();
         let filler = "the same words in every row of the list, ".repeat(13);
         let mut cache = TextCache::default();
-        let mut look_up = |text: &Arc<str>, size: f32| {
+        let mut look_up = |text: &zgx::TextStr, size: f32| {
             let hash = cache.plain_entry(&mut fonts, text, size, &font, Need::Measure);
             assert_eq!(
                 hash,
@@ -3094,14 +3102,14 @@ mod tests {
             );
             assert!(cache.entries[&hash].key.is_plain(text, size, &font));
         };
-        let kept: Arc<str> = format!("Row of the list 000: {filler}").into();
+        let kept: zgx::TextStr = format!("Row of the list 000: {filler}").into();
         for size in [14., 14., 16., 14., 16., 16.] {
             look_up(&kept, size);
         }
         for i in 0..32 {
             // Made, looked up twice, and dropped: the next is likely where
             // it was.
-            let row: Arc<str> = format!("Row of the list {i:03}: {filler}").into();
+            let row: zgx::TextStr = format!("Row of the list {i:03}: {filler}").into();
             look_up(&row, 14.);
             look_up(&row, 14.);
             drop(row);
@@ -3162,7 +3170,7 @@ mod tests {
                     more.len()
                 }
             };
-            let shown: Arc<str> = text.as_str().into();
+            let shown: zgx::TextStr = text.as_str().into();
             read();
             let mut hashes = Vec::new();
             for width in [Some(320.), None] {
@@ -3185,7 +3193,7 @@ mod tests {
         }
         // A longer text that does not start with the stream's (another
         // paragraph): hashed whole, not on from the stream's.
-        let other: Arc<str> = format!("A{text}").into();
+        let other: zgx::TextStr = format!("A{text}").into();
         let hash = cache.plain_entry(&mut fonts, &other, 14., &font, Need::Measure);
         assert_eq!(hash, Key::plain_hash(&other, 14., &font));
         assert_eq!(*cache.entries[&hash].key.text, *other);
@@ -3193,13 +3201,13 @@ mod tests {
         // states hashed whole until it is found to grow again; then read on
         // from as before.
         for i in 1..LAPSES {
-            let other: Arc<str> = format!("{i}{text}").into();
+            let other: zgx::TextStr = format!("{i}{text}").into();
             cache.plain_entry(&mut fonts, &other, 14., &font, Need::Measure);
         }
         assert_eq!(cache.stream.len, usize::MAX, "let go");
         for chunk in 0..3 {
             text.push_str("and still more of it arriving, ");
-            let shown: Arc<str> = text.as_str().into();
+            let shown: zgx::TextStr = text.as_str().into();
             read();
             let hash = cache.plain_entry(&mut fonts, &shown, 14., &font, Need::Measure);
             let hashed = read();
@@ -3283,19 +3291,19 @@ mod tests {
         let mut fonts = FontSystem::new();
         let font = FontStyle::default();
         let filler = "the same words in every row of the list, ".repeat(13);
-        let rows: Vec<Arc<str>> = (0..64)
+        let rows: Vec<zgx::TextStr> = (0..64)
             .map(|i| format!("Row of the list {i:03}: {filler}").into())
             .collect();
         assert!(rows.iter().all(|row| row.len() == rows[0].len()));
         let mut cache = TextCache::default();
         let mut seen = std::collections::HashSet::new();
-        let look_up = |cache: &mut TextCache, fonts: &mut FontSystem, text: &Arc<str>| {
+        let look_up = |cache: &mut TextCache, fonts: &mut FontSystem, text: &zgx::TextStr| {
             let hash = cache.plain_entry(fonts, text, 14., &font, Need::Measure);
             assert_eq!(hash, Key::plain_hash(text, 14., &font), "{:?}", &text[..20]);
             assert_eq!(*cache.entries[&hash].key.text, **text, "{:?}", &text[..20]);
             hash
         };
-        let grown = |row: &Arc<str>| -> Arc<str> { format!("{row} and more").into() };
+        let grown = |row: &zgx::TextStr| -> zgx::TextStr { format!("{row} and more").into() };
         for round in 0..2 {
             for row in &rows {
                 let hash = look_up(&mut cache, &mut fonts, row);
@@ -3305,7 +3313,7 @@ mod tests {
             }
             for (i, row) in rows.iter().enumerate() {
                 let hash = look_up(&mut cache, &mut fonts, row);
-                let copy: Arc<str> = (**row).into();
+                let copy: zgx::TextStr = (**row).into();
                 assert_eq!(look_up(&mut cache, &mut fonts, &copy), hash);
                 look_up(&mut cache, &mut fonts, &grown(&rows[(i + 1) % rows.len()]));
                 look_up(&mut cache, &mut fonts, row);
@@ -3323,7 +3331,7 @@ mod tests {
             ..Default::default()
         };
         for text in ["hello", "two words", "a\nb", "héllo wörld"] {
-            let text: Arc<str> = text.into();
+            let text: zgx::TextStr = text.into();
             let key = Key::of(&plain(&text, 13., &font), true);
             assert!(Key::plain(&text, 13., &font, true) == key, "{text:?}");
             assert_eq!(Key::plain_hash(&text, 13., &font), key.hash(), "{text:?}");
@@ -3366,7 +3374,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         for text in texts {
-            let text: Arc<str> = text.into();
+            let text: zgx::TextStr = text.into();
             for width in [None, Some(40.), Some(500.)] {
                 let mut plain_cache = TextCache::default();
                 let source = Source::Plain {
@@ -3458,12 +3466,13 @@ mod tests {
         assert_eq!(cache.shaped, texts.len() as u64);
     }
 
-    /// A compact's size: an entry holds one, and the cache moves entries,
-    /// inline up to a size and by a call to `memcpy` past it. A field added
-    /// changes this only where it must: say so, measured.
+    /// A compact's size (asserted beside `Compact` too, which every build
+    /// checks as it compiles): an entry holds one, and the cache moves
+    /// entries, inline up to a size and by a call to `memcpy` past it. A
+    /// field added changes this only where it must: say so, measured.
     #[test]
     fn a_compact_is_no_larger() {
-        assert_eq!(size_of::<Compact>(), 72);
+        assert_eq!(size_of::<Compact>(), 64);
     }
     /// Where every word of a text sets one line height, its broken lines
     /// take that one without looking at their words: the size looking at
@@ -3483,7 +3492,7 @@ mod tests {
         let mut hashes: Vec<(u64, bool)> = plain_texts
             .iter()
             .map(|text| {
-                let text: Arc<str> = (*text).into();
+                let text: zgx::TextStr = (*text).into();
                 let hash = cache.plain_entry(&mut fonts, &text, 14., &font, Need::Measure);
                 (hash, true)
             })
@@ -3734,12 +3743,12 @@ mod tests {
             "short words then averyveryverylongwordthatmustbreakbetweenitsglyphs and more",
         ];
         let mut cache = TextCache::default();
-        let mut fresh = |text: &Arc<str>, width: f32| {
+        let mut fresh = |text: &zgx::TextStr, width: f32| {
             TextCache::default().measure_plain(&mut fonts, text, 14., &font, Some(width))
         };
         let mut pinned = 0;
         for text in texts {
-            let text: Arc<str> = text.into();
+            let text: zgx::TextStr = text.into();
             let mut width = 40_f32;
             while width < 600. {
                 let mut fonts = FontSystem::new();
@@ -4151,8 +4160,8 @@ mod tests {
         let mut fonts = FontSystem::new();
         let font = FontStyle::default();
         let mut cache = TextCache::default();
-        let before: Arc<str> = "a\n".into();
-        let empty: Arc<str> = "\n".into();
+        let before: zgx::TextStr = "a\n".into();
+        let empty: zgx::TextStr = "\n".into();
         cache.measure_plain(&mut fonts, &before, 14., &font, None);
         let size = cache.measure_plain(&mut fonts, &empty, 14., &font, None);
         let entry = cache.remove(Key::plain_hash(&before, 14., &font));
@@ -4181,13 +4190,14 @@ mod tests {
                 .map(|chunk| chunk.data.capacity() * size_of::<u32>())
                 .sum()
         };
-        let value = |i: usize| -> Arc<str> { format!("{i} ms").into() };
+        let value = |i: usize| -> zgx::TextStr { format!("{i} ms").into() };
         let mut sizes = Vec::new();
         for i in 0..8 {
             sizes.push(cache.measure_plain(&mut fonts, &value(i), 14., &font, None));
         }
         for i in 0..40 {
-            let long: Arc<str> = format!("{i} {}", "a few words of a long line ".repeat(40)).into();
+            let long: zgx::TextStr =
+                format!("{i} {}", "a few words of a long line ".repeat(40)).into();
             cache.layout_plain(&mut fonts, &long, 14., &font, Some(320.));
         }
         let grown = held(&cache);
@@ -4217,7 +4227,7 @@ mod tests {
         let font = FontStyle::default();
         let mut cache = TextCache::default();
         for i in 0..2000 {
-            let text: Arc<str> = format!("row {i}").into();
+            let text: zgx::TextStr = format!("row {i}").into();
             cache.layout_plain(&mut fonts, &text, 14., &font, None);
         }
         let burst = cache.entries.capacity();
@@ -4259,7 +4269,7 @@ mod tests {
         let mut cache = TextCache::default();
         for font in [FontStyle::default(), tall, bold] {
             for text in texts {
-                let text: Arc<str> = text.into();
+                let text: zgx::TextStr = text.into();
                 for width in [None, Some(400.), Some(90.), Some(13.)] {
                     for size in [11., 14.] {
                         assert_eq!(
@@ -4274,7 +4284,7 @@ mod tests {
         }
         // Plain and rich text of the same content are prepared apart: only
         // plain text keeps the row after a final line break.
-        let text: Arc<str> = "row\n".into();
+        let text: zgx::TextStr = "row\n".into();
         let rich = rich(&text, &[(text.len(), FontStyle::default(), 14.)]);
         let plain = cache.measure_plain(&mut fonts, &text, 14., &FontStyle::default(), None);
         assert_eq!(plain.1, 2. * cache.measure(&mut fonts, &rich, None).1);
@@ -4356,7 +4366,7 @@ mod tests {
         let mut cache = TextCache::default();
         for font in &styles {
             for (text, qualifies) in texts {
-                let text: Arc<str> = text.into();
+                let text: zgx::TextStr = text.into();
                 for size in [11., 14., 20.] {
                     let mut reference = crate::text::plain_buffer_unshaped(
                         &mut fonts,
@@ -4421,7 +4431,7 @@ mod tests {
                     if !qualifies {
                         continue;
                     }
-                    let lines: Arc<str> = zgx::text_layout::min_content_lines(&text).into();
+                    let lines: zgx::TextStr = zgx::text_layout::min_content_lines(&text).into();
                     let expected =
                         ShapedText::with_font(&mut fonts, lines, size, None, font).size();
                     assert_eq!(
@@ -4591,7 +4601,7 @@ mod tests {
         let mut fonts = FontSystem::new();
         let mut cache = TextCache::default();
         let font = FontStyle::default();
-        let text: Arc<str> = "Shaped once, kept once: every word here".into();
+        let text: zgx::TextStr = "Shaped once, kept once: every word here".into();
         let measured = cache.measure_plain(&mut fonts, &text, 14., &font, Some(120.));
         assert_eq!(fonts.shape_run_cache.len(), 0);
         let shaped = ShapedText::with_font(&mut fonts, text.clone(), 14., Some(120.), &font);
@@ -4656,7 +4666,7 @@ mod tests {
         assert!(most < 1200, "it dropped words: at most {most}");
         let again = words(&mut cache, "kept words");
         for ((_, was), (_, is)) in held.words.iter().zip(&again.words) {
-            assert!(Arc::ptr_eq(was, is), "a held word stays shared");
+            assert!(std::sync::Arc::ptr_eq(was, is), "a held word stays shared");
         }
     }
 
@@ -4699,7 +4709,7 @@ mod tests {
             "漢字とかな 混じりの 文",
             "plain words only",
         ] {
-            let text: Arc<str> = text.into();
+            let text: zgx::TextStr = text.into();
             for size in [11., 16.] {
                 let fast = cache.min_content_plain(&mut fonts, &text, size, &font);
                 let copy = cache.min_content_copy(&mut fonts, &text, size, &font);
@@ -4774,7 +4784,7 @@ mod tests {
             // drawn leaves its lines to the next.
             let sizes = [width, None].map(|width| rich_cache.measure(fonts, &rich, width));
             let rich_laid = draw.then(|| glyphs(rich_cache.layout(fonts, &rich, width).runs(None)));
-            let plain: Arc<str> = text.into();
+            let plain: zgx::TextStr = text.into();
             let reaches = [width, None]
                 .map(|width| plain_cache.measure_plain_reach(fonts, &plain, 14., font, width));
             let plain_laid = draw.then(|| {
