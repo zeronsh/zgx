@@ -213,10 +213,7 @@ unsafe fn on_memory(data: *const c_void) {
     // The line where the goal tightens: for the call's end (`publish`), the
     // interrupt left as it is; `collect_at`: for the interrupt's next check.
     if !watch.alarm_tightens.get() {
-        #[cfg(target_arch = "wasm32")]
         watch.alarm.set_hook(Hook::Memory);
-        #[cfg(not(target_arch = "wasm32"))]
-        watch.alarm.set(true);
     }
 }
 
@@ -241,11 +238,12 @@ const FIRED: u64 = 1 << 63;
 enum Hook {
     Off,
     Normal,
-    /// In the browser (wasm32), installed on the specific VM whose allocator
-    /// memory alarm fired so its next 64-safepoint check services the
-    /// collection without waiting on the thread's time-budget stride and
-    /// without affecting any other VM on the same thread.
-    #[cfg(any(target_arch = "wasm32", test))]
+    /// Installed on the VM whose allocator's memory alarm fired. On the
+    /// desktop its next safepoint collects: one in 64 let a loop making
+    /// megabytes of garbage a call reach the limit before it collected. In
+    /// the browser its next 64-safepoint check does, without waiting on the
+    /// thread's time-budget stride and without affecting any other VM on the
+    /// same thread.
     Memory,
 }
 impl Alarm {
@@ -270,7 +268,6 @@ impl Alarm {
             Hook::Normal => {
                 interrupt as unsafe extern "C-unwind" fn(*mut ffi::lua_State, c_int) as *mut c_void
             }
-            #[cfg(any(target_arch = "wasm32", test))]
             Hook::Memory => {
                 interrupt_memory as unsafe extern "C-unwind" fn(*mut ffi::lua_State, c_int)
                     as *mut c_void
@@ -1280,20 +1277,24 @@ unsafe extern "C-unwind" fn interrupt(state: *mut ffi::lua_State, gc: c_int) {
     }
 }
 
-/// In the browser (wasm32), the VM-local hook installed while a memory alarm
-/// is pending on this VM: counts 64 safepoints like `interrupt`, then services
-/// the pending collection without waiting on the thread's time-budget stride.
-#[cfg(any(target_arch = "wasm32", test))]
+/// The VM-local hook installed while a memory alarm is pending on this VM.
+/// On the desktop it services the collection at the next safepoint. In the
+/// browser it counts 64 safepoints like `interrupt`, then services it
+/// without waiting on the thread's time-budget stride.
 unsafe extern "C-unwind" fn interrupt_memory(state: *mut ffi::lua_State, gc: c_int) {
     if gc >= 0 {
         return;
     }
-    let ticks = (unsafe { ffi::lua_getthreaddata(state) } as usize).wrapping_add(1);
-    unsafe { ffi::lua_setthreaddata(state, ticks as *mut c_void) };
-    if ticks.is_multiple_of(64) {
-        // SAFETY: as for `interrupt`.
-        unsafe { every_64th_memory(state) }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let ticks = (unsafe { ffi::lua_getthreaddata(state) } as usize).wrapping_add(1);
+        unsafe { ffi::lua_setthreaddata(state, ticks as *mut c_void) };
+        if !ticks.is_multiple_of(64) {
+            return;
+        }
     }
+    // SAFETY: as for `interrupt`.
+    unsafe { every_64th_memory(state) }
 }
 
 /// One interrupt in 64: check, and raise the error when out of time.
@@ -1308,12 +1309,11 @@ unsafe extern "C-unwind" fn every_64th(state: *mut ffi::lua_State) {
     unsafe { every_64th_with(state, false) }
 }
 
-/// One interrupt in 64 on a VM with `Hook::Memory` installed.
+/// The check on a VM with `Hook::Memory` installed.
 ///
 /// # Safety
 ///
 /// As for `interrupt_memory`, from which alone it is called (`gc < 0`).
-#[cfg(any(target_arch = "wasm32", test))]
 #[cold]
 #[inline(never)]
 unsafe extern "C-unwind" fn every_64th_memory(state: *mut ffi::lua_State) {
@@ -1355,8 +1355,6 @@ unsafe extern "C-unwind" fn every_64th_with(state: *mut ffi::lua_State, memory_a
 ///
 /// `state` is the running thread of a VM Luau is executing, at a safepoint.
 unsafe fn check(state: *mut ffi::lua_State, memory_alarm: bool) -> Verdict {
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = memory_alarm;
     // No watchdog in the browser: a call runs with its interrupt set from
     // its start (`publish`), so every safepoint lands here, and reading the
     // clock there (`performance.now`, through JS) cost more than the short
@@ -1410,16 +1408,18 @@ unsafe fn check(state: *mut ffi::lua_State, memory_alarm: bool) -> Verdict {
         unsafe { watch.steer_goal(state, live) };
         watch.set_memory_alarm();
     }
-    // In the browser, once this VM's pending memory collection is serviced,
-    // downgrade its VM-local `Hook::Memory` back to `Hook::Normal` (if a
-    // budgeted call is active) or clear it (if unbudgeted).
-    #[cfg(target_arch = "wasm32")]
+    // Once this VM's pending memory collection is serviced, downgrade its
+    // VM-local `Hook::Memory` back to `Hook::Normal` (if a budgeted call has
+    // fired) or clear it. Cleared, the watchdog's firing is looked at again,
+    // as below: one marked after the look sees the hook cleared before it.
     if memory_alarm && (!watch.collect.get() || watch.alarm_tightens.get() || limit == 0) {
-        watch.alarm.set_hook(if watch.alarm.fired() {
-            Hook::Normal
-        } else {
-            Hook::Off
-        });
+        let fired = watch.alarm.fired();
+        watch
+            .alarm
+            .set_hook(if fired { Hook::Normal } else { Hook::Off });
+        if !fired && watch.alarm.fired() {
+            watch.alarm.set(true);
+        }
     }
     let current = watch.deadline.as_ref().and_then(|d| d.get());
     // When woken early by this VM's `Hook::Memory`, only inspect the time
