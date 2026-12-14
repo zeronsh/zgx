@@ -16,6 +16,8 @@ type Result<T> = core::result::Result<T, ParserError>;
 
 const DPI_NAME: &[u8] = b"Xft/DPI";
 const DPI_MULTIPLIER: f64 = 1024.0;
+const WINDOW_SCALE_NAME: &[u8] = b"Gdk/WindowScalingFactor";
+const UNSCALED_DPI_NAME: &[u8] = b"Gdk/UnscaledDPI";
 const LITTLE_ENDIAN: u8 = b'l';
 const BIG_ENDIAN: u8 = b'B';
 
@@ -25,6 +27,37 @@ impl XConnection {
         &self,
         xsettings_screen: xproto::Atom,
     ) -> core::result::Result<Option<f64>, super::X11Error> {
+        Ok(self
+            .xsettings_integer(xsettings_screen, DPI_NAME)?
+            .map(|dpi| dpi as f64 / DPI_MULTIPLIER))
+    }
+
+    /// zgx patch: the window scale GTK reads from XSettings
+    /// (`Gdk/WindowScalingFactor`, which GNOME sets to its integer scale).
+    pub(crate) fn xsettings_window_scale(
+        &self,
+        xsettings_screen: xproto::Atom,
+    ) -> core::result::Result<Option<i32>, super::X11Error> {
+        self.xsettings_integer(xsettings_screen, WINDOW_SCALE_NAME)
+    }
+
+    /// zgx patch: the font DPI without the window scale
+    /// (`Gdk/UnscaledDPI`), which GNOME sets beside a scaled `Xft/DPI`.
+    pub(crate) fn xsettings_unscaled_dpi(
+        &self,
+        xsettings_screen: xproto::Atom,
+    ) -> core::result::Result<Option<f64>, super::X11Error> {
+        Ok(self
+            .xsettings_integer(xsettings_screen, UNSCALED_DPI_NAME)?
+            .map(|dpi| dpi as f64 / DPI_MULTIPLIER))
+    }
+
+    /// The integer setting `name` from XSettings.
+    fn xsettings_integer(
+        &self,
+        xsettings_screen: xproto::Atom,
+        name: &[u8],
+    ) -> core::result::Result<Option<i32>, super::X11Error> {
         let atoms = self.atoms();
 
         // Get the current owner of the screen's settings.
@@ -34,25 +67,20 @@ impl XConnection {
         let data: Vec<u8> =
             self.get_property(owner.owner, atoms[_XSETTINGS_SETTINGS], atoms[_XSETTINGS_SETTINGS])?;
 
-        // Parse the property.
-        let dpi_setting = read_settings(&data)?
-            .find(|res| res.as_ref().map_or(true, |s| s.name == DPI_NAME))
-            .transpose()?;
-        if let Some(dpi_setting) = dpi_setting {
-            let base_dpi = match dpi_setting.data {
-                SettingData::Integer(dpi) => dpi as f64,
-                SettingData::String(_) => {
-                    return Err(ParserError::BadType(SettingType::String).into())
-                },
-                SettingData::Color(_) => {
-                    return Err(ParserError::BadType(SettingType::Color).into())
-                },
-            };
+        Ok(find_integer(&data, name)?)
+    }
+}
 
-            Ok(Some(base_dpi / DPI_MULTIPLIER))
-        } else {
-            Ok(None)
-        }
+/// The integer setting `name` in a block of settings.
+fn find_integer(data: &[u8], name: &[u8]) -> Result<Option<i32>> {
+    let setting = read_settings(data)?
+        .find(|res| res.as_ref().map_or(true, |s| s.name == name))
+        .transpose()?;
+    match setting.map(|s| s.data) {
+        None => Ok(None),
+        Some(SettingData::Integer(value)) => Ok(Some(value)),
+        Some(SettingData::String(_)) => Err(ParserError::BadType(SettingType::String)),
+        Some(SettingData::Color(_)) => Err(ParserError::BadType(SettingType::Color)),
     }
 }
 
@@ -307,6 +335,21 @@ mod tests {
         assert_string(&rgba.data, "rgb");
         let lcd = settings.iter().find(|s| s.name == b"Xft/Lcdfilter").unwrap();
         assert_string(&lcd.data, "lcddefault");
+    }
+
+    // zgx patch: integer settings by name, the window scale among them.
+    #[test]
+    fn find_integers() {
+        let data = XSETTINGS
+            .trim()
+            .split(',')
+            .map(|tok| u8::from_str_radix(tok.strip_prefix("0x").unwrap(), 16).unwrap())
+            .collect::<Vec<_>>();
+
+        assert_eq!(find_integer(&data, DPI_NAME).unwrap(), Some(96 * 1024));
+        assert_eq!(find_integer(&data, WINDOW_SCALE_NAME).unwrap(), Some(1));
+        assert_eq!(find_integer(&data, b"Gdk/Missing").unwrap(), None);
+        assert!(find_integer(&data, b"Xft/RGBA").is_err());
     }
 
     fn assert_string(dat: &SettingData<'_>, s: &str) {
