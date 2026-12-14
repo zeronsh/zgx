@@ -1,0 +1,75 @@
+name: IME survey (Windows)
+# Manual only: what a real input method (Microsoft Japanese IME, Microsoft
+# Pinyin) does in zgx's text field and text view against RichEdit (the Text
+# Services Framework on), WPF's TextBox and Win32's EDIT
+# (scripts/windows_ime_survey.py, docs/validation.md): the composition shown,
+# the caret and the candidate window's place, commit, cancel, reconversion
+# and focus leaving a composition, UI Automation's events while composing,
+# and what the framework asked of each app's text store and was answered
+# (tsf_spy.dll's log). The surveys and their
+# comparison are the run's `ime-survey-windows` artifact. Not a check:
+# nothing fails on a difference, only on a survey that couldn't run.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  PYTHONUTF8: "1"
+jobs:
+  survey:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      # The Japanese IME is the system's own; Pinyin needs Chinese's basic
+      # typing feature (seconds). Both added to the user's input methods.
+      - name: Input methods
+        shell: pwsh
+        run: |
+          Add-WindowsCapability -Online -Name 'Language.Basic~~~zh-CN~0.0.1.0' | Out-Null
+          $list = Get-WinUserLanguageList
+          $list.Add('ja-JP'); $list.Add('zh-CN')
+          Set-WinUserLanguageList $list -Force
+          Get-WinUserLanguageList | Format-List LanguageTag, InputMethodTips
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: false
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: windows
+      - run: cargo build -p zgx-desktop --example atspi_text --locked
+      # The spy the surveyed apps load (TSF_SPY_DLL, ZGX_TSF_SPY).
+      - name: TSF spy
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $out = "$env:RUNNER_TEMP\spy"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          cmd /c "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /LD /EHsc /O2 /std:c++17 /W3 scripts\windows_ime_survey\tsf_spy.cpp ole32.lib oleaut32.lib /Fo$out\ /Fe$out\tsf_spy.dll"
+          if (-not (Test-Path "$out\tsf_spy.dll")) { exit 1 }
+      # UI Automation's COM client, for its TextEdit events.
+      - run: python -m pip install --disable-pip-version-check comtypes==1.4.8
+      - name: Surveys
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $OutputEncoding = [Text.Encoding]::UTF8
+          $out = "$env:RUNNER_TEMP\survey"
+          foreach ($ime in 'japanese', 'chinese') {
+            foreach ($app in 'zgx', 'zgx-imm32', 'richedit', 'wpf', 'win32') {
+              python scripts/windows_ime_survey.py --app $app --binary target/debug/examples/atspi_text.exe --ime $ime --spy "$env:RUNNER_TEMP\spy\tsf_spy.dll" --output "$out\$ime-$app"
+            }
+            python scripts/windows_ime_survey.py --compare "$out\$ime-zgx\ime.json" "$out\$ime-zgx-imm32\ime.json" "$out\$ime-richedit\ime.json" "$out\$ime-wpf\ime.json" "$out\$ime-win32\ime.json" | Tee-Object "$out\compare-$ime.txt"
+          }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ime-survey-windows
+          path: ${{ runner.temp }}/survey
+          retention-days: 14

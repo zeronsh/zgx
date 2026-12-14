@@ -2,8 +2,10 @@
 // change and commit, where a text area's caret and first line are.
 package zgx_test
 
+import "base:runtime"
 import "core:strings"
 import "core:testing"
+import "core:thread"
 import ui "lib:zgx"
 
 @(private = "file")
@@ -574,4 +576,50 @@ an_input_on_a_long_text_state_commits_and_finds :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.get(name), "Ada")
 	testing.expect(t, ui.press_key(h, "Enter"))
 	testing.expect(t, len(heard.commits) == 1 && heard.commits[0] == "Ada", "committed")
+}
+
+// An allocator that counts the calls it hears once it's gone (a test's
+// tracking allocator after its test, an arena after its frame).
+@(private = "file")
+Gone :: struct {
+	gone:  bool,
+	late:  int,
+	spans: int,
+}
+@(private = "file")
+gone_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	g := (^Gone)(data)
+	if g.gone {g.late += 1}
+	return runtime.heap_allocator_proc(nil, mode, size, alignment, old, old_size, loc)
+}
+@(private = "file")
+spans_of :: proc(line: string, state: u32, spans: ^[dynamic]ui.Span, data: rawptr) -> u32 {
+	for i in 0 ..< (^Gone)(data).spans {append(spans, ui.Span{from = 0, to = min(1, len(line)), weight = 600})}
+	return state
+}
+
+// What the bindings keep from call to call on a thread (the buffers a
+// highlighter fills) grows on the heap, not with the allocator of the
+// call it first grew in: that one may be gone by the next call (the
+// crash: a test's tracking allocator called after its test, its freed
+// memory written).
+@(test)
+a_threads_buffers_outlive_the_allocator_they_first_grew_in :: proc(t: ^testing.T) {
+	g := Gone{spans = 2}
+	// A thread of its own: none of its buffers has grown yet.
+	th := thread.create_and_start_with_poly_data(&g, proc(g: ^Gone) {
+		{
+			context.allocator = {gone_proc, g}
+			h := ui.headless()
+			ui.mount(h, ui.column({ui.textarea({ui.state("one\ntwo"), ui.highlight(spans_of, g)})}))
+			ui.destroy(h)
+		}
+		g.gone, g.spans = true, 64
+		h := ui.headless()
+		ui.mount(h, ui.column({ui.textarea({ui.state("one\ntwo\nthree"), ui.highlight(spans_of, g)})}))
+		ui.destroy(h)
+	})
+	thread.join(th)
+	thread.destroy(th)
+	testing.expect_value(t, g.late, 0)
 }

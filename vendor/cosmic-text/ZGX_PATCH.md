@@ -1,7 +1,8 @@
 # zgx patch to cosmic-text 0.19.0
 
 Vendored from crates.io `cosmic-text` 0.19.0 (MIT OR Apache-2.0, license files
-unchanged) and published as `zgx-cosmic-text`, its library still
+unchanged; `src/aaa.rs`, ported from Skia, is BSD-3-Clause, its licence in
+`LICENSE-SKIA` and the file's head) and published as `zgx-cosmic-text`, its library still
 `cosmic_text`, which zgx's crates depend on by path and version
 (`cosmic-text = { package = "zgx-cosmic-text", … }`): they build from
 crates.io with these changes and no `[patch]` section. Changes are marked "zgx patch" or "zgx:" in the source. The
@@ -641,6 +642,58 @@ CJK character falls back to WenQuanYi Zen Hei, whose one face is medium,
 ahead of Droid Sans Fallback's regular. By default (`false`) a common
 family is taken only at the weight asked for, as before.
 
+## A word's glyphs in room of their own size
+
+`shape_fallback` reserves room for a run's glyphs exactly (`reserve_exact`)
+when the list it shapes into is empty: a word shaped alone
+(`ShapeWord::plain`), which zgx's word cache boxes. `reserve` rounded a word
+of one to three glyphs up to four, and boxing it moved it again. A list
+already holding glyphs (a line's later runs) still grows as `reserve` grows
+it.
+
+## Linux glyph masks as Skia fills them (zgx-cosmic-text 0.20.1)
+
+On Linux (`unix`, not Apple, not Android) `Hinted::image` fills a glyph's
+outline with `aaa::skia_glyph_mask`, not zeno: Chrome's A8 glyph mask, byte
+for byte. So does an outline glyph not kept (slanted, of a pixel font, or
+with outlines not kept), where `Render` drew it: slanted after scaling, as
+`Render` slants it. Chrome rasterizes a glyph's path with Skia's analytic anti-aliasing
+(AAA), whose coverage differs from zeno's by a level or more along most
+edges. `src/aaa.rs` ports the path Skia takes from
+`SkScalerContext::GenerateImageFromPath`: the bounds rounded out, the path
+moved to the mask's origin and its convexity found
+(src/core/SkPathPriv.cpp's `ComputeConvexity` and `IsRectContour`), the edge
+list (src/core/SkEdgeBuilder.cpp's analytic builder, SkAnalyticEdge.{h,cpp},
+SkGeometry.cpp's chopping at y extrema, sorted by SkTSort.h's introsort), the
+fill (src/core/SkScan_AAAPath.cpp: a mask blitter for a glyph up to 32 pixels
+wide, a rectangle's `blitFatAntiRect` from SkBlitter.cpp, runs otherwise, as
+SkAlphaRuns.h) and Skia's A8 blitter (src/core/SkBlitter_A8.cpp: source over
+at full alpha), its fixed-point arithmetic kept exactly. Skia's licence is
+BSD-3-Clause: its notice is at the file's head and in `LICENSE-SKIA`, and the
+crate's licence is `(MIT OR Apache-2.0) AND BSD-3-Clause`.
+
+Checked against skia-python 144.1's raster fill on some 915,000 masks (Geist
+at four weights hinted and not, at every subpixel place, NimbusSans and P052's
+cubics, DejaVu Sans, Liberation Serif, Instrument Serif, 4 to 424 px): every
+one alike, once skia-python's coverage blend is taken as its raster pipeline
+blends (`(d * (255 - a) + 255 * a + 255) >> 8`), where Chrome's A8 blitter
+divides by 255 exactly; the two differ only where a row writes a pixel
+twice. zgx-text's `skia_glyph_masks` pins six shapes to Skia's bytes. Other
+platforms keep zeno, and so does a glyph drawn under a transform
+(`swash_image_transformed`), as yet unmeasured against Skia's.
+
+The fill gives Skia's bytes but doesn't always follow the shape of Skia's
+code. A thread keeps a glyph's buffers (its path, edges and row of runs). A
+mask up to 32 pixels wide is filled in the image's own bytes. A glyph's
+edges, up to 256, sit in an array indexed by a byte, with a quad's state in
+a cubic's fields. The fill is compiled once for each blitter. SkTSort's
+insertion sorts are done by any stable sort, which gives the same order
+because theirs is stable. A row of runs blends without branches, and the
+bounds round out without libm. Against the port as first written, it gives
+the same bytes on 2.6 million masks (twelve faces, hinted and not, slanted,
+at six subpixel places, 4 to 424 px) for 19% fewer instructions at text
+sizes.
+
 ## COLRv1 colour glyphs (`colr-v1`)
 
 With the `colr-v1` feature, a glyph of a colour font with a COLRv1 paint
@@ -654,3 +707,41 @@ whose graph fails, is swash's as before. Both `swash_image` and
 `swash_image_transformed` take it, fake italic slant included. The 0.11
 tiny-skia dev-dependency, unused, is dropped for the 0.12 one zgx-gpu
 already has.
+
+## A slanted glyph, unhinted (zgx-cosmic-text 0.20.1)
+
+A glyph slanted for italic asked of a face without one (`FAKE_ITALIC`) is
+drawn from its unhinted outline (`hinted_glyph`; under a transform too,
+`swash_image_transformed`), as Skia hints no glyph
+that isn't axis aligned (its FreeType typeface's `onFilterRec`: fake
+italic's skew counts). Hinted then slanted, DejaVu Sans's x-height at 15 px
+snapped to 9 whole rows; Chrome's is 8.2, its top row part covered.
+
+## Synthetic bold, stroked (zgx-cosmic-text 0.20.1)
+
+Bold asked of a face without one (weight above 500, the face below 600) is
+drawn stroked, as Skia synthesizes it (`SkScalerContextRec::
+useStrokeForFakeBold`): shaping sets `CacheKeyFlags::FAKE_BOLD`, and
+`LayoutGlyph::physical` the stroke's level for the text's size
+(`FAKE_BOLD_LEVEL`, `fake_bold_ratio`: 1/24 of the size at 9 px to 1/32 at
+36). swash emboldens by half the stroke on each side, centred, before any
+slant; advances stay the face's. A face's `bold` says whether it is bold at
+the weight it is instanced at.
+
+## Tab stops as Chrome's (zgx-cosmic-text 0.20.1)
+
+A tab goes to the next stop at least half a space past where it starts, as
+Chrome 158's Blink does (a nearer stop is skipped; a later Chrome's
+`TabStopThresholdCh` takes half a "0"), and a tracked face's
+stops are measured in its untracked space, as Chrome's tab size is.
+
+## Advances as Chrome takes them on macOS (zgx-cosmic-text 0.20.1)
+
+`skia_advance`: on macOS a glyph's advance in pixels is truncated to a
+whole 65536th of a pixel, as Blink takes Skia's into HarfBuzz's 16.16
+positions (`SkiaScalarToHarfBuzzPosition`: a float times 65536 cast to an
+int). `layout_to_buffer` and `ShapeGlyph::width` take it, and so does
+zgx-text's own placement of prepared words. A glyph whose exact place is a
+quarter pixel's edge (15 px Geist's often are: 25 units is 0.375 px) then
+lies a hair under it and is drawn in the quarter below, as Chrome draws it.
+Elsewhere advances are as before.

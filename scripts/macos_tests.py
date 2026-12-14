@@ -71,8 +71,11 @@ STEPS = [
         "clipboard::tests::html_and_its_text_round_trip_through_the_system_clipboard",
         "clipboard::tests::types_round_trip_through_the_system_clipboard",
         "clipboard::tests::an_image_with_its_text_and_types_round_trips_through_the_system_clipboard"]),
+    # metal_frame::: the direct Metal path's shaders are their WGSL's
+    # translation (polyline.metal went stale when draw.wgsl changed: no job
+    # ran it, as d3d11_frame:: runs Direct3D 11's on Windows).
     step("gpu", "default", ["zgx-gpu"], targets=("lib",), tests=("text", "platform"),
-         args=["text_scripts::", "editor_selection::", "patched_wgpu_hal::", "queue_rest_tests"]),
+         args=["text_scripts::", "editor_selection::", "patched_wgpu_hal::", "queue_rest_tests", "metal_frame::"]),
     step("fx", "default", ["zgx-fx"]),
     step("audio-reads", "default", ["zgx-audio"], targets=("lib",), args=["reads"]),
     step("terminal", "default", ["zgx-terminal"]),
