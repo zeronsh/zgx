@@ -36,6 +36,11 @@ public static class UiaSurvey {
     static readonly AutomationProperty DescribedBy = Prop(30105);
     static readonly AutomationProperty ControllerFor = Prop(30104);
     static readonly AutomationEvent LiveRegionChanged = AutomationEvent.LookupById(20024);
+    // Told while typing by some controls: a notification to read
+    // (UIA_NotificationEventId) and an edit's text changing as it is
+    // composed (UIA_TextEdit_TextChangedEventId).
+    static readonly AutomationEvent Notification = AutomationEvent.LookupById(20035);
+    static readonly AutomationEvent TextEditTextChanged = AutomationEvent.LookupById(20032);
 
     public static string Json(object value) {
         if (value == null) return "null";
@@ -90,6 +95,67 @@ public static class UiaSurvey {
         before.MoveEndpointByRange(TextPatternRangeEndpoint.End, range, TextPatternRangeEndpoint.Start);
         int start = before.GetText(-1).Length;
         return new List<object> { start, start + range.GetText(-1).Length };
+    }
+
+    static object Clip(string s) { return s == null || s.Length <= 40 ? s : s.Substring(0, 40) + "..."; }
+
+    // An attribute's value, or what stands for none: mixed, not supported.
+    static object Attribute(TextPatternRange range, AutomationTextAttribute a) {
+        var v = range.GetAttributeValue(a);
+        if (v == TextPattern.MixedAttributeValue) return "mixed";
+        if (v == AutomationElement.NotSupported) return "unsupported";
+        if (v == null || v is double || v is int || v is bool || v is string) return v;
+        return v.ToString();
+    }
+
+    static readonly AutomationTextAttribute[] Attributes = {
+        TextPattern.FontNameAttribute, TextPattern.FontSizeAttribute, TextPattern.FontWeightAttribute,
+        TextPattern.IsItalicAttribute, TextPattern.ForegroundColorAttribute, TextPattern.BackgroundColorAttribute,
+        TextPattern.IsReadOnlyAttribute, TextPattern.CultureAttribute, TextPattern.HorizontalTextAlignmentAttribute,
+        TextPattern.IsHiddenAttribute, TextPattern.UnderlineStyleAttribute, TextPattern.StrikethroughStyleAttribute };
+
+    // What a screen reader reads from the caret (the selection's start, as
+    // the managed client has no TextPattern2 caret): the character, word,
+    // line and paragraph it is in, as offsets and text, and the attributes
+    // of the character there; and where each word and line starts.
+    static Dictionary<string, object> TextReads(TextPattern t) {
+        var r = new Dictionary<string, object>();
+        var document = t.DocumentRange;
+        var selection = t.GetSelection();
+        if (selection.Length == 0) return r;
+        var at = selection[0].Clone();
+        at.MoveEndpointByRange(TextPatternRangeEndpoint.End, at, TextPatternRangeEndpoint.Start);
+        var units = new Dictionary<string, object>();
+        foreach (var unit in new[] { TextUnit.Character, TextUnit.Word, TextUnit.Line, TextUnit.Paragraph }) {
+            var range = at.Clone();
+            units[unit.ToString().ToLowerInvariant()] = Try(() => {
+                range.ExpandToEnclosingUnit(unit);
+                var o = Offsets(document, range);
+                return new List<object> { o[0], o[1], Clip(range.GetText(-1)) };
+            });
+        }
+        r["units"] = units;
+        r["attributes"] = Try(() => {
+            var range = at.Clone();
+            range.ExpandToEnclosingUnit(TextUnit.Character);
+            var d = new Dictionary<string, object>();
+            foreach (var a in Attributes)
+                d[a.ProgrammaticName.Replace("TextPatternIdentifiers.", "").Replace("Attribute", "")] = Try(() => Attribute(range, a));
+            return d;
+        });
+        foreach (var unit in new[] { TextUnit.Word, TextUnit.Line }) {
+            r[unit.ToString().ToLowerInvariant() + "_starts"] = Try(() => {
+                var walk = document.Clone();
+                walk.MoveEndpointByRange(TextPatternRangeEndpoint.End, walk, TextPatternRangeEndpoint.Start);
+                var starts = new List<object>();
+                for (int i = 0; i < 24; i++) {
+                    starts.Add(Offsets(document, walk)[0]);
+                    if (walk.Move(unit, 1) == 0) break;
+                }
+                return starts;
+            });
+        }
+        return r;
     }
 
     public static Dictionary<string, object> Info(AutomationElement e) {
@@ -191,7 +257,8 @@ public static class UiaSurvey {
             TextPattern.TextSelectionChangedEvent, TextPattern.TextChangedEvent, SelectionItemPattern.ElementSelectedEvent,
             SelectionItemPattern.ElementAddedToSelectionEvent, SelectionItemPattern.ElementRemovedFromSelectionEvent,
             SelectionPattern.InvalidatedEvent, InvokePattern.InvokedEvent, AutomationElement.ToolTipOpenedEvent,
-            AutomationElement.MenuOpenedEvent, AutomationElement.MenuClosedEvent, LiveRegionChanged }.Where(ev => ev != null)) {
+            AutomationElement.MenuOpenedEvent, AutomationElement.MenuClosedEvent, LiveRegionChanged, Notification,
+            TextEditTextChanged }.Where(ev => ev != null)) {
             var kind = (ev.ProgrammaticName ?? ("event " + ev.Id)).Replace("Identifiers.", ".").Replace("Event", "");
             Automation.AddAutomationEventHandler(ev, root, TreeScope.Subtree, (s, a) => Keep(kind, s as AutomationElement, null));
         }
@@ -275,6 +342,7 @@ public static class UiaSurvey {
             r["selection_rects"] = Try(() => t.GetSelection().Select(s => (object)s.GetBoundingRectangles()
                 .Select(b => (object)new List<object> { (int)b.X, (int)b.Y, (int)b.Width, (int)b.Height }).ToList()).ToList());
             r["text"] = Try(() => t.DocumentRange.GetText(-1));
+            r["reads"] = Try(() => TextReads(t));
         }
         if (focused != null && focused.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) {
             r["value"] = Try(() => ((ValuePattern)pattern).Current.Value);

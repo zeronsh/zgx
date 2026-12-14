@@ -35,6 +35,17 @@ jobs:
       # them too.
       - run: cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --target-dir target --locked -- heading grid_selection password set_size
       - run: cargo test -p winit --lib --locked -- a_wheel_and_a_press_are_read_from_their_messages
+      # WinUI 3's text fields: an unpackaged app carrying the Windows App SDK.
+      - name: Build the WinUI reference
+        # A build that fails leaves WinUI out, not the other surveys.
+        continue-on-error: true
+        shell: pwsh
+        # Visual Studio's MSBuild: the .NET SDK's has no PRI tasks, which
+        # the Windows App SDK's resources need (MSB4062).
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          & $vs scripts/windows_uia_survey/winui/WinuiSurvey.csproj /restore /p:Configuration=Release /p:Platform=x64 "/p:OutDir=$env:RUNNER_TEMP\winui\"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Surveys
         shell: pwsh
         run: |
@@ -42,8 +53,10 @@ jobs:
           $failed = 0
           python scripts/windows_uia_survey.py --app zgx --binary target/debug/examples/atspi_text.exe --output "$out\zgx"
           if ($LASTEXITCODE) { $failed = 1 }
-          foreach ($app in 'win32', 'wpf') {
-            python scripts/windows_uia_survey.py --app $app --output "$out\$app"
+          foreach ($app in 'win32', 'wpf', 'winui') {
+            $more = if ($app -eq 'winui') { @('--binary', "$env:RUNNER_TEMP\winui\WinuiSurvey.exe") } else { @() }
+            if ($app -eq 'winui' -and -not (Test-Path "$env:RUNNER_TEMP\winui\WinuiSurvey.exe")) { $failed = 1; continue }
+            python scripts/windows_uia_survey.py --app $app --output "$out\$app" @more
             if ($LASTEXITCODE) { $failed = 1 }
             if ((Test-Path "$out\zgx\survey.json") -and (Test-Path "$out\$app\survey.json")) {
               python scripts/windows_uia_survey.py --compare "$out\zgx\survey.json" "$out\$app\survey.json" | Tee-Object "$out\compare-$app.txt"
