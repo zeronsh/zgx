@@ -477,34 +477,61 @@ pub fn app_menu_bar(
         // A menu bar, as Win32's and GTK's: the arrows move along it, and
         // F10 anywhere in the window goes to its first menu: on Linux open,
         // at its first item, as GTK's (`gtk_popover_menu_bar_select_first`
-        // pops it up); Win32's only goes to it.
-        let first_open = opens.into_iter().next();
+        // pops it up); Win32's only goes to it, in menu mode.
+        let first_open = opens.first().cloned();
         compose::row()
             .gap(4.)
             .role(Role::MenuBar)
             .children(menus)
-            .on_mount(|bar| {
+            .on_mount(move |bar| {
                 let Some(ui) = bar.ui() else { return };
                 let weak = ui.downgrade();
                 let bar_node = bar.node();
+                let mode = Rc::new(MenuMode::default());
+                if MENU_MODE {
+                    bar.retain(alt_alone(&ui, bar_node, opens, mode.clone()));
+                }
                 let binding = ui.input.listen(ui.root(), move |cx| {
-                    if cx.phase == EventPhase::Capture || cx.default_prevented() {
+                    // Alt alone is Alt pressed and let go with nothing
+                    // between: a key or a press spoils it.
+                    if cx.phase == EventPhase::Capture {
+                        if matches!(
+                            cx.event,
+                            InputEvent::KeyDown { .. } | InputEvent::PointerDown { .. }
+                        ) {
+                            mode.armed.set(false);
+                            mode.returning.set(false);
+                        }
                         return;
                     }
+                    // A menu Alt alone closed gives focus back to its title
+                    // as it closes: from there, back to what had it before.
+                    if matches!(cx.event, InputEvent::Focus) && mode.returning.take() {
+                        if let Some(ui) = weak.upgrade() {
+                            mode.leave(&ui);
+                        }
+                        return;
+                    }
+                    if cx.default_prevented() {
+                        return;
+                    }
+                    let InputEvent::KeyDown { key, modifiers, .. } = &cx.event else {
+                        return;
+                    };
+                    let Some(ui) = weak.upgrade() else { return };
+                    let alt = Modifiers {
+                        alt: true,
+                        ..Modifiers::default()
+                    };
                     // Alt and a menu's mnemonic anywhere in the window opens
                     // it at its first item, as Win32's and GTK's menu bars
-                    // do (macOS's take none).
+                    // do (macOS's take none); in Windows' menu mode, on the
+                    // bar, the letter alone, as Win32's.
+                    let on_bar = in_bar(&ui, bar_node);
                     if !cfg!(target_os = "macos")
-                        && let InputEvent::KeyDown {
-                            key: Key::Character(typed),
-                            modifiers,
-                            ..
-                        } = &cx.event
-                        && *modifiers
-                            == (Modifiers {
-                                alt: true,
-                                ..Modifiers::default()
-                            })
+                        && let Key::Character(typed) = key
+                        && (*modifiers == alt
+                            || (MENU_MODE && on_bar && *modifiers == Modifiers::default()))
                         && let Some(open) = keys.iter().find_map(|(key, open)| {
                             key.filter(|key| {
                                 let mut chars = typed.chars();
@@ -516,24 +543,34 @@ pub fn app_menu_bar(
                             .map(|_| open)
                         })
                     {
+                        // Its title takes focus, which its menu goes back
+                        // to: Escape steps back to it, as Win32's.
+                        let title = keyed_title(&ui, bar_node, typed);
                         cx.prevent_default();
+                        if let Some(title) = title {
+                            if MENU_MODE && !on_bar {
+                                mode.before.set(ui.input.focused());
+                            }
+                            ui.input.focus(&ui.scene, Some(title));
+                        }
                         open.set(true);
                         return;
                     }
-                    let InputEvent::KeyDown {
-                        key: Key::Function(10),
-                        modifiers,
-                        ..
-                    } = &cx.event
-                    else {
-                        return;
-                    };
-                    if *modifiers != Modifiers::default() {
+                    // Escape on the bar, its menus closed, leaves Windows'
+                    // menu mode for what had focus before, as Win32's.
+                    if MENU_MODE && *key == Key::Escape && on_bar {
+                        cx.prevent_default();
+                        mode.leave(&ui);
                         return;
                     }
-                    let Some(ui) = weak.upgrade() else { return };
+                    if *key != Key::Function(10) || *modifiers != Modifiers::default() {
+                        return;
+                    }
                     if let Some(first) = first_menu_item(&ui, bar_node) {
                         cx.prevent_default();
+                        if MENU_MODE && !on_bar {
+                            mode.before.set(ui.input.focused());
+                        }
                         ui.input.focus(&ui.scene, Some(first));
                         if cfg!(all(unix, not(target_os = "macos")))
                             && let Some(open) = &first_open
@@ -545,6 +582,107 @@ pub fn app_menu_bar(
                 bar.retain(binding);
             })
     }))
+}
+/// Whether a menu bar keeps Windows' menu mode: Alt alone goes to it and
+/// back, and on it a letter opens its menu and Escape goes back.
+const MENU_MODE: bool = cfg!(windows);
+/// Windows' menu mode: what had focus before the bar took it, and whether
+/// Alt, held alone, would go to the bar or back as it is let go.
+#[derive(Default)]
+struct MenuMode {
+    before: std::cell::Cell<Option<NodeId>>,
+    armed: std::cell::Cell<bool>,
+    /// Alt alone closed a menu: as it gives focus back, go back further.
+    returning: std::cell::Cell<bool>,
+}
+impl MenuMode {
+    /// Back to what had focus before the bar, or none.
+    fn leave(&self, ui: &zgx::widgets::Ui) {
+        let before = self
+            .before
+            .take()
+            .filter(|node| ui.scene.borrow().contains(*node));
+        ui.input.focus(&ui.scene, before);
+    }
+}
+/// The title of the menu bar `bar` whose mnemonic is `typed`.
+fn keyed_title(ui: &zgx::widgets::Ui, bar: NodeId, typed: &str) -> Option<NodeId> {
+    let scene = ui.scene.borrow();
+    let semantics = ui.semantics.borrow();
+    let mut pending = vec![bar];
+    while let Some(node) = pending.pop() {
+        if let Some(key) = semantics.get(node).and_then(|n| n.access_key) {
+            let mut chars = typed.chars();
+            if chars
+                .next()
+                .is_some_and(|c| c.to_lowercase().eq(key.to_lowercase()))
+                && chars.next().is_none()
+            {
+                return Some(node);
+            }
+        }
+        pending.extend(scene.children(node).iter().rev().copied());
+    }
+    None
+}
+/// Whether focus is on the menu bar `bar`.
+fn in_bar(ui: &zgx::widgets::Ui, bar: NodeId) -> bool {
+    let Some(focused) = ui.input.focused() else {
+        return false;
+    };
+    let scene = ui.scene.borrow();
+    scene.contains(focused) && scene.ancestors(focused).any(|node| node == bar)
+}
+/// Alt pressed and let go alone goes to the bar's first menu, focused and
+/// closed, or from the bar (or one of its menus open) back to what had
+/// focus, as Win32's menu bar enters and leaves menu mode
+/// (`WM_SYSKEYUP` of `VK_MENU`, `SC_KEYMENU`) and WPF's main menu does
+/// (`MenuBase`'s `KeyboardNavigation` Alt handling).
+fn alt_alone(
+    ui: &zgx::widgets::Ui,
+    bar: NodeId,
+    opens: Vec<zgx::reactive::Signal<bool>>,
+    mode: Rc<MenuMode>,
+) -> zgx::reactive::Effect {
+    let held = ui.modifiers();
+    let weak = ui.downgrade();
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    let last = std::cell::Cell::new(Modifiers::default());
+    ui.runtime.effect(move || {
+        let now = held.get();
+        let before = last.replace(now);
+        if now == alt && before == Modifiers::default() {
+            mode.armed.set(true);
+            return;
+        }
+        let alone = now == Modifiers::default() && before == alt && mode.armed.take();
+        mode.armed.set(false);
+        if !alone {
+            return;
+        }
+        // Let go as the window lost the keys (Alt+Tab away) is no Alt alone.
+        let Some(ui) = weak.upgrade().filter(|ui| ui.window_is_active()) else {
+            return;
+        };
+        let open = opens.iter().any(|open| open.with_untracked(|open| *open));
+        if open {
+            // Closed after this effect, a menu then focuses its title.
+            mode.returning.set(true);
+            for open in &opens {
+                if open.with_untracked(|open| *open) {
+                    open.set(false);
+                }
+            }
+        } else if in_bar(&ui, bar) {
+            mode.leave(&ui);
+        } else if let Some(first) = first_menu_item(&ui, bar) {
+            mode.before.set(ui.input.focused());
+            ui.input.focus(&ui.scene, Some(first));
+        }
+    })
 }
 /// A label in muda's form (`&` before its mnemonic, `&&` an ampersand) as
 /// it shows, and its mnemonic.
@@ -2704,6 +2842,109 @@ mod live_model_test {
         view.unmount();
     }
 
+    /// On Windows, Alt pressed and let go alone goes to the bar and back, as
+    /// Win32's menu mode: on the bar a letter opens its menu, Escape steps
+    /// back to the bar and then to what had focus. Alt with a key between,
+    /// or let go as the window loses the keys, is no Alt alone. Elsewhere
+    /// Alt alone does nothing (GTK's and AppKit's bars take F10 or none).
+    #[test]
+    fn alt_alone_goes_to_the_bar_and_back_on_windows() {
+        use zgx::{
+            input::{InputEvent, Key, Modifiers, set_held_modifiers},
+            widgets::Ui,
+        };
+        let mut ui = Ui::new(600., 400.);
+        let menus = vec![
+            AppMenu::new("&File", [AppMenuEntry::item("&New", "new")]),
+            AppMenu::new("&Edit", [AppMenuEntry::item("&Undo", "undo")]),
+        ];
+        let elsewhere = Rc::new(std::cell::Cell::new(None));
+        let mounted = elsewhere.clone();
+        let _view = ui.mount(
+            compose::column()
+                .child(app_menu_bar(menus, |_| {}).unwrap())
+                .child(
+                    compose::button()
+                        .child("Elsewhere")
+                        .on_mount(move |handle| mounted.set(Some(handle.node()))),
+                ),
+        );
+        ui.prepare_frame();
+        ui.input.focus(&ui.scene, elsewhere.get());
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        let hold = |ui: &mut Ui, held: Modifiers| {
+            set_held_modifiers(&ui.runtime, held);
+            ui.prepare_frame();
+        };
+        let press = |ui: &mut Ui, key: Key, modifiers: Modifiers| {
+            ui.dispatch(InputEvent::KeyDown {
+                key: key.clone(),
+                modifiers,
+                repeat: false,
+            });
+            ui.dispatch(InputEvent::KeyUp { key, modifiers });
+            ui.prepare_frame();
+        };
+        let focused = |ui: &Ui| {
+            let node = ui.input.focused()?;
+            Some(ui.semantics.borrow().get(node)?.label.to_string())
+        };
+        // Whether the bar's menu `title` is open.
+        let shown = |ui: &Ui, title: &str| {
+            ui.semantics
+                .borrow()
+                .iter()
+                .any(|(_, node)| node.label.as_str() == title && node.expanded == Some(true))
+        };
+        let back = Some("Elsewhere".to_owned());
+        let alone = |ui: &mut Ui| {
+            hold(ui, alt);
+            hold(ui, Modifiers::default());
+        };
+        alone(&mut ui);
+        if !cfg!(windows) {
+            assert_eq!(focused(&ui), back, "Alt alone does nothing");
+            return;
+        }
+        assert_eq!(focused(&ui), Some("File".to_owned()), "to the bar");
+        assert!(!shown(&ui, "File"), "its menu closed");
+        alone(&mut ui);
+        assert_eq!(focused(&ui), back, "and back");
+        // On the bar, E opens Edit; Escape closes it to the bar, and again
+        // goes back.
+        alone(&mut ui);
+        press(&mut ui, Key::Character("e".into()), Modifiers::default());
+        assert!(shown(&ui, "Edit"), "Edit opened");
+        press(&mut ui, Key::Escape, Modifiers::default());
+        assert!(!shown(&ui, "Edit"));
+        assert_eq!(focused(&ui), Some("Edit".to_owned()));
+        press(&mut ui, Key::Escape, Modifiers::default());
+        assert_eq!(focused(&ui), back);
+        // Alt alone with a menu open closes it and goes back.
+        alone(&mut ui);
+        press(&mut ui, Key::ArrowDown, Modifiers::default());
+        assert!(shown(&ui, "File"), "File opened");
+        alone(&mut ui);
+        assert!(!shown(&ui, "File"));
+        assert_eq!(focused(&ui), back);
+        // Alt and a letter isn't Alt alone: File opens and stays open.
+        hold(&mut ui, alt);
+        press(&mut ui, Key::Character("f".into()), alt);
+        hold(&mut ui, Modifiers::default());
+        assert!(shown(&ui, "File"), "Alt+F opened File");
+        press(&mut ui, Key::Escape, Modifiers::default());
+        press(&mut ui, Key::Escape, Modifiers::default());
+        ui.input.focus(&ui.scene, elsewhere.get());
+        // Let go as the window loses the keys (Alt+Tab): nothing.
+        hold(&mut ui, alt);
+        ui.set_window_active(false);
+        hold(&mut ui, Modifiers::default());
+        ui.set_window_active(true);
+        assert_eq!(focused(&ui), back);
+    }
     /// Labels take muda's (and Win32's) `&`: the letter after it is the
     /// mnemonic, `&&` an ampersand.
     #[test]
