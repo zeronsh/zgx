@@ -532,3 +532,52 @@ fn an_accepted_grid_span_does_not_panic_in_layout() {
         );
     }
 }
+#[test]
+fn an_empty_region_in_a_row_is_no_item_and_leaves_the_row_to_zgx() {
+    use std::{cell::RefCell, rc::Rc};
+    let lay_out = |empty: bool| {
+        let mut ui = Ui::new(400., 200.);
+        // The room each measure gives the text: 7 points a character, one
+        // line (it is clamped to one).
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let record = asked.clone();
+        ui.scene
+            .borrow_mut()
+            .set_rich_text_measurer(move |text, limit| {
+                record.borrow_mut().push(limit);
+                let width = text.text().len() as f32 * 7.;
+                (limit.map_or(width, |room| width.min(room)), 18.)
+            });
+        // Its text wider than the room it has, shrunk to fit, in a region
+        // showing it: laid out in its place (`contents`).
+        let mut line = row().w(120.).gap(8.).items_center().child(
+            switch_or_none(
+                || true,
+                |_: bool, _| {
+                    Some(
+                        text("several words in a line wider than its row")
+                            .id("t")
+                            .line_clamp(1),
+                    )
+                },
+            )
+            .contents(),
+        );
+        if empty {
+            // A `show` showing nothing: out of layout, as CSS's
+            // `display: none` is.
+            line = line.child(switch_or_none(|| false, |_: bool, _| None::<View>).contents());
+        }
+        let view = ui.mount(line.child(div().id("after").w(20.).h(10.).flex_shrink(0.)));
+        ui.prepare_frame();
+        let at = (bounds(&ui, &view, "t"), bounds(&ui, &view, "after"));
+        (at, asked.take())
+    };
+    let (alone, measured) = lay_out(false);
+    let (beside, measures) = lay_out(true);
+    // No item, so no gap: the others lie as they do without it.
+    assert_eq!(alone, beside);
+    // Laid out as a row is, not by taffy, which measures the text for its
+    // content sizes too (its widest, unbounded, and its narrowest, at 0).
+    assert_eq!(measures, measured);
+}

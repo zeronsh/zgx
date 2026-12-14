@@ -948,6 +948,39 @@ impl Scene {
                 .iter()
                 .any(|child| self.child_takes_advanced_layout(*child))
     }
+    /// Whether `id` is taffy's (`uses_advanced_layout`) only for children
+    /// out of layout (`display: none` and nothing else taffy's): no items,
+    /// they leave the rest to zgx (`measure_unhidden`).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn advanced_for_hidden(&self, id: NodeId) -> bool {
+        let node = self.node(id);
+        if Self::own_options_take_advanced_layout(node) || node.style.align == Align::Baseline {
+            return false;
+        }
+        let mut hidden = false;
+        for child in self.children_raw(node) {
+            let Some(options) = self.tree_node(*child).style.layout_options.as_deref() else {
+                continue;
+            };
+            let mut options = *options;
+            if options.display == Some(ViewDisplay::None) && !self.tree_node(*child).style.absolute
+            {
+                hidden = true;
+                options.display = None;
+            }
+            options.visible = None;
+            options.clip_x = None;
+            options.clip_y = None;
+            if options.align_self != Some(Align::Baseline) {
+                options.align_self = None;
+            }
+            if !options.is_empty() {
+                return false;
+            }
+        }
+        hidden
+    }
     /// Whether `id` lays its children out in its place, its special bit
     /// asked first: most children have none.
     #[inline(always)]
@@ -985,6 +1018,25 @@ impl Scene {
         self.store_measurement(id, constraints, (0., 0.), children);
         (0., 0.)
     }
+    /// The cache of `id`, laid out by taffy for the first time, or (`Err`)
+    /// its size if taffy's only for children out of layout, measured as
+    /// zgx measures a row (`measure_unhidden`), which keeps no cache: asked
+    /// only here, where a container has none, as a real flex or grid
+    /// container has after its first layout (asked of every call, it cost
+    /// layout-drag 0.03%).
+    #[cold]
+    #[inline(never)]
+    fn first_advanced_layout(
+        &mut self,
+        id: NodeId,
+        constraints: Constraints,
+    ) -> Result<Box<AdvancedLayoutCache>, (f32, f32)> {
+        if let Some(size) = self.measure_unhidden(id, constraints) {
+            return Err(size);
+        }
+        let children = self.children_raw(self.node(id)).len();
+        Ok(Box::new(AdvancedLayoutCache::new(children)))
+    }
     pub(super) fn measure_advanced(
         &mut self,
         id: NodeId,
@@ -1000,10 +1052,13 @@ impl Scene {
         if root_options.display == Some(ViewDisplay::None) {
             return self.measure_hidden(id, constraints);
         }
-        let mut cache = self.node_mut(id).advanced_layout.take().unwrap_or_else(|| {
-            let children = self.children_raw(self.node(id)).len();
-            Box::new(AdvancedLayoutCache::new(children))
-        });
+        let mut cache = match self.node_mut(id).advanced_layout.take() {
+            Some(cache) => cache,
+            None => match self.first_advanced_layout(id, constraints) {
+                Ok(cache) => cache,
+                Err(size) => return size,
+            },
+        };
         let mut ids = self.children_raw(self.node(id)).clone();
         // Those whose containing block is further up are placed by it.
         if self.relative_count > 0 {
@@ -1389,15 +1444,18 @@ impl Scene {
         &mut self,
         id: NodeId,
         mut positions: Vec<ChildPlacement>,
-        split: usize,
+        [split, hidden]: [usize; 2],
         inner: (f32, f32),
     ) -> Vec<ChildPlacement> {
         // Each part in document order: a column or row places its absolute
-        // children, from `split`, after the rest.
+        // children, from `split`, after the rest, and those out of layout,
+        // from `hidden`, last.
+        let out = positions.split_off(hidden);
         let last = positions.split_off(split);
         let mut placed = [
             positions.into_iter().peekable(),
             last.into_iter().peekable(),
+            out.into_iter().peekable(),
         ];
         let ids = self.children_raw(self.node(id)).clone();
         self.fold_level(&ids, &mut placed, inner)
@@ -1405,7 +1463,7 @@ impl Scene {
     fn fold_level(
         &mut self,
         ids: &[NodeId],
-        placed: &mut [std::iter::Peekable<std::vec::IntoIter<ChildPlacement>>; 2],
+        placed: &mut [std::iter::Peekable<std::vec::IntoIter<ChildPlacement>>; 3],
         inner: (f32, f32),
     ) -> Vec<ChildPlacement> {
         let mut out = Vec::with_capacity(ids.len());
