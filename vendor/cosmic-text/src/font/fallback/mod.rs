@@ -326,17 +326,19 @@ impl<'a> FontFallbackIter<'a> {
 
     /// zgx patch: as `next` leaves it after giving the font found at `place`.
     pub(crate) fn pass_to(&mut self, place: SearchPlace) {
-        self.default_i = 1;
+        // Every default family passed: the search went on from there.
+        self.default_i = self.default_families.len();
         self.given = true;
         self.script_i = place.script_i;
         self.common_i = place.common_i;
         self.other_i = place.other_i;
     }
 
-    /// zgx patch: whether the search gave its font with its default family
-    /// passed and none left to look at: one `pass_to` can come back to.
+    /// zgx patch: whether the search gave its font with its default
+    /// families passed (a named family and, on Windows, Arial after it:
+    /// `shape_run`) and none left to look at: one `pass_to` can come back to.
     pub(crate) fn past_default(&self) -> bool {
-        self.default_i == 1 && !self.end
+        self.default_i == self.default_families.len() && !self.end
     }
 
     /// zgx patch: `FontSystem::first_fallback` for the run's scripts, which
@@ -442,7 +444,8 @@ impl<'a> FontFallbackIter<'a> {
         // (ASCII the run's face holds: it is asked only for what the faces
         // before it lack, as Chrome asks it.)
         for c in self.word.chars().filter(|c| !c.is_whitespace() && !c.is_ascii()) {
-            let Some((id, wght)) = self.font_system.platform_face(c, weight, size, base) else {
+            let said = self.font_system.shape_buffer.said;
+            let Some((id, wght)) = self.font_system.platform_face(c, weight, size, base, said) else {
                 continue;
             };
             if seen.contains(&id) {
@@ -601,19 +604,21 @@ impl<'a> FontFallbackIter<'a> {
             }
 
             match (is_mono, default_font_match_key.as_ref()) {
+                // zgx: the next family of the list, if any (Windows' CSS
+                // sans-serif after a named family: `shape_run`).
                 (false, None) => {
                     missing_warn!(
                         "No default font match for {:?} at weight {}",
                         self.default_families[self.default_i - 1],
                         self.ideal_weight.0,
                     );
-                    break 'DEF_FAM;
+                    continue 'DEF_FAM;
                 }
                 (false, Some(m_key)) => {
                     if let Some(font) = self.font_system.get_font_at(m_key.id, self.ideal_weight, self.optical) {
                         return Some(font);
                     }
-                    break 'DEF_FAM;
+                    continue 'DEF_FAM;
                 }
                 (true, None) => (),
                 (true, Some(m_key)) => {

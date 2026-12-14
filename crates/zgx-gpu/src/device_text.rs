@@ -27,13 +27,15 @@ pub(crate) struct DeviceTexts {
 #[derive(Clone, PartialEq)]
 pub(crate) struct DeviceText {
     id: NodeId,
-    text: Arc<str>,
+    text: zgx::TextStr,
     color: Color,
     size: f32,
     font: zgx::text_layout::FontStyle,
     wrap: f32,
     height: f32,
     at: (f32, f32),
+    /// A canvas's line (`Scene::is_canvas_line`).
+    canvas: bool,
 }
 /// The most matrices kept at once; past it the glyphs drawn through them go.
 const MATRICES: usize = 1024;
@@ -141,6 +143,7 @@ impl GpuRenderer {
                 wrap,
                 height: bounds.height,
                 at: (bounds.x + inset - origin.0, bounds.y - origin.1),
+                canvas: scene.is_canvas_line(item.id),
             });
         }
         (!texts.is_empty()).then(|| texts.into_boxed_slice())
@@ -291,7 +294,7 @@ impl GpuRenderer {
             let color = rgba(text.color, 1.);
             // On macOS thickened for its colour, as its text is there.
             let smoothing = text::smoothing(text.color);
-            let (ox, oy) = (root.x + text.at.0, root.y + text.at.1);
+            let ox = root.x + text.at.0;
             let mut places = Vec::new();
             {
                 let mut fonts = fonts.borrow_mut();
@@ -304,14 +307,18 @@ impl GpuRenderer {
                     Some(text.wrap),
                 );
                 let mut runs = laid.runs(Some(text.height));
-                let mut baselines = text::Baselines::default();
                 while let Some(run) = runs.next() {
                     // Laid out at the window's scale, as Blink lays it out,
-                    // then taken through the map.
-                    let baseline = baselines.of(&run, &runs, scale) / scale;
+                    // its row on a whole pixel of the layer's own space (from
+                    // its corner, which the map puts on one), as Chrome puts
+                    // it; then taken through the map.
+                    let normal = text.font.line_height.is_normal();
+                    let below =
+                        text::turned_baseline(&run, runs.last_strut(), scale, normal, text.canvas);
+                    let row = root.y + (text.at.1 * scale + below).round() / scale;
                     for glyph in run.glyphs {
                         let x = ox + glyph.x + glyph.font_size * glyph.x_offset;
-                        let y = oy + glyph.y - glyph.font_size * glyph.y_offset + baseline;
+                        let y = row + glyph.y - glyph.font_size * glyph.y_offset;
                         let key = glyph.physical((0., 0.), scale).cache_key;
                         places.push((key, map.point(x, y)));
                     }
@@ -345,6 +352,8 @@ impl GpuRenderer {
                     run: 0,
                     x: ix as f32,
                     y: iy as f32,
+                    // On a whole device pixel (`ix`).
+                    local: 0.,
                 };
                 let cached = glyph_quad(&placed, entry, scale, self.atlas_size, color);
                 // (A colour glyph's own colours, as `COLOR_GLYPH` says.)

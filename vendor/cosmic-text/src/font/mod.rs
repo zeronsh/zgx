@@ -55,6 +55,9 @@ pub struct Font {
     id: fontdb::ID,
     monospace_fallback: Option<FontMonospaceFallback>,
     pub(crate) italic_or_oblique: bool,
+    /// zgx: `CacheKeyFlags::SYSTEM_FACE` for a face from a file, none for
+    /// one from bytes, each glyph's flags given it as it's shaped.
+    pub(crate) face_flags: crate::CacheKeyFlags,
     /// zgx: whether it has an optical size axis (`opsz`).
     optical: bool,
     /// zgx: whether its advances follow the size by a tracking table
@@ -105,6 +108,11 @@ impl Font {
 
     pub fn data(&self) -> &[u8] {
         self.data.data.data()
+    }
+
+    /// zgx: its index in its file's collection (0 for a single font).
+    pub(crate) fn index(&self) -> u32 {
+        self.data.index
     }
 
     pub fn shaper(&self) -> &harfrust::Shaper<'_> {
@@ -415,6 +423,11 @@ impl Font {
             .ok()?,
             data: FontData::new(Blob::new(data), info.index),
             italic_or_oblique: info.style == Style::Italic || info.style == Style::Oblique,
+            face_flags: match info.source {
+                fontdb::Source::Binary(_) => crate::CacheKeyFlags::empty(),
+                #[cfg(feature = "std")]
+                _ => crate::CacheKeyFlags::SYSTEM_FACE,
+            },
         })
     }
 }

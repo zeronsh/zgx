@@ -18,6 +18,7 @@ exclude = [
     "vendor/mlua-sys",
     "vendor/resvg",
     "vendor/taffy",
+    "vendor/unicode-linebreak",
     "vendor/usvg",
     "vendor/vte",
     "vendor/winit",

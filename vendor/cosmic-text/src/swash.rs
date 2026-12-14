@@ -56,7 +56,20 @@ impl Hinted {
         })
     }
 
+    /// `(points, verbs)` rasterized at `offset`: as Chrome's Skia fills a
+    /// glyph's mask on Linux and the other unixes but Apple's and Android
+    /// (`aaa`), as `Render` draws an outline elsewhere.
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    fn image(
+        _scratch: &mut swash::zeno::Scratch,
+        outline: (&[Vector], &[swash::zeno::Verb]),
+        offset: Vector,
+    ) -> SwashImage {
+        skia_image(outline, offset)
+    }
+
     /// `(points, verbs)` rasterized at `offset`, as `Render` draws an outline.
+    #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
     fn image(
         scratch: &mut swash::zeno::Scratch,
         (points, verbs): (&[Vector], &[swash::zeno::Verb]),
@@ -178,6 +191,43 @@ fn swash_image(
         Vector::new(cache_key.x_bin.as_float(), cache_key.y_bin.as_float())
     };
 
+    // zgx: a COLRv1 glyph from its paint graph, gradients and all (swash
+    // draws a colour font's COLRv0 layers alone).
+    #[cfg(feature = "colr-v1")]
+    if scaler.has_color_outlines() {
+        let image = crate::colr_v1::image(
+            font.data(),
+            font.index(),
+            cache_key.glyph_id,
+            f32::from_bits(cache_key.font_size_bits),
+            fake_italic_skew(cache_key),
+            [1., 0., 0., 1.],
+            (offset.x, -offset.y),
+        );
+        if image.is_some() {
+            return image;
+        }
+    }
+
+    // zgx: an outline glyph not kept (slanted, of a pixel font, or with
+    // outlines not kept) is filled as Skia fills it too, as `Render` would
+    // draw it: slanted after scaling.
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    if !scaler.has_color_outlines()
+        && !scaler.has_color_bitmaps()
+        && scaler.has_outlines()
+        && smoothing_dilation(cache_key) == 0.
+    {
+        let mut outline = scaler.scale_outline(cache_key.glyph_id)?;
+        if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+            outline.transform(&Transform::skew(
+                Angle::from_degrees(14.0),
+                Angle::from_degrees(0.0),
+            ));
+        }
+        return Some(skia_image((outline.points(), outline.verbs()), offset));
+    }
+
     // Select our source order
     Render::new(&[
         // Color outline with the first palette
@@ -206,6 +256,17 @@ fn swash_image(
     .dilate_box(smoothing_dilation(cache_key))
     // Render the image
     .render(&mut scaler, cache_key.glyph_id)
+}
+
+/// zgx: `(points, verbs)` at `offset` filled as Chrome's Skia fills a glyph's
+/// mask (`aaa`).
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+fn skia_image((points, verbs): (&[Vector], &[swash::zeno::Verb]), offset: Vector) -> SwashImage {
+    let mut image = SwashImage::new();
+    (image.placement, image.data) = crate::aaa::skia_glyph_mask(points, verbs, offset);
+    image.content = Content::Mask;
+    image.source = Source::Outline;
+    image
 }
 
 /// zgx: `cache_key`'s glyph through `matrix` (`[a, b, c, d]`: a point at
@@ -260,6 +321,21 @@ fn swash_image_transformed(
         )]));
     }
     let mut scaler = scaler.build();
+    #[cfg(feature = "colr-v1")]
+    if scaler.has_color_outlines() {
+        let image = crate::colr_v1::image(
+            font.data(),
+            font.index(),
+            cache_key.glyph_id,
+            f32::from_bits(cache_key.font_size_bits),
+            fake_italic_skew(cache_key),
+            [a, b, c, d],
+            offset,
+        );
+        if image.is_some() {
+            return image;
+        }
+    }
     // Outlines are y up: the matrix as it maps them.
     let mut transform = Transform {
         xx: a,
@@ -284,6 +360,17 @@ fn swash_image_transformed(
     // Thickened in device space, as macOS's smoothing thickens it there.
     .dilate_box(smoothing_dilation(cache_key))
     .render(&mut scaler, cache_key.glyph_id)
+}
+
+/// zgx: the slant a fake italic draws `cache_key` at (x per y, y up), as
+/// the 14 degree skew swash is given for it.
+#[cfg(feature = "colr-v1")]
+fn fake_italic_skew(cache_key: CacheKey) -> f32 {
+    if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+        14f32.to_radians().tan()
+    } else {
+        0.
+    }
 }
 
 /// zgx: the dilation `cache_key`'s `SMOOTHING` level asks for, in pixels:

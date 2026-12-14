@@ -147,6 +147,12 @@ pub struct ShapeBuffer {
     /// reads for Han's fonts: written only where a run has Han.
     pub(crate) han: u32,
 
+    /// zgx: the language the run being shaped says it is in, where its text
+    /// says one (`FontFeatures::said_language`, HTML's `lang`), for the
+    /// platform's fallback (`FontSystem::platform_face`): its script's
+    /// standard font first. Written for each run beyond ASCII.
+    pub(crate) said: u32,
+
     /// zgx: whether the line being shaped holds an inline box
     /// (`BufferLine::set_inline_boxes`), for its words: false outside
     /// `BufferLine::shape`.
@@ -320,6 +326,8 @@ fn shape_fallback(
     // zgx patch: without spans every glyph has the run's attributes, looked
     // up once rather than for each glyph.
     let one = attrs_list.spans.is_empty();
+    // zgx: and their flags (fake italic, the face's) worked out once too.
+    let one_flags = override_fake_italic(attrs.cache_key_flags, font, &attrs);
     let mut glyph_attrs;
     for (info, pos) in glyph_infos.iter().zip(glyph_positions.iter()) {
         let start_glyph = start_run + info.cluster as usize;
@@ -357,7 +365,11 @@ fn shape_fallback(
             //TODO: color should not be related to shaping
             color_opt: attrs.color_opt,
             metadata: attrs.metadata,
-            cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, attrs),
+            cache_key_flags: if one {
+                one_flags
+            } else {
+                override_fake_italic(attrs.cache_key_flags, font, attrs)
+            },
             metrics_opt: attrs.metrics_opt.map(Into::into),
         });
     }
@@ -451,6 +463,7 @@ fn hinted(attrs_list: &AttrsList, han: u32) -> Option<AttrsList> {
         let mut features = attrs.font_features.clone();
         if features.han() == HAN_NONE {
             features.set(FontFeatures::HAN, han);
+            features.set(FontFeatures::HAN_HINTED, 1);
         }
         AttrsOwned::new(&attrs.as_attrs().font_features(features))
     };
@@ -894,6 +907,7 @@ fn shape_run(
     let run = &line[start_run..end_run];
     let emoji = !run.is_ascii() && {
         font_system.shape_buffer.family = true;
+        font_system.shape_buffer.said = attrs_list.get_span(start_run).font_features.said_language();
         run_scripts(
             run,
             &mut scripts,
@@ -911,11 +925,23 @@ fn shape_run(
     // zgx: whether the run's first face is its family's own.
     let own = kept.is_some();
 
-    let default_families = [&attrs.family];
+    // zgx: on Windows a named family's characters its faces lack take
+    // CSS's sans-serif next, Arial (the face Chrome draws it in there), as
+    // a page writing `font-family: X,
+    // sans-serif` has them in Chrome, before the platform's fallback and
+    // the lists. The generic sans-serif is the interface face (Segoe UI,
+    // CSS's `system-ui`: zgx-text's `platform_families`).
+    #[cfg(windows)]
+    let default_families: &[&Family] = match attrs.family {
+        Family::Name(_) => &[&attrs.family, &Family::Name("Arial")],
+        _ => &[&attrs.family],
+    };
+    #[cfg(not(windows))]
+    let default_families = &[&attrs.family];
     let mut font_iter = FontFallbackIter::new(
         font_system,
         &fonts,
-        &default_families,
+        default_families,
         &scripts,
         &line[start_run..end_run],
         attrs.weight,
@@ -1291,6 +1317,84 @@ fn shape_run_cached(
     font_system.shape_buffer.run_key = Some(key);
 }
 
+/// zgx: what a word's bytes hold, read in one pass (`WORD_BYTES`, or'd):
+/// anything past ASCII or a control character but a tab (`WORD_ODD`: not
+/// the simple ASCII path), or a mark after which Blink keeps a line whole
+/// where UAX #14 breaks, '!', '/', '|' or '}' (`WORD_PIECES`: `piece_end`).
+const WORD_ODD: u8 = 1;
+const WORD_PIECES: u8 = 2;
+static WORD_BYTES: [u8; 256] = {
+    let mut bytes = [0; 256];
+    let mut b = 0;
+    while b < 256 {
+        bytes[b] = match b as u8 {
+            b'\t' => 0,
+            0x80..=0xFF | 0..=0x1F | 0x7F => WORD_ODD,
+            b'!' | b'/' | b'|' | b'}' => WORD_PIECES,
+            _ => 0,
+        };
+        b += 1;
+    }
+    bytes
+};
+
+/// zgx: whether `word` may hold an inline box (U+FFFC) or a mark Blink keeps
+/// a line whole after ('!', '/', '|', '}'): any byte past ASCII, or one of
+/// those, eight bytes at a time (a short word's read as overlapping halves,
+/// a tiny one's three bytes). One pass for both, in what the inline box's
+/// search alone took: each new word the word cache shapes asks
+/// (`ShapeWord::plain`), and nearly all are ASCII letters.
+#[doc(hidden)]
+#[inline]
+pub fn word_may_hold_box_or_pieces(word: &str) -> bool {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = ONES * 0x80;
+    // A byte past ASCII, '!', '/', or '|' or '}' (one bit apart), in `v`:
+    // a zero byte of `v` xor'd with each, found as words find them.
+    let odd = |v: u64| {
+        let zero = |x: u64| x.wrapping_sub(ONES) & !x & HIGH;
+        (v & HIGH)
+            | zero(v ^ (ONES * u64::from(b'!')))
+            | zero(v ^ (ONES * u64::from(b'/')))
+            | zero((v | ONES) ^ (ONES * u64::from(b'}')))
+            != 0
+    };
+    let bytes = word.as_bytes();
+    let n = bytes.len();
+    let eight = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]));
+    let four = |at: usize| u64::from(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap_or([0; 4])));
+    match n {
+        0 => false,
+        // Zero bytes above: none of those.
+        1..=3 => odd(u64::from(bytes[0]) | u64::from(bytes[n / 2]) << 8 | u64::from(bytes[n - 1]) << 16),
+        4..=8 => odd(four(0) | four(n - 4) << 32),
+        _ => (0..n - 8).step_by(8).any(|at| odd(eight(at))) || odd(eight(n - 8)),
+    }
+}
+
+/// zgx: where the piece of ASCII `word` from byte `from` ends: at a break
+/// UAX #14 has and Blink doesn't (`unicode_linebreak::pieces`), or its end.
+/// Inside a word of printable ASCII, past those between two marks (shaped
+/// whole, as a ligature, "!=", may take both), these are all after '!',
+/// '|' or '}' before a letter or digit, and after '/' before a letter.
+#[doc(hidden)]
+#[cold]
+#[inline(never)]
+pub fn piece_end(word: &str, from: usize) -> usize {
+    let bytes = word.as_bytes();
+    for at in from + 1..bytes.len() {
+        let (before, after) = (bytes[at - 1], bytes[at]);
+        if match before {
+            b'!' | b'|' | b'}' => after.is_ascii_alphanumeric(),
+            b'/' => after.is_ascii_alphabetic(),
+            _ => false,
+        } {
+            return at;
+        }
+    }
+    bytes.len()
+}
+
 /// zgx patch: a word that is one run with no spans (`ShapeWord::plain`),
 /// apart from `Shaping::run`, which every word of a buffer's lines takes:
 /// looked up in the run cache, where a buffer may have shaped it (an
@@ -1547,6 +1651,8 @@ fn override_fake_italic(
     font: &Font,
     attrs: &Attrs,
 ) -> CacheKeyFlags {
+    // zgx: with its face's (`CacheKeyFlags::SYSTEM_FACE`).
+    let cache_key_flags = cache_key_flags | font.face_flags;
     if !font.italic_or_oblique && (attrs.style == Style::Italic || attrs.style == Style::Oblique) {
         cache_key_flags | CacheKeyFlags::FAKE_ITALIC
     } else {
@@ -1754,7 +1860,13 @@ impl ShapeWord {
         // the word no inline box. Otherwise as a line's word is, the run
         // key's attributes found again for this list (`build_spans`): the
         // last list's address could be this one's, its attributes another's.
-        if !attrs_list.spans.is_empty() || word.contains('\u{FFFC}') {
+        // A word Blink keeps whole where UAX #14 breaks (a path) as a line's
+        // is shaped too, in its pieces (`build`), for the glyphs it has there.
+        if !attrs_list.spans.is_empty()
+            || word_may_hold_box_or_pieces(word)
+                && (word.contains('\u{FFFC}')
+                    || word.bytes().any(|b| WORD_BYTES[b as usize] & WORD_PIECES != 0))
+        {
             #[cfg(feature = "shape-run-cache")]
             {
                 font_system.shape_buffer.run_key_line = 0;
@@ -1804,8 +1916,9 @@ impl ShapeWord {
         let span_rtl = level.is_rtl();
 
         // Fast path optimization: For simple ASCII words, skip expensive grapheme iteration
-        let is_simple_ascii =
-            word.is_ascii() && !word.chars().any(|c| c.is_ascii_control() && c != '\t');
+        // (zgx: and whether it may be shaped in pieces: `WORD_BYTES`)
+        let bytes = word.bytes().fold(0, |held, b| held | WORD_BYTES[b as usize]);
+        let is_simple_ascii = bytes & WORD_ODD == 0;
 
         // zgx patch: no spans, no attributes to compare. (A word in an inline
         // box over text of its own, an editor atom shown as a picture, has
@@ -1819,15 +1932,33 @@ impl ShapeWord {
             }) && !(font_system.shape_buffer.boxes
                 && in_text_box(line, attrs_list, &word_range))
         }) {
-            shaping.run(
-                &mut glyphs,
-                font_system,
-                line,
-                attrs_list,
-                word_range.start,
-                word_range.end,
-                span_rtl,
-            );
+            // zgx: a word Blink keeps whole where UAX #14 breaks (a path)
+            // shaped in UAX #14's pieces, as each was a word: what the shape
+            // cache holds ("src/", "lib/").
+            let mut start = word_range.start;
+            loop {
+                let end = match bytes & WORD_PIECES != 0 {
+                    true => {
+                        // Room for the word's glyphs at once, not a piece's.
+                        glyphs.reserve(word_range.end - start);
+                        word_range.start + piece_end(word, start - word_range.start)
+                    }
+                    false => word_range.end,
+                };
+                shaping.run(
+                    &mut glyphs,
+                    font_system,
+                    line,
+                    attrs_list,
+                    start,
+                    end,
+                    span_rtl,
+                );
+                if end == word_range.end {
+                    break;
+                }
+                start = end;
+            }
         } else if font_system.shape_buffer.boxes
             && (word.contains('\u{FFFC}') || in_text_box(line, attrs_list, &word_range))
         {
@@ -1846,10 +1977,16 @@ impl ShapeWord {
             // Complex text path: Full grapheme iteration and attribute processing
             let mut start_run = word_range.start;
             let mut attrs = attrs_list.defaults();
+            // zgx: where each run's glyphs start, for a right-to-left word's
+            // order (`runs_in_visual_order`).
+            let mut runs = RunStarts::new();
             for (egc_i, _egc) in word.grapheme_indices(true) {
                 let start_egc = word_range.start + egc_i;
                 let attrs_egc = attrs_list.get_span(start_egc);
                 if !attrs.compatible(&attrs_egc) {
+                    if span_rtl {
+                    runs.push(glyphs.len());
+                }
                     shaping.run(
                         &mut glyphs,
                         font_system,
@@ -1865,6 +2002,9 @@ impl ShapeWord {
                 }
             }
             if start_run < word_range.end {
+                if span_rtl {
+                    runs.push(glyphs.len());
+                }
                 shaping.run(
                     &mut glyphs,
                     font_system,
@@ -1874,6 +2014,9 @@ impl ShapeWord {
                     word_range.end,
                     span_rtl,
                 );
+            }
+            if span_rtl {
+                runs_in_visual_order(&mut glyphs, &runs);
             }
         }
 
@@ -1909,6 +2052,8 @@ fn build_boxed(
     let word = &line[word_range.clone()];
     let mut start_run = word_range.start;
     let mut attrs = attrs_list.defaults();
+    let first = glyphs.len();
+    let mut runs = RunStarts::new();
     for (egc_i, egc) in word.grapheme_indices(true) {
         let start_egc = word_range.start + egc_i;
         let attrs_egc = attrs_list.get_span(start_egc);
@@ -1917,8 +2062,14 @@ fn build_boxed(
         let inline = attrs_egc.inline_box_of();
         if let Some(inline) = inline {
             if start_run < start_egc {
+                if span_rtl {
+                    runs.push(glyphs.len());
+                }
                 shaping.run(glyphs, font_system, line, attrs_list, start_run, start_egc, span_rtl);
             }
+            if span_rtl {
+                    runs.push(glyphs.len());
+                }
             let text = !egc.starts_with('\u{FFFC}');
             let after = start_egc + if text { egc.len() } else { '\u{FFFC}'.len_utf8() };
             let width = if !text
@@ -1938,6 +2089,9 @@ fn build_boxed(
             };
         } else if !attrs.compatible(&attrs_egc) {
             if start_run < start_egc {
+                if span_rtl {
+                    runs.push(glyphs.len());
+                }
                 shaping.run(glyphs, font_system, line, attrs_list, start_run, start_egc, span_rtl);
             }
             start_run = start_egc;
@@ -1945,7 +2099,45 @@ fn build_boxed(
         }
     }
     if start_run < word_range.end {
+        if span_rtl {
+                    runs.push(glyphs.len());
+                }
         shaping.run(glyphs, font_system, line, attrs_list, start_run, word_range.end, span_rtl);
+    }
+    if span_rtl {
+        let runs: RunStarts = runs.iter().map(|start| start - first).collect();
+        runs_in_visual_order(&mut glyphs[first..], &runs);
+    }
+}
+
+/// zgx: where each run of a right-to-left word's glyphs starts
+/// (`build_boxed` and `ShapeWord::build`'s runs, one per span of attributes
+/// or inline box). Empty, and never allocated, left to right.
+type RunStarts = Vec<usize>;
+
+/// zgx: a right-to-left word's runs, each in its glyphs' visual order as
+/// shaping gives a right-to-left run, put in visual order themselves: the
+/// last run first. They come in logical order, the word's first run first,
+/// so a word split into runs (a fallback family's letters and the primary
+/// font's comma, `font_fallbacks`) drew its runs the wrong way round: the
+/// comma after a Hebrew word at its right. Nothing for a word of one run.
+fn runs_in_visual_order(glyphs: &mut [ShapeGlyph], runs: &[usize]) {
+    if runs.len() < 2 {
+        return;
+    }
+    reverse_runs(glyphs, runs);
+}
+
+#[cold]
+#[inline(never)]
+fn reverse_runs(glyphs: &mut [ShapeGlyph], runs: &[usize]) {
+    // All reversed puts the runs last first, each backwards; each run
+    // reversed again is as shaping gave it.
+    let len = glyphs.len();
+    glyphs.reverse();
+    for (i, &start) in runs.iter().enumerate() {
+        let end = runs.get(i + 1).copied().unwrap_or(len);
+        glyphs[len - end..len - start].reverse();
     }
 }
 

@@ -107,11 +107,17 @@ fn hyphenation_points(word: &str, locale: &str) -> Vec<usize> {
 /// The system's own faces for the generic families. cosmic-text names
 /// Linux's (Open Sans, Noto Sans Mono, DejaVu Serif), which Windows has
 /// none of, so sans-serif text took the first face of the fallback list and
-/// monospace any fixed-width face. Windows' interface face is Segoe UI, the
-/// face Chrome draws `system-ui` in, its weights matched as DirectWrite
-/// matches them (cosmic-text's `nearest_weight`): 500 is its Semibold.
-/// Segoe UI Variable (Windows 11's, whose optical size axis zgx sets from
-/// the text size) where it is missing.
+/// monospace any fixed-width face. zgx's sans-serif is the interface face
+/// (CSS's `system-ui`): on Windows Segoe UI, the face Chrome draws
+/// `system-ui` in, its weights matched as DirectWrite matches them
+/// (cosmic-text's `nearest_weight`): 500 is its Semibold. Segoe UI Variable
+/// (Windows 11's, whose optical size axis zgx sets from the text size) where
+/// it is missing. Serif and monospace are the faces Chrome draws them in on
+/// Windows (asked of Chrome 157 on windows-latest,
+/// `CSS.getPlatformFontsForNode`): Times New Roman and Consolas (its
+/// headless shell, without the browser's font settings, takes Courier
+/// New). CSS's `sans-serif` there, Arial, is what a named family falls back
+/// to first (cosmic-text's `shape_run`).
 fn platform_families(fonts: &mut FontSystem) {
     #[cfg(windows)]
     {
@@ -123,7 +129,7 @@ fn platform_families(fonts: &mut FontSystem) {
             })
         };
         let sans = pick(&["Segoe UI", "Segoe UI Variable"]);
-        let mono = pick(&["Cascadia Mono", "Consolas"]);
+        let mono = pick(&["Consolas"]);
         let serif = pick(&["Times New Roman"]);
         if let Some(sans) = sans {
             db.set_sans_serif_family(sans);

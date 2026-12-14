@@ -14,7 +14,8 @@ keywords = ["gui", "ui", "reactive", "layout", "accessibility"]
 categories = ["gui"]
 
 [dependencies]
-unicode-linebreak = "0.1.5"
+# Blink's breaks between ASCII characters, in UAX #14's tables.
+unicode-linebreak = { package = "zgx-unicode-linebreak", version = "0.1.5", path = "../../vendor/unicode-linebreak" }
 unicode-segmentation = "1.12"
 # Words in Chinese, Japanese and Thai, which put no spaces between them
 # (`cjk-thai-words`).
@@ -37,7 +38,7 @@ icu_calendar = { version = "~2.4", default-features = false, features = ["compil
 unicode-normalization = "0.1.24"
 taffy = { package = "zgx-taffy", version = "=0.9.4", path = "../../vendor/taffy", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 stacker = "0.1.25"
-smallvec = "1.16"
+smallvec = { version = "1.16", features = ["union"] }
 rustc-hash = "2.1"
 foldhash = { version = "0.2", default-features = false }
 

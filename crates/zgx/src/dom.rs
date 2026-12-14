@@ -1185,7 +1185,7 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
             kind => {
                 let kind = match kind {
                     Kind::Container(layout) => ElementKind::Box(layout),
-                    Kind::Text(text) => ElementKind::Text(text),
+                    Kind::Text(text) => ElementKind::Text(text.into()),
                     Kind::BoundText(text) => ElementKind::BoundText(text),
                     Kind::Button => ElementKind::Button,
                     Kind::Scroll { offset, horizontal } => {
@@ -2028,6 +2028,10 @@ fn primitive(
             if let Some(description) = a.description {
                 attrs.push(("aria-description", description));
             }
+            // The views it controls by their ids, which are the DOM's.
+            if let Some(controls) = &a.controls {
+                attrs.push(("aria-controls", controls.join(" ")));
+            }
             if a.hidden {
                 attrs.push(("aria-hidden", "true".into()));
             }
@@ -2507,7 +2511,7 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         .and_then(|rare| rare.border_style)
         .map(|style| match style {
             crate::decoration::BorderStyle::Solid => "solid",
-            style if style.is_css_dashed() => "dashed",
+            crate::decoration::BorderStyle::CssDashed => "dashed",
             crate::decoration::BorderStyle::Dashed { length, gap } if length <= gap * 0.5 => {
                 "dotted"
             }

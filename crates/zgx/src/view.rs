@@ -24,7 +24,7 @@ use crate::{
     reactive::{Effect, Runtime, ServiceScope},
     scene::{Color, Layout, NodeId, NodeKind, Scene, Style},
 };
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc};
 
 /// Owns one mounted subtree and its reactive subscriptions.
 ///
@@ -126,7 +126,7 @@ impl ViewScope {
     /// Binds an existing text node. Reads in `compute` are tracked automatically.
     /// If a subtree was removed explicitly through `Scene`, future updates are
     /// harmless; generational node IDs prevent writes to a reused node slot.
-    pub fn bind_text<T: Into<Arc<str>>>(
+    pub fn bind_text<T: Into<std::sync::Arc<str>>>(
         &mut self,
         node: NodeId,
         mut compute: impl FnMut() -> T + 'static,
@@ -151,7 +151,7 @@ impl ViewScope {
 
     /// Append a text node whose text follows what `compute` reads (see
     /// [`ViewScope::bind_text`]).
-    pub fn text<T: Into<Arc<str>>>(
+    pub fn text<T: Into<std::sync::Arc<str>>>(
         &mut self,
         style: Style,
         color: Color,
