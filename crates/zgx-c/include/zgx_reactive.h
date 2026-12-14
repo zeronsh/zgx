@@ -27,10 +27,13 @@ void zgx_ref_release(const void *ref);
 uint32_t zgx_ref_count(const void *ref);
 bool zgx_ref_bounds(const void *ref, float *out);
 bool zgx_ref_hold_out(const void *ref);
-bool zgx_ref_focus(const void *ref);
+/* Focus scrolled into view (`scroll` false: left where it is). */
+bool zgx_ref_focus(const void *ref, bool scroll);
 void zgx_ref_blur(const void *ref);
 bool zgx_ref_select_all(const void *ref);
-bool zgx_ref_scroll_into_view(const void *ref, uint32_t block, uint32_t inline_);
+/* `animate` below 0 eases unless the system reduces motion; 0 at once;
+ * above 0 eased whatever the system. */
+bool zgx_ref_scroll_into_view(const void *ref, uint32_t block, uint32_t inline_, int32_t animate);
 bool zgx_ref_scroll_to_row(const void *ref, uint64_t index, uint32_t align);
 bool zgx_ref_lock_pointer(const void *ref);
 void zgx_ref_unlock_pointer(const void *ref);

@@ -1070,7 +1070,10 @@ impl Headless {
 }
 
 /// Moves the headless interface's time on by `ms` milliseconds, each timer
-/// due by then firing at its own time, in order, and lays out.
+/// due by then firing at its own time, in order, and each timed interaction
+/// (a scroll easing into view, a scroll view springing back, a key
+/// sequence) stepping when it asks to, as a window's host steps them; lays
+/// out.
 ///
 /// # Safety
 /// `headless` is live.
@@ -1089,14 +1092,27 @@ pub unsafe extern "C" fn zgx_headless_wait(headless: *mut Headless, ms: f64) {
     while clock.elapsed() < end {
         let to = match headless.frames.wants_frame() {
             true => (clock.elapsed() + interval).min(end),
-            // Nothing does: on to the next timer, which may start something.
-            false => clock
-                .next_deadline()
-                .map_or(end, |due| (due - clock.start()).max(clock.elapsed()))
-                .min(end),
+            // Nothing does: on to the next timer or timed interaction, which
+            // may start something.
+            false => [
+                clock.next_deadline(),
+                headless.ui.next_interaction_deadline(),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+            .map_or(end, |due| (due - clock.start()).max(clock.elapsed()))
+            .min(end),
         };
         clock.advance(to, || headless.settle());
         headless.settle();
+        if headless
+            .ui
+            .advance_interactions(clock.now())
+            .unwrap_or(false)
+        {
+            headless.settle();
+        }
         if headless.frames.wants_frame() {
             headless.frame += 1;
             headless.frames.deliver(zgx::frame::Frame {

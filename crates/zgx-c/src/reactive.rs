@@ -245,14 +245,16 @@ pub unsafe extern "C" fn zgx_ref_hold_out(r: *const c_void) -> bool {
     true
 }
 
-/// Focuses its first node (scrolled into view); whether it took focus.
+/// Focuses its first node, scrolled into view in the scroll views and
+/// lists holding it (`scroll` false: left where it is, as Luau's
+/// `focus({ scroll = false })`); whether it took focus.
 ///
 /// # Safety
 /// `r` is a live ref.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn zgx_ref_focus(r: *const c_void) -> bool {
+pub unsafe extern "C" fn zgx_ref_focus(r: *const c_void, scroll: bool) -> bool {
     // SAFETY: the caller's.
-    unsafe { first(r) }.is_some_and(|n| n.focus())
+    unsafe { first(r) }.is_some_and(|n| n.focus_with(scroll))
 }
 
 /// Takes focus from its first node, if it has it.
@@ -290,7 +292,9 @@ pub(crate) fn row_align(align: u32) -> RowAlign {
 
 /// Scrolls what holds its first node until it shows, `block` placing it
 /// down and `inline` across (0 start, 1 center, 2 end, 3 nearest), eased
-/// unless the system reduces motion. Whether anything holds it.
+/// unless the system reduces motion (`animate` below 0), at once
+/// (`animate` 0) or eased whatever the system (above 0). Whether anything
+/// holds it.
 ///
 /// # Safety
 /// `r` is a live ref.
@@ -299,11 +303,12 @@ pub unsafe extern "C" fn zgx_ref_scroll_into_view(
     r: *const c_void,
     block: u32,
     inline: u32,
+    animate: i32,
 ) -> bool {
     let how = ScrollIntoView {
         block: row_align(block),
         inline: row_align(inline),
-        ..ScrollIntoView::default()
+        animate: (animate >= 0).then_some(animate > 0),
     };
     // SAFETY: the caller's.
     unsafe { first(r) }.is_some_and(|n| n.scroll_into_view(how))
