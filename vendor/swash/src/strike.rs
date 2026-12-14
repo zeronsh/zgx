@@ -282,6 +282,18 @@ impl<'a> BitmapStrike<'a> {
         get_coverage(&self.data, self.offset, self.is_sbix, glyph_id).unwrap_or(false)
     }
 
+    /// zgx: the specified glyph's horizontal advance in this strike, in
+    /// pixels at its `ppem`, as its bitmap's metrics give it (`CBLC` and
+    /// `EBLC`; an `sbix` glyph has none of its own).
+    #[cfg(feature = "scale")]
+    pub fn advance(&self, glyph_id: GlyphId) -> Option<u8> {
+        if self.is_sbix {
+            return None;
+        }
+        let loc = get_location(&self.data, self.offset, false, glyph_id)?;
+        Some(get_data(self.bitmap_data, &loc)?.metrics.advance)
+    }
+
     /// Returns the bitmap for the specified glyph, if available.
     #[cfg(feature = "scale")]
     pub(crate) fn get(&self, glyph_id: GlyphId) -> Option<Bitmap<'a>> {
