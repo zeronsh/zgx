@@ -1545,9 +1545,9 @@ impl TextCache {
         size
     }
     /// A clamped or ellipsized text's size at `width`, as
-    /// `ShapedText::with_runs` measures it: its layout uncut from its
-    /// prepared lines (shaped once, broken again at each width), and only
-    /// where it overflows, its cut shaped (`text::truncated`).
+    /// `ShapedText::with_runs` measures it: from its layout uncut, from its
+    /// prepared lines (shaped once, broken again at each width), nothing cut
+    /// (`text::clamped_size`). Its lines past the clamp are not placed.
     fn clamped_measure(
         &mut self,
         fonts: &mut FontSystem,
@@ -1558,21 +1558,8 @@ impl TextCache {
             return crate::text::ShapedText::with_runs(fonts, rich, width).size();
         };
         let hash = self.entry(fonts, Source::Rich(rich), false, Need::Layout);
-        // Its lines past the clamp's next are neither measured nor cut.
-        let laid = self.laid_out_lines(fonts, hash, width, limit.saturating_add(1));
-        let size = |w: f32, h: f32, run: cosmic_text::LayoutRun<'_>| {
-            (w.max(run.line_w), h.max(run.line_top + run.line_height))
-        };
-        let rows = crate::text::Rows::of(laid.runs(None), laid.lines, limit);
-        let uncut = laid
-            .runs(None)
-            .fold((0., 0.), |(w, h), run| size(w, h, run));
-        match crate::text::truncated(fonts, rich, width, limit, &rows) {
-            Some(cut) => cut
-                .layout_runs()
-                .fold((0., 0.), |(w, h), run| size(w, h, run)),
-            None => uncut,
-        }
+        let laid = self.laid_out_lines(fonts, hash, width, limit);
+        crate::text::clamped_size(laid.runs(None), limit)
     }
     /// `rich` laid out at `width`. Only for texts `handles` accepts.
     pub fn layout(

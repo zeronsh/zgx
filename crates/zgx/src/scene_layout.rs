@@ -1051,7 +1051,8 @@ impl Scene {
                         mapped.size = t::Size::from_percent(1., 1.);
                     }
                     // A `contents` child clips as the child it lays out as.
-                    mapped.overflow = overflow(super::clips(&scene.node(laid).style));
+                    mapped.overflow =
+                        overflow(super::clips(&scene.node(laid).style) || scene.cuts_text(laid));
                     if stacked {
                         mapped = stacked_style(mapped);
                     }
@@ -1553,7 +1554,8 @@ impl Scene {
             self.map_size_calcs(id, &mut now, cache.bases);
             self.map_grid_place(id, &mut now);
         }
-        now.overflow = overflow(super::clips(&self.node(self.laid_out_as(id)).style));
+        let laid = self.laid_out_as(id);
+        now.overflow = overflow(super::clips(&self.node(laid).style) || self.cuts_text(laid));
         let display = held.style.layout_options.as_deref().and_then(|o| o.display);
         if layout == Layout::Overlay && display != Some(ViewDisplay::Grid) {
             now = stacked_style(now);
