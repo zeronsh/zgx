@@ -92,6 +92,9 @@ const EFFECTS_DOWN: &[u8] = include_bytes!("dxbc/effects_fs_down.dxbc");
 /// Image effects' pixel stage (image_effects.wgsl after draw.wgsl,
 /// `crate::image_effect_source`).
 const IMAGE_EFFECT_FS: &[u8] = include_bytes!("dxbc/image_effects_zgx_image_effect.dxbc");
+/// Faded layers' drop shadows' pixel stage (shadow_under.wgsl after
+/// draw.wgsl, `crate::shadow_under_source`).
+const SHADOW_UNDER_FS: &[u8] = include_bytes!("dxbc/shadow_under_zgx_shadow_under.dxbc");
 /// Blended layers' pixel stage (blend.wgsl after draw.wgsl,
 /// `crate::blend_source`): its backdrop in `POINTS`'s register, which no
 /// blended draw reads points from.
@@ -360,6 +363,9 @@ pub(crate) struct Device {
     /// Image effects' pixel stage (`Shading::ImageEffect`), made when an
     /// image first draws with one (`None`: Direct3D made none).
     image_effect: std::cell::OnceCell<Option<ID3D11PixelShader>>,
+    /// Faded layers' drop shadows' pixel stage (`Shading::ShadowUnder`),
+    /// made when one first draws (`None`: Direct3D made none).
+    shadow_under: std::cell::OnceCell<Option<ID3D11PixelShader>>,
     /// The backdrop blur's stages (`Frame::blur`), made when a frame first
     /// blurs (`None`: Direct3D made none).
     blur: std::cell::OnceCell<Option<BlurPipelines>>,
@@ -556,6 +562,7 @@ impl Device {
             pipelines,
             effect_pipelines,
             image_effect: std::cell::OnceCell::new(),
+            shadow_under: std::cell::OnceCell::new(),
             blur: std::cell::OnceCell::new(),
             blend: std::cell::OnceCell::new(),
             rasterizer,
@@ -2415,15 +2422,21 @@ impl Frame<'_> {
         // draw would be `Full` (`GpuRenderer::d3d11_app_shaders`).
         // An image drawn with an effect: image_effects.wgsl's pixel stage,
         // the rest as a shader fill's.
-        if let (Shading::ImageEffect, false) = (shading, clear) {
-            let device = self.device;
-            let pixel = device.image_effect.get_or_init(|| {
+        // A faded layer's drop shadow under it: shadow_under.wgsl's, likewise.
+        let device = self.device;
+        let own = match (shading, clear) {
+            (Shading::ImageEffect, false) => Some((&device.image_effect, IMAGE_EFFECT_FS)),
+            (Shading::ShadowUnder, false) => Some((&device.shadow_under, SHADOW_UNDER_FS)),
+            _ => None,
+        };
+        if let Some((cell, code)) = own {
+            let pixel = cell.get_or_init(|| {
                 let mut shader = None;
                 // SAFETY: DXBC compiled by FXC (`translated_hlsl_matches`).
                 unsafe {
                     device
                         .device
-                        .CreatePixelShader(IMAGE_EFFECT_FS, None, Some(&mut shader))
+                        .CreatePixelShader(code, None, Some(&mut shader))
                 }
                 .ok()?;
                 shader
@@ -2916,6 +2929,12 @@ mod tests {
                 Module::Draw,
                 "image_effects",
                 &[("zgx_image_effect", "ps_5_0", IMAGE_EFFECT_FS)][..],
+            ),
+            (
+                crate::shadow_under_source().as_str(),
+                Module::Draw,
+                "shadow_under",
+                &[("zgx_shadow_under", "ps_5_0", SHADOW_UNDER_FS)][..],
             ),
             (
                 wgsl!("effects.wgsl"),
