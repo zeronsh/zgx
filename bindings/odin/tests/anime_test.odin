@@ -136,6 +136,36 @@ the_next_interface_animates_too :: proc(t: ^testing.T) {
 	}
 }
 
+// An interface mounted over another (a stage over an app's, here a second
+// headless one) has an engine of its own: the first's animations go on
+// through it, and the first animates again once it goes.
+@(test)
+the_interface_before_animates_again_after :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.column({ui.id("card"), ui.w(40), ui.h(20), ui.text({"card"})})}))
+	a := ui.animate("#card", {{"width", 200}}, {duration = 300, ease = "linear"})
+	defer ui.release_animation(a)
+	ui.wait(h, 100)
+	over := ui.headless()
+	ui.mount(over, ui.column({ui.column({ui.id("bar"), ui.w(20), ui.h(20), ui.text({"bar"})})}))
+	b := ui.animate("#bar", {{"width", 140}}, {duration = 100, ease = "linear"})
+	testing.expect(t, b != nil)
+	ui.wait(over, 50)
+	ui.release_animation(b)
+	ui.destroy(over)
+	ui.wait(h, 300)
+	r, _ := ui.headless_bounds(h, "card", 1)
+	testing.expect_value(t, r[2], 200)
+	testing.expect(t, ui.animation_completed(a))
+	c := ui.animate("#card", {{"width", 60}}, {duration = 100, ease = "linear"})
+	testing.expect(t, c != nil)
+	ui.wait(h, 150)
+	r, _ = ui.headless_bounds(h, "card", 1)
+	testing.expect_value(t, r[2], 60)
+	ui.release_animation(c)
+}
+
 @(test)
 nothing_animates_before_an_interface_shows :: proc(t: ^testing.T) {
 	testing.expect(t, ui.animate("#card", {{"x", 10}}) == nil)
@@ -519,4 +549,78 @@ animes_utils_and_eases_are_odins :: proc(t: ^testing.T) {
 		ui.release_animation(b)
 		ui.set_now("#box", {{"width", 40}})
 	}
+}
+
+// What one card's animations heard: their `data`, as `context.user_ptr`.
+Card_Heard :: struct {
+	began, completed, then, called, landed: int,
+}
+card_of :: proc() -> ^Card_Heard {return cast(^Card_Heard)context.user_ptr}
+card_began :: proc(_: ui.Animation) {card_of().began += 1}
+card_completed :: proc(_: ui.Animation) {card_of().completed += 1}
+card_then :: proc(_: ui.Animation) {card_of().then += 1}
+card_called :: proc(_: ui.Animation) {card_of().called += 1}
+card_landed :: proc() {card_of().landed += 1}
+
+// Cards sharing one set of handlers each hear their own data: an
+// animation's handlers, what follows it, a timeline's call and a spring's
+// landing.
+@(test)
+animation_handlers_run_with_their_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.column({ui.id("left"), ui.w(40), ui.h(20)}),
+		ui.column({ui.id("right"), ui.w(40), ui.h(20)}),
+	}))
+	left, right: Card_Heard
+	a := ui.animate("#left", {{"width", 80}}, {duration = 100, on_begin = card_began, on_complete = card_completed, data = &left})
+	b := ui.animate("#right", {{"width", 80}}, {duration = 200, on_complete = card_completed, data = &right})
+	ui.animation_then(b, card_then, &right)
+	tl := ui.timeline()
+	testing.expect(t, ui.timeline_call(tl, card_called, data = &left))
+	page := ui.state(0.0)
+	run := ui.spring_to(page, 1, {response = 100}, card_landed, &right)
+	ui.wait(h, 2000)
+	testing.expect_value(t, left, Card_Heard{began = 1, completed = 1, called = 1})
+	testing.expect_value(t, right, Card_Heard{completed = 1, then = 1, landed = 1})
+	ui.spring_stop(run)
+	ui.release_animation(a)
+	ui.release_animation(b)
+	ui.release_animation(tl)
+	// Taken by a scroll's and a drag's options too.
+	_ = ui.on_scroll(on_enter = card_called, data = &left)
+	_ = ui.Draggable_Params{on_grab = proc(_: ui.Draggable) {card_of().began += 1}, data = &left}
+}
+
+@(test)
+an_animation_moves_what_holds_a_ref :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	first, second := ui.ref(), ui.ref()
+	defer ui.release_ref(first)
+	defer ui.release_ref(second)
+	ui.mount(h, ui.column({
+		ui.column({ui.ref(first, animated = true), ui.w(40), ui.h(20), ui.text({"first card"})}),
+		ui.column({ui.ref(second, animated = true), ui.w(40), ui.h(20), ui.text({"second card"})}),
+		ui.column({ui.ref(second, animated = true), ui.w(40), ui.h(20), ui.text({"third card"})}),
+	}))
+	a := ui.animate(first, {{"width", 200}}, {duration = 100, ease = "linear"})
+	testing.expect(t, a != nil)
+	ui.wait(h, 200)
+	r, _ := ui.headless_bounds(h, "first card", 1)
+	testing.expect_value(t, r[2], 200)
+	// The others hold another ref: untouched.
+	r, _ = ui.headless_bounds(h, "second card", 1)
+	testing.expect_value(t, r[2], 40)
+	ui.release_animation(a)
+	// Every element holding it.
+	testing.expect(t, ui.set_now(second, {{"width", 64}}))
+	ui.wait(h, 1)
+	r, _ = ui.headless_bounds(h, "second card", 1)
+	testing.expect_value(t, r[2], 64)
+	r, _ = ui.headless_bounds(h, "third card", 1)
+	testing.expect_value(t, r[2], 64)
+	r, _ = ui.headless_bounds(h, "first card", 1)
+	testing.expect_value(t, r[2], 200)
 }
