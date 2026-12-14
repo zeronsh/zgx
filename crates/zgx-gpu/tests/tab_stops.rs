@@ -3,7 +3,6 @@
 //! `Font::TabWidth`), so a tab always shows. zgx
 //! ended "Size" 0.6 px before a stop at that stop, and drew "Kind" against
 //! it, a whole stop left of Chrome's.
-use std::sync::Arc;
 use zgx::text_layout::{FontFamily, FontStyle};
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -31,7 +30,7 @@ fn a_tab_skips_a_stop_nearer_than_half_a_space() {
         ("a\tbb\tccc", 52.),
         ("Longer name\t12 KB\tFile", 156.),
     ] {
-        let text: Arc<str> = text.into();
+        let text: zgx::TextStr = text.into();
         let (places, ..) = zgx_gpu::plain_glyph_places(
             &mut fonts, &mut cache, &text, 13., &font, 1_000., 100., 1., 0.,
         )
@@ -55,7 +54,7 @@ fn a_tracked_fonts_stops_take_its_untracked_space() {
     let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
     let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
     let font = FontStyle::default();
-    let text: Arc<str> = "\tIndented\tby tabs".into();
+    let text: zgx::TextStr = "\tIndented\tby tabs".into();
     let (places, ..) = zgx_gpu::plain_glyph_places(
         &mut fonts, &mut cache, &text, 13., &font, 1_000., 100., 2., 0.,
     )
