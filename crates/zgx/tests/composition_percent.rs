@@ -334,3 +334,39 @@ fn a_bubble_with_no_width_shrinks_to_its_widest_line() {
     let (_, bubble) = user_bubble(None);
     assert!(bubble.width < 0.7 * 574. - 0.01, "{}", bubble.width);
 }
+
+/// A percentage minimum height of an absolute box's children, the box as
+/// tall as it holds, is no minimum, as Chrome lays them out: `min-height:
+/// 50%; height: 10px` above a 14 box stays 10, not half the 24 the box
+/// comes to (the layout2 parity scene `geo2_percent_unknown`). Under a
+/// `max-height` of 20 too: no minimum, it shrinks with the 14 box, to 25/3
+/// (Chrome's 8.328 in its 64ths). In flow in a column of set height, the
+/// box's height after flexing is definite (CSS flexbox 9.8): half of 24,
+/// 12. Of a set height: 30 of 60.
+#[test]
+fn a_percentage_minimum_height_of_an_unknown_height_is_none() {
+    for (absolute, max, min) in [
+        (true, None, 10.),
+        (true, Some(20.), 25. / 3.),
+        (false, None, 12.),
+    ] {
+        let mut ui = Ui::new(300., 260.);
+        let parent = column()
+            .w(80.)
+            .when(absolute, |v| v.absolute().left(220.).top(120.))
+            .when_some(max, |v, max| v.max_h(max))
+            .child(column().id("min").min_h_percent(50.).h(10.))
+            .child(column().h(14.));
+        let set = column()
+            .h(60.)
+            .w(80.)
+            .child(column().id("held").min_h_percent(50.).h(10.));
+        let view = ui.mount(div().w(300.).h(260.).child(parent).child(set));
+        ui.prepare_frame();
+        let bounds = |id: &str| ui.scene.borrow().bounds(view.find(id).unwrap());
+        let (height, held) = (bounds("min").height, bounds("held").height);
+        let case = format!("absolute {absolute} max {max:?}");
+        assert!((height - min).abs() < 1e-4, "{case}: {height}");
+        assert_eq!(held, 30., "{case}");
+    }
+}

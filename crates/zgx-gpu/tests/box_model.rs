@@ -1209,3 +1209,42 @@ fn a_shadow_runs_under_an_opaque_box_edge() {
     assert!((126..=130).contains(&alpha(20, 70)), "{}", alpha(20, 70));
     assert_eq!(alpha(19, 70), 255, "the shadow just outside");
 }
+
+/// An absolute column as tall as what it holds paints its first box, of
+/// `min-height: 50%; height: 10px`, 10 rows high as Chrome does: half of
+/// the column's 24 is no minimum, its height not being known, where it
+/// was taken as one and painted the box 12 rows high, over the next.
+#[test]
+fn a_percentage_minimum_of_an_unknown_height_paints_nothing_more() {
+    use zgx::compose::prelude::*;
+    let _gpu_fixture = gpu_fixture();
+    let mut ui = zgx::widgets::Ui::new(SIZE as f32, SIZE as f32);
+    ui.scene.borrow_mut().set_pixel_scale(1.);
+    ui.mount(
+        div().size(SIZE as f32, SIZE as f32).bg(color(WHITE)).child(
+            column()
+                .absolute()
+                .left(10.)
+                .top(10.)
+                .w(80.)
+                .child(div().min_h_percent(50.).h(10.).bg(color(RED)))
+                .child(div().h(14.).bg(color(DARK))),
+        ),
+    );
+    ui.prepare_frame();
+    for (direct, mut gpu) in renderers() {
+        let pixels = render(&mut gpu, &mut ui.scene.borrow_mut());
+        assert_eq!(pixel(&pixels, 40, 19), RED, "direct {direct}");
+        assert_eq!(
+            pixel(&pixels, 40, 20),
+            DARK,
+            "direct {direct}: the box's bottom"
+        );
+        assert_eq!(pixel(&pixels, 40, 33), DARK, "direct {direct}");
+        assert_eq!(
+            pixel(&pixels, 40, 34),
+            WHITE,
+            "direct {direct}: the column's bottom"
+        );
+    }
+}
