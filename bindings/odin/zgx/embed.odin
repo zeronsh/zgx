@@ -222,9 +222,8 @@ Raw_Term_Event :: struct {
 	duration_ms: f64,
 }
 @(private)
-call_term_event :: proc "c" (data, _: rawptr, e: ^Raw_Term_Event) {
-	context = handler_context
-	(cast(proc(e: Term_Event))data)({
+term_event_of :: proc "contextless" (e: ^Raw_Term_Event) -> Term_Event {
+	return {
 		kind        = Term_Event_Kind(e.kind),
 		text        = string(e.text.at[:e.text.len]),
 		body        = string(e.body.at[:e.body.len]),
@@ -232,12 +231,33 @@ call_term_event :: proc "c" (data, _: rawptr, e: ^Raw_Term_Event) {
 		has_code    = e.has_code,
 		alive       = e.alive,
 		duration_ms = e.duration_ms,
-	})
+	}
+}
+@(private)
+call_term_event :: proc "c" (data, _: rawptr, e: ^Raw_Term_Event) {
+	context = handler_context
+	(cast(proc(e: Term_Event))data)(term_event_of(e))
+}
+@(private)
+call_term_event_data :: proc "c" (data, user: rawptr, e: ^Raw_Term_Event) {
+	context = handler_context
+	(cast(proc(e: Term_Event, data: rawptr))data)(term_event_of(e), user)
 }
 // Its events to `handler` (texts lent for the call), in place of the last;
-// nil: none.
-on_term_event :: proc(t: Term, handler: proc(e: Term_Event)) {
+// nil: none. With `data`, handed back with each: which terminal, and the
+// app's state for it.
+on_term_event :: proc {on_term_event_plain, on_term_event_data}
+on_term_event_plain :: proc(t: Term, handler: proc(e: Term_Event)) {
 	zgx_term_on_event(rawptr(t), call_term_event if handler != nil else nil, rawptr(handler), nil, nil)
+}
+on_term_event_data :: proc(t: Term, handler: proc(e: Term_Event, data: ^$T), data: ^T) {
+	zgx_term_on_event(rawptr(t), call_term_event_data if handler != nil else nil, rawptr(handler), data, nil)
+}
+// Tells its handler `e` as its terminal would: for tests, where a session
+// has no terminal to tell it.
+term_tell :: proc(t: Term, e: Term_Event) {
+	raw := Raw_Term_Event{u32(e.kind), raw_str(e.text), raw_str(e.body), i64(e.code), e.has_code, e.alive, e.duration_ms}
+	zgx_term_tell(rawptr(t), &raw)
 }
 // A program's request to read the clipboard (OSC 52): answer it once,
 // `allow_clipboard_read` giving it the clipboard's text.
@@ -247,10 +267,19 @@ call_clipboard_read :: proc "c" (data, _: rawptr, request: rawptr) {
 	context = handler_context
 	(cast(proc(r: Clipboard_Request))data)(Clipboard_Request(request))
 }
-// Programs reading the clipboard ask `handler`; nil: the platform's
-// terminal answers.
-on_term_clipboard_read :: proc(t: Term, handler: proc(r: Clipboard_Request)) {
+@(private)
+call_clipboard_read_data :: proc "c" (data, user: rawptr, request: rawptr) {
+	context = handler_context
+	(cast(proc(r: Clipboard_Request, data: rawptr))data)(Clipboard_Request(request), user)
+}
+// Programs reading the clipboard ask `handler` (with `data`, handed back
+// with each); nil: the platform's terminal answers.
+on_term_clipboard_read :: proc {on_term_clipboard_read_plain, on_term_clipboard_read_data}
+on_term_clipboard_read_plain :: proc(t: Term, handler: proc(r: Clipboard_Request)) {
 	zgx_term_on_clipboard_read(rawptr(t), call_clipboard_read if handler != nil else nil, rawptr(handler), nil, nil)
+}
+on_term_clipboard_read_data :: proc(t: Term, handler: proc(r: Clipboard_Request, data: ^$T), data: ^T) {
+	zgx_term_on_clipboard_read(rawptr(t), call_clipboard_read_data if handler != nil else nil, rawptr(handler), data, nil)
 }
 answer_clipboard_read :: proc(r: Clipboard_Request, allow: bool) {zgx_term_clipboard_answer(rawptr(r), allow)}
 
@@ -478,17 +507,30 @@ web_print :: proc(w: Web) {zgx_web_do(rawptr(w), 16)}
 // Ends a find: the match goes unselected, the highlights go.
 web_clear_find :: proc(w: Web) {zgx_web_do(rawptr(w), 17)}
 @(private)
+matches_of :: proc(text: Raw_Str) -> int {
+	n, counted := strconv.parse_int(string(text.at[:text.len]))
+	return n if counted else -1
+}
+@(private)
 call_find :: proc "c" (data, _: rawptr, ok: bool, text: Raw_Str) {
 	context = handler_context
-	n, counted := strconv.parse_int(string(text.at[:text.len]))
-	(cast(proc(found: bool, matches: int))data)(ok, n if counted else -1)
+	(cast(proc(found: bool, matches: int))data)(ok, matches_of(text))
+}
+@(private)
+call_find_data :: proc "c" (data, user: rawptr, ok: bool, text: Raw_Str) {
+	context = handler_context
+	(cast(proc(found: bool, matches: int, data: rawptr))data)(ok, matches_of(text), user)
 }
 // Finds `text` in the page as a browser's find bar does: the next match
 // (the previous with `backwards`) selected and in view, wrapping; asking
 // again steps on. `reply` hears whether there is one and how many (-1
-// where the platform doesn't count), later.
-web_find :: proc(w: Web, text: string, reply: proc(found: bool, matches: int), backwards := false, case_sensitive := false) {
+// where the platform doesn't count), later; with `data`, handed it back.
+web_find :: proc {web_find_plain, web_find_data}
+web_find_plain :: proc(w: Web, text: string, reply: proc(found: bool, matches: int), backwards := false, case_sensitive := false) {
 	zgx_web_find(rawptr(w), raw_str(text), backwards, case_sensitive, call_find, rawptr(reply), nil, nil)
+}
+web_find_data :: proc(w: Web, text: string, reply: proc(found: bool, matches: int, data: ^$T), data: ^T, backwards := false, case_sensitive := false) {
+	zgx_web_find(rawptr(w), raw_str(text), backwards, case_sensitive, call_find_data, rawptr(reply), data, nil)
 }
 // Goes `n` pages through its history (-1 back, 1 forward).
 web_go_to_history :: proc(w: Web, n: int) {zgx_web_go_to_history(rawptr(w), i32(n))}
@@ -536,10 +578,20 @@ call_navigation :: proc "c" (data, _: rawptr, url: Raw_Str, main_frame: bool, ki
 	context = handler_context
 	return (cast(proc(n: Navigation) -> bool)data)({string(url.at[:url.len]), main_frame, Navigation_Kind(kind), string(source.at[:source.len])})
 }
+@(private)
+call_navigation_data :: proc "c" (data, user: rawptr, url: Raw_Str, main_frame: bool, kind: u32, source: Raw_Str) -> bool {
+	context = handler_context
+	n := Navigation{string(url.at[:url.len]), main_frame, Navigation_Kind(kind), string(source.at[:source.len])}
+	return (cast(proc(n: Navigation, data: rawptr) -> bool)data)(n, user)
+}
 // Decides each navigation before it starts: `allow` answers at once, false
-// cancels it. Nil lets every one go.
-web_navigation_policy :: proc(w: Web, allow: proc(n: Navigation) -> bool) {
+// cancels it; with `data`, handed it back. Nil lets every one go.
+web_navigation_policy :: proc {web_navigation_policy_plain, web_navigation_policy_data}
+web_navigation_policy_plain :: proc(w: Web, allow: proc(n: Navigation) -> bool) {
 	zgx_web_navigation_policy(rawptr(w), call_navigation if allow != nil else nil, rawptr(allow), nil, nil)
+}
+web_navigation_policy_data :: proc(w: Web, allow: proc(n: Navigation, data: ^$T) -> bool, data: ^T) {
+	zgx_web_navigation_policy(rawptr(w), call_navigation_data if allow != nil else nil, rawptr(allow), data, nil)
 }
 
 @(private)
@@ -547,14 +599,29 @@ call_reply :: proc "c" (data, _: rawptr, ok: bool, text: Raw_Str) {
 	context = handler_context
 	(cast(proc(ok: bool, text: string))data)(ok, string(text.at[:text.len]))
 }
-// Runs `js` and tells `reply` its value as JSON (ok) or its error, later.
-web_eval :: proc(w: Web, js: string, reply: proc(ok: bool, value: string)) {
+@(private)
+call_reply_data :: proc "c" (data, user: rawptr, ok: bool, text: Raw_Str) {
+	context = handler_context
+	(cast(proc(ok: bool, text: string, data: rawptr))data)(ok, string(text.at[:text.len]), user)
+}
+// Runs `js` and tells `reply` its value as JSON (ok) or its error, later;
+// with `data`, handed it back.
+web_eval :: proc {web_eval_plain, web_eval_data}
+web_eval_plain :: proc(w: Web, js: string, reply: proc(ok: bool, value: string)) {
 	zgx_web_eval(rawptr(w), raw_str(js), call_reply, rawptr(reply), nil, nil)
 }
+web_eval_data :: proc(w: Web, js: string, reply: proc(ok: bool, value: string, data: ^$T), data: ^T) {
+	zgx_web_eval(rawptr(w), raw_str(js), call_reply_data, rawptr(reply), data, nil)
+}
 // Forgets `url`'s site, as a browser's "Remove site data", for every page
-// on its profile: `done` hears how many records went, or the error.
-web_clear_site_data :: proc(w: Web, url: string, done: proc(ok: bool, count_or_error: string)) {
+// on its profile: `done` hears how many records went, or the error; with
+// `data`, handed it back.
+web_clear_site_data :: proc {web_clear_site_data_plain, web_clear_site_data_data}
+web_clear_site_data_plain :: proc(w: Web, url: string, done: proc(ok: bool, count_or_error: string)) {
 	zgx_web_clear_site_data(rawptr(w), raw_str(url), call_reply, rawptr(done), nil, nil)
+}
+web_clear_site_data_data :: proc(w: Web, url: string, done: proc(ok: bool, count_or_error: string, data: ^$T), data: ^T) {
+	zgx_web_clear_site_data(rawptr(w), raw_str(url), call_reply_data, rawptr(done), data, nil)
 }
 @(private)
 call_snapshot :: proc "c" (data, _: rawptr, ok: bool, width, height: u32, rgba: [^]u8, n: uint) {
@@ -562,10 +629,20 @@ call_snapshot :: proc "c" (data, _: rawptr, ok: bool, width, height: u32, rgba: 
 	f := cast(proc(ok: bool, p: Pixels, error: string))data
 	if ok {f(true, {int(width), int(height), rgba[:n]}, "")} else {f(false, {}, string(rgba[:n]))}
 }
+@(private)
+call_snapshot_data :: proc "c" (data, user: rawptr, ok: bool, width, height: u32, rgba: [^]u8, n: uint) {
+	context = handler_context
+	f := cast(proc(ok: bool, p: Pixels, error: string, data: rawptr))data
+	if ok {f(true, {int(width), int(height), rgba[:n]}, "", user)} else {f(false, {}, string(rgba[:n]), user)}
+}
 // Its pixels (lent for the call) to `reply`, later: what shows, or the
-// whole document (not on macOS).
-web_snapshot :: proc(w: Web, reply: proc(ok: bool, p: Pixels, error: string), full_page := false) {
+// whole document (not on macOS); with `data`, handed it back.
+web_snapshot :: proc {web_snapshot_plain, web_snapshot_data}
+web_snapshot_plain :: proc(w: Web, reply: proc(ok: bool, p: Pixels, error: string), full_page := false) {
 	zgx_web_snapshot(rawptr(w), full_page, call_snapshot, rawptr(reply), nil, nil)
+}
+web_snapshot_data :: proc(w: Web, reply: proc(ok: bool, p: Pixels, error: string, data: ^$T), data: ^T, full_page := false) {
+	zgx_web_snapshot(rawptr(w), full_page, call_snapshot_data, rawptr(reply), data, nil)
 }
 
 // Its events.
@@ -599,20 +676,40 @@ Raw_Web_Event :: struct {
 	main_frame:        bool,
 }
 @(private)
-call_web_event :: proc "c" (data, _: rawptr, e: ^Raw_Web_Event) {
-	context = handler_context
-	(cast(proc(e: Web_Event))data)({
+web_event_of :: proc "contextless" (e: ^Raw_Web_Event) -> Web_Event {
+	return {
 		kind       = Web_Event_Kind(e.kind),
 		url        = string(e.url.at[:e.url.len]),
 		text       = string(e.text.at[:e.text.len]),
 		origin     = string(e.origin.at[:e.origin.len]),
 		main_frame = e.main_frame,
-	})
+	}
+}
+@(private)
+call_web_event :: proc "c" (data, _: rawptr, e: ^Raw_Web_Event) {
+	context = handler_context
+	(cast(proc(e: Web_Event))data)(web_event_of(e))
+}
+@(private)
+call_web_event_data :: proc "c" (data, user: rawptr, e: ^Raw_Web_Event) {
+	context = handler_context
+	(cast(proc(e: Web_Event, data: rawptr))data)(web_event_of(e), user)
 }
 // Its events to `handler` (texts lent for the call), in place of the last;
-// nil: none.
-on_web_event :: proc(w: Web, handler: proc(e: Web_Event)) {
+// nil: none. With `data`, handed back with each: which page, and the app's
+// state for it.
+on_web_event :: proc {on_web_event_plain, on_web_event_data}
+on_web_event_plain :: proc(w: Web, handler: proc(e: Web_Event)) {
 	zgx_web_on_event(rawptr(w), call_web_event if handler != nil else nil, rawptr(handler), nil, nil)
+}
+on_web_event_data :: proc(w: Web, handler: proc(e: Web_Event, data: ^$T), data: ^T) {
+	zgx_web_on_event(rawptr(w), call_web_event_data if handler != nil else nil, rawptr(handler), data, nil)
+}
+// Tells its handler `e` as its engine would: for tests, where a page has
+// no engine to tell it.
+web_tell :: proc(w: Web, e: Web_Event) {
+	raw := Raw_Web_Event{u32(e.kind), raw_str(e.url), raw_str(e.text), raw_str(e.origin), e.main_frame}
+	zgx_web_tell(rawptr(w), &raw)
 }
 
 // A download a page started: save it (`save_download`) or not
@@ -626,9 +723,20 @@ call_download :: proc "c" (data, _: rawptr, request: rawptr, url, name, mime: Ra
 	context = handler_context
 	(cast(proc(d: Download))data)({request, string(url.at[:url.len]), string(name.at[:name.len]), string(mime.at[:mime.len])})
 }
-// Downloads go to `handler` (texts lent for the call); nil: none is saved.
-on_web_download :: proc(w: Web, handler: proc(d: Download)) {
+@(private)
+call_download_data :: proc "c" (data, user: rawptr, request: rawptr, url, name, mime: Raw_Str) {
+	context = handler_context
+	d := Download{request, string(url.at[:url.len]), string(name.at[:name.len]), string(mime.at[:mime.len])}
+	(cast(proc(d: Download, data: rawptr))data)(d, user)
+}
+// Downloads go to `handler` (texts lent for the call; with `data`, handed
+// back with each); nil: none is saved.
+on_web_download :: proc {on_web_download_plain, on_web_download_data}
+on_web_download_plain :: proc(w: Web, handler: proc(d: Download)) {
 	zgx_web_on_download(rawptr(w), call_download if handler != nil else nil, rawptr(handler), nil, nil)
+}
+on_web_download_data :: proc(w: Web, handler: proc(d: Download, data: ^$T), data: ^T) {
+	zgx_web_on_download(rawptr(w), call_download_data if handler != nil else nil, rawptr(handler), data, nil)
 }
 Download_State :: enum u32 {
 	Progress,
@@ -640,10 +748,20 @@ call_download_status :: proc "c" (data, _: rawptr, state: u32, received: u64, to
 	context = handler_context
 	(cast(proc(state: Download_State, received: u64, total: i64, error: string))data)(Download_State(state), received, total, string(error.at[:error.len]))
 }
+@(private)
+call_download_status_data :: proc "c" (data, user: rawptr, state: u32, received: u64, total: i64, error: Raw_Str) {
+	context = handler_context
+	(cast(proc(state: Download_State, received: u64, total: i64, error: string, data: rawptr))data)(Download_State(state), received, total, string(error.at[:error.len]), user)
+}
 // Saves it at `path`, `status` (if given) hearing how it goes: bytes
-// `received` of `total` (-1 unknown), then finished or failed.
-save_download :: proc(d: Download, path: string, status: proc(state: Download_State, received: u64, total: i64, error: string) = nil) {
+// `received` of `total` (-1 unknown), then finished or failed; with
+// `data`, handed it back.
+save_download :: proc {save_download_plain, save_download_data}
+save_download_plain :: proc(d: Download, path: string, status: proc(state: Download_State, received: u64, total: i64, error: string) = nil) {
 	zgx_web_download_save(d.request, raw_str(path), call_download_status if status != nil else nil, rawptr(status), nil, nil)
+}
+save_download_data :: proc(d: Download, path: string, status: proc(state: Download_State, received: u64, total: i64, error: string, data: ^$T), data: ^T) {
+	zgx_web_download_save(d.request, raw_str(path), call_download_status_data if status != nil else nil, rawptr(status), data, nil)
 }
 cancel_download :: proc(d: Download) {zgx_web_download_cancel(d.request)}
 
