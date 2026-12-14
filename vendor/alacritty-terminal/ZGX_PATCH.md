@@ -246,3 +246,10 @@ swaps a row's seven words, not four. `term::tests` repaints hyperlinks and
 marks in place 10,000 times with each table bounded, writes a run with the
 pen as one slot, saves the pen with the cursor and reflows extras narrower
 and wider and back.
+
+## A row's occupied cells
+
+`Row::occupied` says how many of a row's cells, from the first, may hold
+something: every cell past them is a blank (`Row::reset` takes them to be
+and leaves them). zgx-terminal's search starts no match past them, so it
+reads only the written part of a wide, mostly empty screen. Version 0.26.9.
