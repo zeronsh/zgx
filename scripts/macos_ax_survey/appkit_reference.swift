@@ -75,15 +75,47 @@ func table(_ name: String, _ rows: Rows, multiple: Bool = false) -> NSScrollView
     return scroll
 }
 
+/// A tree's items, as an app's outline is in AppKit: two branches, closed,
+/// and a leaf.
+final class Branches: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
+    let roots: [String] = ["Fruits", "Vegetables", "Grains"]
+    let leaves: [String: [String]] = ["Fruits": ["Lychee", "Persimmon"], "Vegetables": ["Carrot", "Leek"]]
+
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+        guard let name = item as? String else { return roots.count }
+        return leaves[name]?.count ?? 0
+    }
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+        guard let name = item as? String else { return roots[index] }
+        return leaves[name]![index]
+    }
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+        leaves[item as! String] != nil
+    }
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        let cell = NSTableCellView()
+        let field = NSTextField(labelWithString: item as! String)
+        field.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(field)
+        cell.textField = field
+        NSLayoutConstraint.activate([
+            field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+            field.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
+    }
+}
+
 final class Delegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
     let rows = Rows((1...30).map { "Row \($0)" })
     let fruits = Rows(fruitNames)
     let multi = Rows(fruitNames)
+    let branches = Branches()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 840),
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 840),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "AppKit text survey"
         // The key view loop as AppKit works it out from the views' places,
@@ -196,7 +228,41 @@ final class Delegate: NSObject, NSApplicationDelegate {
         side.alignment = .leading
         side.spacing = 16
         side.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
-        let both = NSStackView(views: [stack, side])
+        // A third column, as zgx's: a tree (NSOutlineView) and a strip of
+        // three tabs.
+        let outline = NSOutlineView()
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("item"))
+        column.width = 180
+        outline.addTableColumn(column)
+        outline.outlineTableColumn = column
+        outline.headerView = nil
+        outline.style = .plain
+        outline.rowHeight = 28
+        outline.dataSource = branches
+        outline.delegate = branches
+        outline.setAccessibilityLabel("Survey tree")
+        let outlineScroll = NSScrollView()
+        outlineScroll.documentView = outline
+        outlineScroll.hasVerticalScroller = true
+        outlineScroll.borderType = .noBorder
+        outlineScroll.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        outlineScroll.heightAnchor.constraint(equalToConstant: 168).isActive = true
+        let strip = NSTabView()
+        for title in ["Alpha", "Beta", "Gamma"] {
+            let item = NSTabViewItem(identifier: title)
+            item.label = title
+            item.view = NSTextField(labelWithString: title + " page")
+            strip.addTabViewItem(item)
+        }
+        strip.setAccessibilityLabel("Survey tab strip")
+        strip.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        strip.heightAnchor.constraint(equalToConstant: 80).isActive = true
+        let third = NSStackView(views: [outlineScroll, strip])
+        third.orientation = .vertical
+        third.alignment = .leading
+        third.spacing = 16
+        third.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        let both = NSStackView(views: [stack, side, third])
         both.orientation = .horizontal
         both.alignment = .top
         window.contentView = both

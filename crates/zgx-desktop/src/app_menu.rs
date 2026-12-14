@@ -1,6 +1,9 @@
 //! One menu model for macOS's application menu and an accessible Linux menu bar.
 use std::{collections::HashSet, fmt, rc::Rc};
 use zgx::compose::{self, Context, View};
+use zgx::input::{EventPhase, InputEvent, Key, Modifiers};
+use zgx::scene::NodeId;
+use zgx::semantics::Role;
 use zgx::style::Styled;
 
 /// Stable application-defined command identifier shared by native and rendered menus.
@@ -447,18 +450,19 @@ pub fn app_menu_bar(
     validate(&menus)?;
     let dispatch: Rc<dyn Fn(MenuAction)> = Rc::new(dispatch);
     Ok(compose::component(move |cx| {
+        let mut opens = Vec::new();
         let menus = menus
             .into_iter()
             .map(|menu| {
                 let open = cx.state(false);
-                let toggle = open.clone();
+                opens.push(open.clone());
+                // A menu button of its own (no click handler): a press,
+                // Enter, Space or Down opens it, as a menu bar's item does.
                 let anchor = compose::button()
                     .h(30.)
                     .p(6.)
-                    .child(menu.label.clone())
-                    .on_click(move || {
-                        toggle.set(!toggle.get());
-                    });
+                    .role(Role::MenuItem)
+                    .child(menu.label.clone());
                 compose::menu(menu.label, open, anchor).children(entries(
                     cx,
                     menu.entries,
@@ -466,8 +470,69 @@ pub fn app_menu_bar(
                 ))
             })
             .collect::<Vec<_>>();
-        compose::row().gap(4.).children(menus)
+        // A menu bar, as Win32's and GTK's: the arrows move along it, and
+        // F10 anywhere in the window goes to its first menu: on Linux open,
+        // at its first item, as GTK's (`gtk_popover_menu_bar_select_first`
+        // pops it up); Win32's only goes to it.
+        let first_open = opens.into_iter().next();
+        compose::row()
+            .gap(4.)
+            .role(Role::MenuBar)
+            .children(menus)
+            .on_mount(|bar| {
+                let Some(ui) = bar.ui() else { return };
+                let weak = ui.downgrade();
+                let bar_node = bar.node();
+                let binding = ui.input.listen(ui.root(), move |cx| {
+                    if cx.phase == EventPhase::Capture || cx.default_prevented() {
+                        return;
+                    }
+                    let InputEvent::KeyDown {
+                        key: Key::Function(10),
+                        modifiers,
+                        ..
+                    } = &cx.event
+                    else {
+                        return;
+                    };
+                    if *modifiers != Modifiers::default() {
+                        return;
+                    }
+                    let Some(ui) = weak.upgrade() else { return };
+                    if let Some(first) = first_menu_item(&ui, bar_node) {
+                        cx.prevent_default();
+                        ui.input.focus(&ui.scene, Some(first));
+                        if cfg!(all(unix, not(target_os = "macos")))
+                            && let Some(open) = &first_open
+                        {
+                            open.set(true);
+                        }
+                    }
+                });
+                bar.retain(binding);
+            })
     }))
+}
+/// The menu bar `bar`'s first enabled item.
+fn first_menu_item(ui: &zgx::widgets::Ui, bar: NodeId) -> Option<NodeId> {
+    let scene = ui.scene.borrow();
+    if !scene.contains(bar) {
+        return None;
+    }
+    let semantics = ui.semantics.borrow();
+    let mut pending = vec![bar];
+    while let Some(node) = pending.pop() {
+        if node != bar
+            && semantics
+                .get(node)
+                .is_some_and(|n| n.role == Role::MenuItem)
+            && ui.input.is_enabled(&scene, node)
+        {
+            return Some(node);
+        }
+        pending.extend(scene.children(node).iter().rev().copied());
+    }
+    None
 }
 fn entries(
     cx: &mut Context,
@@ -1960,6 +2025,226 @@ mod tests {
             ui.prepare_frame();
         }
         assert_eq!(*actions.borrow(), vec![MenuAction::from("save")]);
+    }
+    /// The rendered bar keys as Win32's and GTK's menu bars do: F10 goes to
+    /// its first menu, Down opens it, Right from an item that opens nothing
+    /// goes to the next menu, opened, Left back, Escape closes to the bar's
+    /// item, and the arrows move along the bar.
+    #[test]
+    fn rendered_menu_bar_keys_as_a_menu_bar() {
+        use zgx::{
+            input::{InputEvent, Key, Modifiers},
+            semantics::Role,
+            widgets::Ui,
+        };
+        let mut ui = Ui::new(600., 400.);
+        let menus = vec![
+            AppMenu::new(
+                "File",
+                [
+                    AppMenuEntry::item("New", "new"),
+                    AppMenuEntry::item("Open", "open"),
+                    AppMenuEntry::Submenu(AppMenu::new(
+                        "Recent",
+                        [
+                            AppMenuEntry::item("First", "first"),
+                            AppMenuEntry::item("Second", "second"),
+                        ],
+                    )),
+                ],
+            ),
+            AppMenu::new(
+                "Edit",
+                [
+                    AppMenuEntry::item("Undo", "undo"),
+                    AppMenuEntry::item("Redo", "redo"),
+                ],
+            ),
+        ];
+        // F10 from a control elsewhere in the window.
+        let elsewhere = std::rc::Rc::new(std::cell::Cell::new(None));
+        let mounted = elsewhere.clone();
+        let _view = ui.mount(
+            compose::column()
+                .child(app_menu_bar(menus, |_| {}).unwrap())
+                .child(
+                    compose::button()
+                        .child("Elsewhere")
+                        .on_mount(move |handle| mounted.set(Some(handle.node()))),
+                ),
+        );
+        ui.prepare_frame();
+        ui.input.focus(&ui.scene, elsewhere.get());
+        let press = |ui: &mut Ui, key: Key| {
+            ui.dispatch(InputEvent::KeyDown {
+                key: key.clone(),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            });
+            ui.dispatch(InputEvent::KeyUp {
+                key,
+                modifiers: Modifiers::default(),
+            });
+            ui.prepare_frame();
+            let focused = ui.input.focused().expect("something focused");
+            let semantics = ui.semantics.borrow();
+            let node = semantics.get(focused).expect("a semantic node");
+            (node.role, node.label.clone(), node.expanded)
+        };
+        let item = |label: &str, expanded| (Role::MenuItem, zgx::TextStr::from(label), expanded);
+        // GTK's F10 opens the first menu at its first item; Win32's goes
+        // to the menu, Down opening it.
+        if cfg!(all(unix, not(target_os = "macos"))) {
+            assert_eq!(press(&mut ui, Key::Function(10)), item("New", None));
+        } else {
+            assert_eq!(press(&mut ui, Key::Function(10)), item("File", Some(false)));
+            assert_eq!(press(&mut ui, Key::ArrowDown), item("New", None));
+        }
+        assert_eq!(press(&mut ui, Key::ArrowDown), item("Open", None));
+        // Where each is in its menu or the bar, as Win32's say ("2 of 3").
+        let places = {
+            let mut tree = crate::accessibility::AccessibilityTree::new();
+            let update = tree.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.);
+            update
+                .nodes
+                .into_iter()
+                .filter(|(_, n)| n.role() == accesskit::Role::MenuItem)
+                .map(|(_, n)| {
+                    let label = n.label().map(str::to_owned);
+                    (label, n.position_in_set(), n.size_of_set())
+                })
+                .collect::<Vec<_>>()
+        };
+        let at = |label: &str| {
+            places
+                .iter()
+                .find(|(l, ..)| l.as_deref() == Some(label))
+                .map(|(_, position, size)| (*position, *size))
+        };
+        assert_eq!(at("Edit"), Some((Some(1), Some(2))), "{places:?}");
+        assert_eq!(at("Open"), Some((Some(1), Some(3))), "{places:?}");
+        assert_eq!(press(&mut ui, Key::ArrowDown), item("Recent", Some(false)));
+        assert_eq!(press(&mut ui, Key::ArrowRight), item("First", None));
+        assert_eq!(press(&mut ui, Key::ArrowLeft), item("Recent", Some(false)));
+        assert_eq!(press(&mut ui, Key::ArrowUp), item("Open", None));
+        assert_eq!(press(&mut ui, Key::ArrowRight), item("Undo", None));
+        assert_eq!(press(&mut ui, Key::ArrowLeft), item("New", None));
+        assert_eq!(press(&mut ui, Key::Escape), item("File", Some(false)));
+        assert_eq!(press(&mut ui, Key::ArrowRight), item("Edit", Some(false)));
+        let bar = {
+            let scene = ui.scene.borrow();
+            let focused = ui.input.focused().unwrap();
+            scene.ancestors(focused).find(|node| {
+                ui.semantics
+                    .borrow()
+                    .get(*node)
+                    .is_some_and(|n| n.role == Role::MenuBar)
+            })
+        };
+        assert!(bar.is_some(), "its items are in a menu bar");
+    }
+    /// A menu opened from the keyboard under a resting pointer opens none of
+    /// its submenus and keeps focus on its first item, as Win32's and WPF's
+    /// do until the pointer moves; moving it then acts.
+    #[test]
+    fn a_menu_opened_under_a_resting_pointer_waits_for_it_to_move() {
+        use zgx::{
+            input::{InputEvent, Key, Modifiers},
+            widgets::Ui,
+        };
+        let mut ui = Ui::new(600., 400.);
+        let menus = vec![AppMenu::new(
+            "File",
+            [
+                AppMenuEntry::item("New", "new"),
+                AppMenuEntry::Submenu(AppMenu::new(
+                    "Recent",
+                    [AppMenuEntry::item("First", "first")],
+                )),
+            ],
+        )];
+        let elsewhere = std::rc::Rc::new(std::cell::Cell::new(None));
+        let mounted = elsewhere.clone();
+        let _view = ui.mount(
+            compose::column()
+                .child(app_menu_bar(menus, |_| {}).unwrap())
+                .child(
+                    compose::button()
+                        .h(200.)
+                        .child("Elsewhere")
+                        .on_mount(move |handle| mounted.set(Some(handle.node()))),
+                ),
+        );
+        ui.prepare_frame();
+        let press = |ui: &mut Ui, key: Key| {
+            ui.dispatch(InputEvent::KeyDown {
+                key,
+                modifiers: Modifiers::default(),
+                repeat: false,
+            });
+            ui.prepare_frame();
+        };
+        let focused = |ui: &Ui| {
+            let focused = ui.input.focused()?;
+            Some(ui.semantics.borrow().get(focused)?.label.clone())
+        };
+        // F10 opens the first menu: alone on Linux, as GTK's; with Down
+        // elsewhere, as Win32's.
+        let open_file = |ui: &mut Ui| {
+            press(ui, Key::Function(10));
+            if !cfg!(all(unix, not(target_os = "macos"))) {
+                press(ui, Key::ArrowDown);
+            }
+        };
+        // Where Recent shows, its menu open; then closed again.
+        ui.input.focus(&ui.scene, elsewhere.get());
+        open_file(&mut ui);
+        assert_eq!(focused(&ui).as_deref(), Some("New"));
+        let recent = {
+            let scene = ui.scene.borrow();
+            let semantics = ui.semantics.borrow();
+            let mut pending = vec![scene.root()];
+            let mut found = None;
+            while let Some(node) = pending.pop() {
+                if semantics.get(node).is_some_and(|n| n.label == "Recent") {
+                    found = Some(scene.transformed_bounds(node));
+                }
+                pending.extend(scene.children(node).iter().copied());
+            }
+            found.expect("Recent, its menu open")
+        };
+        let (x, y) = (recent.x + 10., recent.y + recent.height / 2.);
+        press(&mut ui, Key::Escape);
+        ui.input.focus(&ui.scene, elsewhere.get());
+        ui.prepare_frame();
+        // The pointer rests there, the menu closed; the keyboard opens it.
+        ui.dispatch(InputEvent::PointerMove { x, y });
+        ui.prepare_frame();
+        open_file(&mut ui);
+        ui.prepare_frame();
+        assert_eq!(focused(&ui).as_deref(), Some("New"), "not Recent's First");
+        // Moved, it acts: off it and back over Recent, Recent's menu opens.
+        ui.dispatch(InputEvent::PointerMove { x, y: y - 30. });
+        ui.prepare_frame();
+        ui.dispatch(InputEvent::PointerMove { x, y });
+        ui.prepare_frame();
+        let opened = {
+            let scene = ui.scene.borrow();
+            let semantics = ui.semantics.borrow();
+            let mut pending = vec![scene.root()];
+            let mut open = None;
+            while let Some(node) = pending.pop() {
+                if let Some(n) = semantics
+                    .get(node)
+                    .filter(|n| n.label == "Recent" && n.role == zgx::semantics::Role::MenuItem)
+                {
+                    open = n.expanded;
+                }
+                pending.extend(scene.children(node).iter().copied());
+            }
+            open
+        };
+        assert_eq!(opened, Some(true), "moved over it, Recent opens");
     }
     #[test]
     fn rendered_items_show_their_shortcut_and_check_as_menus_do() {

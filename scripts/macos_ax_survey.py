@@ -45,6 +45,10 @@ control gives (exit 1 on a failure):
             closes it with AXMenuClosed. The combo box's AXExpanded is set
             open and closed, as an NSComboBox's is, and reads back so
             (before, no AXMenuOpened, no AXCancel and no AXExpanded).
+  rows      A tree's row is disclosed and hidden by its AXDisclosing, as an
+            NSOutlineView's row is, and says AXRowExpanded and
+            AXRowCollapsed, its outline AXRowCountChanged (before, it had
+            AXExpanded, which opened nothing, and said neither).
   font      Each style run names its face as an NSTextField's does: family
             .AppleSystemUIFont, AXFontName and AXVisibleName ("System Font
             Regular") from AppKit's font (before, family "Sans", no names).
@@ -82,7 +86,7 @@ NAMES = [
     "Survey entry", "Survey text view", "Survey password", "Survey button", "Survey check",
     "Survey scale", "Survey spin", "One", "Two", "Survey drop down", "Survey combo",
     "Survey progress", "Survey", "Plain bold and struck end", "Survey tabs", "Tab one", "Tab two",
-    "Survey list",
+    "Survey list", "Survey tree", "Survey tab strip", "Alpha", "Beta",
 ]
 # Attributes whose values differ by app or place, not by kind.
 NOISY = {"AXPosition", "AXSize", "AXFrame", "AXWindow", "AXTopLevelUIElement", "AXParent",
@@ -244,6 +248,20 @@ def compare_keys(appkit, zgx):
                 return (s.get("focused reads"), sorted(s.get("chosen") or []))
             mark = "" if seen(sa) == seen(sz) else "   <- differs"
             print(f"   {sa['step']:12} appkit {seen(sa)}  zgx {seen(sz)}{mark}")
+    for name in ("Survey tree", "Survey tab strip", "Survey scale", "Survey spin", "Survey drop down"):
+        print(f"\n== {name}, key by key: focus, the focused element's state, and what is told")
+        za, zz = ((report.get("controls") or {}).get(name, {}) for report in (appkit, zgx))
+        if za.get("error") or zz.get("error"):
+            print(f"   appkit {za.get('error')}  zgx {zz.get('error')}")
+        for sa, sz in zip(za.get("steps", []), zz.get("steps", [])):
+            def seen(s):
+                return s.get("focused"), s.get("focused reads"), s.get("state")
+            mark = "" if seen(sa) == seen(sz) else "   <- differs"
+            print(f"   {sa['step']:14} appkit {seen(sa)}{mark}")
+            print(f"   {'':14} zgx    {seen(sz)}")
+            if told(sa) != told(sz):
+                print(f"   {'':14} told: appkit {told(sa)}")
+                print(f"   {'':14}       zgx    {told(sz)}")
     for mode in sorted(appkit.get("tabs") or {}):
         print(f"\n== Tab from the password field, keyboard navigation {mode}")
         for who, report in (("appkit", appkit), ("zgx", zgx)):
@@ -286,6 +304,21 @@ def check_menu(zgx):
         step = steps[name]
         if step.get("result") != 0 or step.get("expanded after") is not want:
             failures.append(f"{name}: result {step.get('result')}, AXExpanded {step.get('expanded after')!r}")
+    return failures
+
+
+def check_rows(zgx):
+    steps = {s["step"]: s for s in zgx["steps"]}
+    failures = []
+    for name, said, want in (("expand the tree's row", "AXRowExpanded", True),
+                             ("collapse the tree's row", "AXRowCollapsed", False)):
+        step = steps.get(name, {})
+        names = {h["notification"] for h in step.get("heard", [])}
+        if step.get("error") or step.get("result") != 0 or said not in names or "AXRowCountChanged" not in names:
+            failures.append(f"{name}: {step.get('error') or step.get('result')}, said {sorted(names)}, not {said} "
+                            "and AXRowCountChanged")
+        if step.get("disclosing after") is not want:
+            failures.append(f"{name}: AXDisclosing {step.get('disclosing after')!r} after, not {want}")
     return failures
 
 
@@ -515,7 +548,7 @@ def check_echo(zgx):
     return failures
 
 
-CHECKS = {"attributes": check_attributes, "echo": check_echo, "font": check_font, "names": check_names, "heading": check_heading, "menu": check_menu, "secure": check_secure, "stepper": check_stepper,
+CHECKS = {"attributes": check_attributes, "echo": check_echo, "font": check_font, "names": check_names, "heading": check_heading, "menu": check_menu, "rows": check_rows, "secure": check_secure, "stepper": check_stepper,
           "text": check_text, "values": check_values}
 
 
@@ -546,6 +579,7 @@ def main():
                 continue
             report["keys"] = survey(binary, extra, tool, "keys")["keys"]
             report["list"] = survey(binary, extra, tool, "list")["list"]
+            report["controls"] = survey(binary, extra, tool, "controls")["controls"]
             report["tabs"] = {}
             for keyboard in ((0, 2) if ON_CI else (None,)):
                 if keyboard is not None:

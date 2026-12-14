@@ -23,11 +23,11 @@ import ApplicationServices
 
 let arguments = CommandLine.arguments
 guard (2...3).contains(arguments.count), let pid = pid_t(arguments[1]) else {
-    FileHandle.standardError.write("usage: ax_survey <pid> [survey|keys|tabs|list]\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: ax_survey <pid> [survey|keys|tabs|list|controls]\n".data(using: .utf8)!)
     exit(2)
 }
 let mode = arguments.count == 3 ? arguments[2] : "survey"
-guard ["survey", "keys", "tabs", "list"].contains(mode) else { exit(2) }
+guard ["survey", "keys", "tabs", "list", "controls"].contains(mode) else { exit(2) }
 guard AXIsProcessTrusted() else { exit(3) }
 let app = AXUIElementCreateApplication(pid)
 AXUIElementSetMessagingTimeout(app, 5)
@@ -146,7 +146,7 @@ func text(_ element: AXUIElement) -> [String: Any]? {
 var elements: [[String: Any]] = []
 var byName: [String: AXUIElement] = [:]
 func survey(_ element: AXUIElement, path: String) {
-    guard elements.count < 400 else { return }
+    guard elements.count < 700 else { return }
     var out: [String: Any] = ["path": path, "label": label(element)]
     var attributes: [String: Any] = [:]
     var settable: [String] = []
@@ -220,7 +220,8 @@ let notifications = [
     kAXSelectedChildrenChangedNotification, kAXSelectedRowsChangedNotification,
     kAXLayoutChangedNotification, kAXCreatedNotification, kAXUIElementDestroyedNotification,
     kAXTitleChangedNotification, kAXMenuOpenedNotification, kAXMenuClosedNotification,
-    kAXRowCountChangedNotification, kAXResizedNotification, kAXMovedNotification,
+    kAXRowCountChangedNotification, kAXRowExpandedNotification, kAXRowCollapsedNotification,
+    kAXResizedNotification, kAXMovedNotification,
     "AXExpandedChanged", "AXAnnouncementRequested", "AXElementBusyChanged",
     "AXLiveRegionChanged", "AXInvalidStatusChanged",
 ]
@@ -318,6 +319,10 @@ step("expand the combo box", "Survey combo", set("AXExpanded", kCFBooleanTrue))
 if let combo = byName["Survey combo"] { steps[steps.count - 1]["expanded after"] = describe(attribute(combo, "AXExpanded")) }
 step("collapse the combo box", "Survey combo", set("AXExpanded", kCFBooleanFalse))
 if let combo = byName["Survey combo"] { steps[steps.count - 1]["expanded after"] = describe(attribute(combo, "AXExpanded")) }
+step("expand the tree's row", "Fruits", set("AXDisclosing", kCFBooleanTrue))
+if let row = byName["Fruits"] { steps[steps.count - 1]["disclosing after"] = describe(attribute(row, "AXDisclosing")) }
+step("collapse the tree's row", "Fruits", set("AXDisclosing", kCFBooleanFalse))
+if let row = byName["Fruits"] { steps[steps.count - 1]["disclosing after"] = describe(attribute(row, "AXDisclosing")) }
 // Close what opened: Escape's AXCancel on the open menu.
 // The open menu: the one AXMenuOpened told of, `owner`'s child (AppKit's
 // drop-down's), or the focused item's ancestor, looked for until it shows.
@@ -415,7 +420,7 @@ func settle(quiet: Double = 0.3, limit: Double = 2) {
 // space, 51 Delete, 18 the 1 key ("!" with Shift).
 let keyCodes: [String: CGKeyCode] = ["left": 123, "right": 124, "down": 125, "up": 126, "tab": 48, "space": 49,
                                      "delete": 51, "home": 115, "pageup": 116, "end": 119, "pagedown": 121,
-                                     "fwddelete": 117]
+                                     "fwddelete": 117, "return": 36, "escape": 53, "f10": 109]
 /// A key by its name: "shift+opt+right", "cmd+a", "type !".
 func press(_ name: String) {
     if name.hasPrefix("type ") {
@@ -643,13 +648,92 @@ func listSteps() -> [String: Any] {
 }
 func press_(_ name: String) { press(name) }
 
+/// Each control through the keys the other platforms' surveys press
+/// (windows_uia_survey.py's CONTROL_KEYS, Alt as Option, Enter as Return;
+/// macOS has no menu bar in the window): the focused element, what it is
+/// now (open or closed, chosen, its value), the row a tree has chosen, and
+/// what is told.
+func controlSteps() -> [String: Any] {
+    let walks: [(String, String, String, [String])] = [
+        ("Survey tree", "click", "Fruits", ["right", "right", "down", "down", "right", "down", "left", "left", "end",
+                                            "home", "left"]),
+        ("Survey tab strip", "click", "Alpha", ["right", "right", "right", "left", "end", "home"]),
+        ("Survey scale", "focus", "Survey scale", ["right", "up", "pageup", "pagedown", "end", "home", "left"]),
+        ("Survey spin", "focus", "Survey spin", ["up", "up", "down", "pageup", "pagedown", "end", "home"]),
+        ("Survey drop down", "focus", "Survey drop down", ["down", "up", "opt+down", "down", "return", "space",
+                                                           "escape"]),
+    ]
+    func now() -> [String: Any] {
+        var state = focusedNow()
+        guard let focused = attribute(app, kAXFocusedUIElementAttribute) else { return state }
+        let element = focused as! AXUIElement
+        state["focused reads"] = reads(element)
+        var shown: [String: Any] = [:]
+        for key in ["AXValue", "AXDisclosing", "AXExpanded", "AXSelected", "AXDisclosureLevel"] {
+            if let value = attribute(element, key) { shown[key] = describe(value) }
+        }
+        // A table or an outline keeps focus: the row it has chosen.
+        if let rows = attribute(element, "AXSelectedRows") as? [AXUIElement] {
+            shown["chosen"] = rows.map { row -> [String: Any] in
+                var out: [String: Any] = ["reads": reads(row)]
+                for key in ["AXDisclosing", "AXDisclosureLevel"] {
+                    if let value = attribute(row, key) { out[key] = describe(value) }
+                }
+                return out
+            }
+        }
+        state["state"] = shown
+        return state
+    }
+    var out: [String: Any] = [:]
+    for (name, how, start, presses) in walks {
+        var target: AXUIElement? = byName[start]
+        if how == "click", name == "Survey tree", let tree = surveyList(name) {
+            target = rowsOf(tree).first(where: { reads($0) == start })
+        }
+        guard let element = target else {
+            out[name] = ["error": "no \(start)"]
+            continue
+        }
+        heard.removeAll()
+        var result: Int32 = 0
+        if how == "click" {
+            click(element)
+        } else {
+            result = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue).rawValue
+        }
+        settle()
+        var entry = now()
+        entry["step"] = "\(how) \(start)"
+        entry["result"] = result
+        entry["heard"] = heard
+        var steps: [[String: Any]] = [entry]
+        for press in presses {
+            heard.removeAll()
+            press_(press)
+            settle()
+            var entry = now()
+            entry["step"] = press
+            entry["heard"] = heard
+            steps.append(entry)
+        }
+        // A menu or a drop-down left open closes before the next.
+        press_("escape")
+        settle()
+        out[name] = ["steps": steps]
+    }
+    return out
+}
+
 var keysReport: [String: Any] = [:]
 var tabsReport: [[String: Any]] = []
 var listReport: [String: Any] = [:]
+var controlsReport: [String: Any] = [:]
 switch mode {
 case "keys": keysReport = keySteps()
 case "tabs": tabsReport = tabSteps()
 case "list": listReport = listSteps()
+case "controls": controlsReport = controlSteps()
 default: surveySteps()
 }
 
@@ -657,7 +741,7 @@ let report: [String: Any] = [
     "own input until": ownInputUntil, "mode": mode,
     "elements": mode == "survey" ? elements : [], "steps": steps, "registered": registered,
     "focused": describe(attribute(app, kAXFocusedUIElementAttribute)),
-    "keys": keysReport, "tabs": tabsReport, "list": listReport,
+    "keys": keysReport, "tabs": tabsReport, "list": listReport, "controls": controlsReport,
 ]
 let data = try! JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted])
 FileHandle.standardOutput.write(data)
