@@ -133,6 +133,33 @@ a_tooltip_waits_its_delay_and_sits_where_placed :: proc(t: ^testing.T) {
 	testing.expect(t, tip[1] >= button[1] + button[3])
 }
 
+@(thread_local)
+tip_builds: int
+
+// A tooltip of elements, made as it first shows (none while the tree
+// builds), its procs given its data; placed as a text tip is.
+@(test)
+a_tooltip_shows_what_its_proc_builds :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	tip_builds = 0
+	name := "Ada Lovelace"
+	card :: proc() -> ui.Node {
+		tip_builds += 1
+		return ui.row({ui.gap(4), ui.text({(cast(^string)context.user_ptr)^}), ui.text({"online"})})
+	}
+	ui.mount(h, ui.column({ui.p(200), ui.button({ui.tooltip(card, &name), ui.tooltip_placement(.Bottom), "Author"})}))
+	testing.expect_value(t, tip_builds, 0)
+	testing.expect(t, ui.hover_over(h, "Author"))
+	ui.wait(h, 700)
+	testing.expect(t, ui.has_text(h, "Ada Lovelace"))
+	testing.expect(t, ui.has_text(h, "online"))
+	testing.expect_value(t, tip_builds, 1)
+	button, _ := ui.headless_bounds(h, "Author", 1)
+	tip, _ := ui.headless_bounds(h, "Ada Lovelace")
+	testing.expect(t, tip[1] >= button[1] + button[3])
+}
+
 @(test)
 an_interactive_tooltip_stays_under_the_pointer :: proc(t: ^testing.T) {
 	h := ui.headless()
@@ -284,6 +311,25 @@ a_context_menu_is_told_where_it_was_asked_for :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(h, "Look up"))
 	testing.expect_value(t, asked_span, 0)
 	testing.expect_value(t, string(asked_text[:asked_len]), "Word")
+}
+
+asked_held: bit_set[ui.Held;u32]
+
+// It's told the keys held: from the keyboard, Shift+F10 with Alt.
+@(test)
+a_context_menu_is_told_the_keys_held :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	asked_held = {}
+	ui.mount(h, ui.column({ui.button({ui.context_menu_span(proc(e: ui.Menu_Event) -> ui.Node {
+			asked_held = e.held
+			return ui.column({ui.menu_item("More" if .Alt in e.held else "Less")})
+		}), "File"})}))
+	testing.expect(t, ui.click(h, "File"))
+	testing.expect(t, ui.press_key(h, "F10", {.Shift, .Alt}))
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "More"))
+	testing.expect(t, .Shift in asked_held && .Alt in asked_held && .Ctrl not_in asked_held)
 }
 
 @(test)

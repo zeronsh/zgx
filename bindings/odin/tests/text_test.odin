@@ -53,6 +53,38 @@ a_paragraph_shows_its_runs_in_order :: proc(t: ^testing.T) {
 	testing.expect(t, ok && under_ok && under[1] > first[1] && first[2] > 100)
 }
 
+// A span's style by a proc: larger while `big` holds.
+span_size_of :: proc(data: rawptr) -> ui.Prop {
+	return ui.text_size(f32(24)) if ui.get((cast(^ui.Bool)data)^) else ui.text_size(f32(12))
+}
+
+@(test)
+a_spans_styles_follow_their_states :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	size := ui.state(12.0)
+	heavy := ui.state(false)
+	big := ui.state(false)
+	ui.mount(h, ui.column({
+		ui.rich({ui.span({"grows", ui.text_size(size)})}),
+		ui.rich({ui.span({"thickens", ui.bold(heavy)})}),
+		ui.rich({ui.span({"by a proc", ui.reactive_style(span_size_of, &big)})}),
+	}))
+	width :: proc(h: ui.Headless, text: string) -> f32 {
+		rect, ok := ui.headless_bounds(h, text)
+		return rect[2] if ok else -1
+	}
+	grows, thickens, by_proc := width(h, "grows"), width(h, "thickens"), width(h, "by a proc")
+	testing.expect(t, grows > 0 && thickens > 0 && by_proc > 0)
+	// Each paragraph made again as its state changes: wider.
+	ui.set(size, 24.0)
+	ui.set(heavy, true)
+	ui.set(big, true)
+	testing.expectf(t, width(h, "grows") > grows * 1.5, "size: %v then %v", grows, width(h, "grows"))
+	testing.expectf(t, width(h, "thickens") > thickens, "bold: %v then %v", thickens, width(h, "thickens"))
+	testing.expectf(t, width(h, "by a proc") > by_proc * 1.5, "proc: %v then %v", by_proc, width(h, "by a proc"))
+}
+
 Rows :: struct {
 	names: []string,
 }
@@ -69,6 +101,8 @@ selection_props_mount :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
 	rows := Rows{{"one", "two"}}
+	wash := ui.state(int(-1))
+	defer ui.release_state(wash)
 	ui.mount(h, ui.column({
 		ui.selectable(),
 		ui.selection_color(ui.rgba(0x3b82f640)),
@@ -77,10 +111,15 @@ selection_props_mount :: proc(t: ^testing.T) {
 		ui.row_text(row_name, &rows),
 		ui.text({"pick me"}),
 		ui.column({ui.selectable(false), ui.selection_color(.Accent), ui.text({"not me"})}),
+		// Followed: 0xRRGGBBAA, below 0 the theme's.
+		ui.column({ui.selection_color(wash), ui.selected_text_color(wash), ui.text({"followed"})}),
 		ui.list({count = 2, height = 20, offset = ui.scroll(0), row = named_row, data = &rows}, {ui.h(100), ui.row_text(row_name, &rows)}),
 	}))
 	testing.expect(t, ui.has_text(h, "pick me") && ui.has_text(h, "not me"))
 	testing.expect(t, ui.has_text(h, "two"))
+	ui.set(wash, 0x3b82f640)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "followed"))
 }
 
 @(test)
@@ -481,4 +520,40 @@ a_link_asks_the_guards_over_it :: proc(t: ^testing.T) {
 		testing.expect_value(t, links_asked[0], "outer https://example.com/open")
 		testing.expect_value(t, links_asked[1], "inner https://example.com/inner")
 	}
+}
+
+@(test)
+a_selections_look_and_language_follow_states :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	wash := ui.state(0x3b82f640)
+	ink := ui.state(-1)
+	corner := ui.state(f64(2))
+	language := ui.state("zh-TW")
+	ui.mount(h, ui.column({
+		ui.selectable(),
+		ui.selection_color(wash),
+		ui.selected_text_color(ink),
+		ui.selection_radius(corner),
+		ui.lang(language),
+		ui.text({"pick me"}),
+		ui.text({"and me"}),
+	}))
+	look, ok := ui.text_look(h, "pick me")
+	testing.expect(t, ok && look.lang == "zh-TW" && !look.highlighted)
+	testing.expect(t, ui.drag_to(h, "pick me", "and me"))
+	look, _ = ui.text_look(h, "pick me")
+	testing.expect(t, look.highlighted)
+	testing.expect_value(t, look.color, ui.rgba(0x3b82f640))
+	testing.expect_value(t, look.text_color, ui.Rgba{})
+	testing.expect_value(t, look.radius, 2)
+	ui.set(wash, 0xfde68aff)
+	ui.set(ink, 0x18181bff)
+	ui.set(corner, 0)
+	ui.set(language, "ja")
+	look, _ = ui.text_look(h, "pick me")
+	testing.expect_value(t, look.color, ui.rgba(0xfde68aff))
+	testing.expect_value(t, look.text_color, ui.rgba(0x18181bff))
+	testing.expect_value(t, look.radius, 0)
+	testing.expect_value(t, look.lang, "ja")
 }

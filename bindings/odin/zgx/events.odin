@@ -377,12 +377,36 @@ zoomable :: proc(zoom: Num) -> Prop {return {prop = in_events(EXTRA_ZOOMABLE), t
 // click: `text` the clipboard's (`has_text` false where it holds none, as
 // with an image), lent for the call. True takes it: nothing goes in (a
 // composer making a pasted picture an attachment).
-on_paste :: proc {on_paste_plain, on_paste_data}
+on_paste :: proc {on_paste_plain, on_paste_data, on_paste_event, on_paste_event_data}
 on_paste_plain :: proc(f: proc(text: string, has_text: bool) -> bool) -> Prop {
 	return drag_prop(in_events(EXTRA_ON_PASTE), rawptr(call_paste), rawptr(f))
 }
 on_paste_data :: proc(f: proc(text: string, has_text: bool, data: ^$T) -> bool, data: ^T) -> Prop {
 	return drag_prop(in_events(EXTRA_ON_PASTE), rawptr(call_paste_data), rawptr(f), data)
+}
+// A paste as Luau's `on_paste` hears it: the clipboard's text (`has_text`
+// false where it holds none, as with a picture) and the files on it (a
+// file manager's copy), read only for a handler taking a `Paste`.
+Paste :: struct {
+	text:     string,
+	has_text: bool,
+	files:    []File,
+}
+on_paste_event :: proc(f: proc(e: Paste) -> bool) -> Prop {
+	return drag_prop(in_events(EXTRA_ON_PASTE), rawptr(call_paste_event), rawptr(f))
+}
+on_paste_event_data :: proc(f: proc(e: Paste, data: ^$T) -> bool, data: ^T) -> Prop {
+	return drag_prop(in_events(EXTRA_ON_PASTE), rawptr(call_paste_event_data), rawptr(f), data)
+}
+@(private)
+call_paste_event :: proc "c" (data, _: rawptr, text: [^]u8, n: uint, has_text: bool) -> bool {
+	context = handler_context
+	return (cast(proc(_: Paste) -> bool)data)({string(text[:n]), has_text, clipboard_files(context.temp_allocator)})
+}
+@(private)
+call_paste_event_data :: proc "c" (data, user: rawptr, text: [^]u8, n: uint, has_text: bool) -> bool {
+	context = handler_context
+	return (cast(proc(_: Paste, _: rawptr) -> bool)data)({string(text[:n]), has_text, clipboard_files(context.temp_allocator)}, user)
 }
 @(private)
 call_paste :: proc "c" (data, _: rawptr, text: [^]u8, n: uint, has_text: bool) -> bool {
@@ -481,8 +505,6 @@ Drag :: struct {
 }
 @(private)
 Raw_Drag :: Drag
-@(private)
-Raw_Str_Array :: [^]Raw_Str
 
 @(private)
 drag_prop :: proc(prop: u16, trampoline: rawptr, f: rawptr, data: rawptr = nil) -> Prop {
@@ -538,13 +560,11 @@ call_payload_end :: proc "c" (data, _: rawptr, payload: u64, at: ^Raw_Drag) -> b
 	return true
 }
 @(private)
-call_files :: proc "c" (data, _: rawptr, paths: Raw_Str_Array, count: uint, at: ^Raw_Drag) -> bool {
+call_files :: proc "c" (data, _: rawptr, files: [^]Raw_File, count: uint, at: ^Raw_Drag) -> bool {
 	context = handler_context
-	picked := make([]string, count, context.temp_allocator)
-	for i in 0 ..< int(count) {
-		picked[i] = string(paths[i].at[:paths[i].len])
-	}
-	(cast(proc(_: []string, _: Drag))data)(picked, at^)
+	dropped := make([]File, count, context.temp_allocator)
+	for &f, i in dropped {f = file_of(files[i])}
+	(cast(proc(_: []File, _: Drag))data)(dropped, at^)
 	return true
 }
 
@@ -618,8 +638,9 @@ on_drop_data :: proc(f: proc(payload: u64, at: Drag, data: rawptr), data: rawptr
 // Spring-loading: a drag it takes rested on it (or Space was pressed):
 // open what it stands for; false says it didn't.
 on_drag_spring :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_prop(in_events(EXTRA_ON_DRAG_SPRING), rawptr(call_payload_bool), rawptr(f))}
-// Files from another app dropped on it: their paths, lent for the call.
-on_file_drop :: proc(f: proc(paths: []string, at: Drag)) -> Prop {return drag_prop(in_events(EXTRA_ON_FILE_DROP), rawptr(call_files), rawptr(f))}
+// Files from another app dropped on it (a file manager's drag): each its
+// path, name, size and media type, lent for the call.
+on_file_drop :: proc(f: proc(files: []File, at: Drag)) -> Prop {return drag_prop(in_events(EXTRA_ON_FILE_DROP), rawptr(call_files), rawptr(f))}
 // Files from another app came over it (`.On` held) or left.
 on_file_hover :: proc {on_file_hover_plain, on_file_hover_data}
 on_file_hover_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(in_events(EXTRA_ON_FILE_HOVER), h)}

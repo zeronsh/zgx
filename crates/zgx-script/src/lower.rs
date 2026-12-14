@@ -10369,6 +10369,12 @@ fn context_menu_items(
         t.set("y", e.y)?;
         t.set("local_x", e.local_x)?;
         t.set("local_y", e.local_y)?;
+        let keys = e.modifiers;
+        t.set("shift", keys.shift)?;
+        t.set("ctrl", keys.control)?;
+        t.set("alt", keys.alt)?;
+        t.set("meta", keys.meta)?;
+        t.set("cmd", keys.primary_shortcut())?;
         if let Some(span) = span {
             let run = vm.lua.create_table()?;
             run.set("index", span.index + 1)?;

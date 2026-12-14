@@ -13,7 +13,8 @@
 //! area's own, so it grows without touching another's.
 use super::{Area, Made, first_extra, first_kind};
 use crate::native::{
-    Callback, Called, RawNode, RawProp, RawTree, RowFn, Tree, called, held, lit, str_of, tag, token,
+    Callback, Called, Followed, RawNode, RawProp, RawTree, RowFn, StyleFn, Tree, called, held, lit,
+    str_of, tag, token,
 };
 use crate::node::{Lit, Prop};
 use std::{ffi::c_void, rc::Rc, sync::Arc};
@@ -112,11 +113,14 @@ pub mod extra {
     pub const FONT_NAME: u16 = AT + 10;
     /// Its text selectable (`tag::BOOL`), or kept out of a selection.
     pub const SELECTABLE: u16 = AT + 11;
-    /// The highlight behind its selected text: a colour or a token (`word`).
+    /// The highlight behind its selected text: a colour or a token
+    /// (`word`), or followed: `tag::STATE_INT`, its value the colour's
+    /// `0xRRGGBBAA`, below 0 the theme's.
     pub const SELECTION_COLOR: u16 = AT + 12;
-    /// Its selected text's colour: a colour or a token (`word`).
+    /// Its selected text's colour: as `SELECTION_COLOR`.
     pub const SELECTED_TEXT_COLOR: u16 = AT + 13;
-    /// Its selection highlight's corner radius in points.
+    /// Its selection highlight's corner radius in points, or followed:
+    /// `tag::STATE_NUM` or `tag::STATE_F32`.
     pub const SELECTION_RADIUS: u16 = AT + 14;
     /// A virtual list's row text for copying (a [`super::RowTextFn`]).
     pub const ROW_TEXT: u16 = AT + 15;
@@ -439,8 +443,8 @@ enum Num {
     Token(TokenId),
 }
 impl Num {
-    fn of(p: &RawProp) -> Option<Self> {
-        match lit(p)? {
+    fn of(lit: &Lit) -> Option<Self> {
+        match *lit {
             Lit::Num(n) => Some(Num::Value(n)),
             Lit::Token(t) => Some(Num::Token(t)),
             _ => None,
@@ -456,8 +460,8 @@ impl Num {
         }
     }
 }
-fn color(p: &RawProp) -> Option<Themed<Color>> {
-    match lit(p)? {
+fn color(lit: &Lit) -> Option<Themed<Color>> {
+    match *lit {
         Lit::Color(c) => Some(Themed::Value(c)),
         Lit::Token(t) => Some(Themed::Token(t)),
         _ => None,
@@ -490,6 +494,7 @@ fn on(p: &RawProp) -> bool {
 }
 
 /// A font named, or a theme's.
+#[derive(Clone)]
 enum Font {
     Family(FontFamily),
     Token(TokenId),
@@ -525,6 +530,9 @@ struct Run {
     icon: Option<SpanIcon>,
     click: Option<Called<Callback>>,
     menu: Option<Called<RowFn>>,
+    /// Its styles given as states or procs (`ui.color(shade)`), read as
+    /// its paragraph is made, so the paragraph follows them.
+    followed: Vec<Followed>,
 }
 impl Run {
     /// # Safety
@@ -587,32 +595,21 @@ impl Run {
                 }
                 // SAFETY: the caller's.
                 extra::ICON if p.tag == tag::STR => run.icon = unsafe { icon(p) },
+                crate::native::extra::FOLLOW if p.tag == tag::FN && p.a != 0 => {
+                    // SAFETY: a function of this type, the caller's.
+                    let f = unsafe { std::mem::transmute::<usize, StyleFn>(p.a as usize) };
+                    run.followed.push(Followed::Given(called(f, p)));
+                }
                 prop => {
                     let Some(prop) = Prop::ALL.get(prop as usize) else {
                         continue;
                     };
-                    match prop {
-                        Prop::TextColor => run.color = color(p),
-                        Prop::Bg => run.bg = color(p),
-                        Prop::TextSize => run.size = Num::of(p),
-                        Prop::Weight => run.weight = Num::of(p),
-                        Prop::LineHeight => run.line_height = Num::of(p),
-                        Prop::Rounded => run.radius = Num::of(p),
-                        Prop::P => run.padding = [Num::of(p), Num::of(p), None],
-                        Prop::Px => run.padding[0] = Num::of(p),
-                        Prop::Py => run.padding[1] = Num::of(p),
-                        Prop::Pe => run.padding[2] = Num::of(p),
-                        Prop::Bold => run.bold = on(p),
-                        Prop::Italic => run.italic = on(p),
-                        Prop::Underline => run.underline = Some(on(p)),
-                        Prop::UnderlineOffset => run.underline_offset = number(p),
-                        Prop::Font => {
-                            if let Some(Lit::Token(t)) = lit(p) {
-                                run.font = Some(Font::Token(t));
-                            }
-                        }
-                        _ => {}
+                    // SAFETY: the caller's.
+                    if let Some(state) = unsafe { Followed::of(*prop, p) } {
+                        run.followed.push(state);
+                        continue;
                     }
+                    run.set(*prop, p);
                 }
             }
         }
@@ -625,6 +622,69 @@ impl Run {
         run
     }
 
+    /// Style `prop` as `p` gives it.
+    fn set(&mut self, prop: Prop, p: &RawProp) {
+        match lit(p) {
+            Some(lit) => self.set_lit(prop, lit),
+            None => self.unset(prop),
+        }
+    }
+
+    /// Style `prop` unset: a followed one's, before its value now.
+    fn unset(&mut self, prop: Prop) {
+        match prop {
+            Prop::TextColor => self.color = None,
+            Prop::Bg => self.bg = None,
+            Prop::TextSize => self.size = None,
+            Prop::Weight => self.weight = None,
+            Prop::LineHeight => self.line_height = None,
+            Prop::Rounded => self.radius = None,
+            Prop::P => self.padding = [None, None, self.padding[2]],
+            Prop::Px => self.padding[0] = None,
+            Prop::Py => self.padding[1] = None,
+            Prop::Pe => self.padding[2] = None,
+            Prop::Bold => self.bold = false,
+            Prop::Italic => self.italic = false,
+            Prop::Underline => self.underline = None,
+            Prop::UnderlineOffset => self.underline_offset = None,
+            Prop::Font => self.font = None,
+            _ => {}
+        }
+    }
+
+    /// Style `prop` as `lit`.
+    fn set_lit(&mut self, prop: Prop, lit: Lit) {
+        let num = Num::of;
+        let on = matches!(lit, Lit::Bool(true));
+        match prop {
+            Prop::TextColor => self.color = color(&lit),
+            Prop::Bg => self.bg = color(&lit),
+            Prop::TextSize => self.size = num(&lit),
+            Prop::Weight => self.weight = num(&lit),
+            Prop::LineHeight => self.line_height = num(&lit),
+            Prop::Rounded => self.radius = num(&lit),
+            Prop::P => self.padding = [num(&lit), num(&lit), None],
+            Prop::Px => self.padding[0] = num(&lit),
+            Prop::Py => self.padding[1] = num(&lit),
+            Prop::Pe => self.padding[2] = num(&lit),
+            Prop::Bold => self.bold = on,
+            Prop::Italic => self.italic = on,
+            Prop::Underline => self.underline = Some(on),
+            Prop::UnderlineOffset => {
+                self.underline_offset = match lit {
+                    Lit::Num(n) => Some(n),
+                    _ => None,
+                }
+            }
+            Prop::Font => {
+                if let Lit::Token(t) = lit {
+                    self.font = Some(Font::Token(t));
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Whether it reads a theme's number or font.
     fn themed(&self) -> bool {
         let token = |n: &Option<Num>| matches!(n, Some(Num::Token(_)));
@@ -633,6 +693,8 @@ impl Run {
             .chain(&self.padding)
             .any(token)
             || matches!(self.font, Some(Font::Token(_)))
+            // A proc's may give a token.
+            || self.followed.iter().any(|f| matches!(f, Followed::Given(_)))
     }
 
     fn decoration(&self) -> Decoration {
@@ -666,31 +728,71 @@ impl Run {
         out
     }
 
-    /// Its span now, its tokens' numbers and fonts `theme`'s.
+    /// Its span now, its tokens' numbers and fonts `theme`'s, its followed
+    /// styles' values read (tracked) where it has any.
     fn span(&self, theme: Option<&ThemeScope>) -> TextSpan {
+        if self.followed.is_empty() {
+            return self.span_as(self, theme);
+        }
+        let mut look = self.look();
+        for f in &self.followed {
+            if let Some(prop) = f.prop() {
+                look.unset(prop);
+            }
+            if let Some((prop, lit)) = f.now() {
+                look.set_lit(prop, lit);
+            }
+        }
+        self.span_as(&look, theme)
+    }
+
+    /// Its styles alone, to set its followed ones' values on.
+    fn look(&self) -> Run {
+        Run {
+            color: self.color,
+            bg: self.bg,
+            size: self.size,
+            weight: self.weight,
+            line_height: self.line_height,
+            padding: self.padding,
+            radius: self.radius,
+            font: self.font.clone(),
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
+            underline_offset: self.underline_offset,
+            underline_style: self.underline_style,
+            underline_color: self.underline_color,
+            underline_thickness: self.underline_thickness,
+            ..Run::default()
+        }
+    }
+
+    /// Its span, styled as `look` is.
+    fn span_as(&self, look: &Run, theme: Option<&ThemeScope>) -> TextSpan {
         let num = |n: Option<Num>| n.and_then(|n| n.get(theme));
         let mut out = zgx::compose::text_span(self.text());
-        if let Some(c) = self.color {
+        if let Some(c) = look.color {
             out = out.text_color(c);
         }
-        if let Some(c) = self.bg {
+        if let Some(c) = look.bg {
             out = out.background(c);
         }
-        if let Some(s) = num(self.size) {
+        if let Some(s) = num(look.size) {
             out = out.text_size(s);
         }
-        match (num(self.weight), self.bold) {
+        match (num(look.weight), look.bold) {
             (Some(w), _) => out = out.font_weight(w as u16),
             (None, true) => out = out.font_weight(700),
             _ => {}
         }
-        if self.italic {
+        if look.italic {
             out = out.italic(true);
         }
-        if let Some(h) = num(self.line_height) {
+        if let Some(h) = num(look.line_height) {
             out = out.line_height(h);
         }
-        match &self.font {
+        match &look.font {
             Some(Font::Family(f)) => out = out.font_family(f.clone()),
             Some(Font::Token(t)) => {
                 if let Some(TokenValue::Font(f)) = theme.map(|theme| theme.get(*t)) {
@@ -702,26 +804,26 @@ impl Run {
         if let Some(lang) = &self.lang {
             out = out.lang(&**lang);
         }
-        let decorated = self.underline_style.is_some()
-            || self.underline_color.is_some()
-            || self.underline_thickness.is_some();
-        if self.underline == Some(true) || (decorated && self.underline != Some(false)) {
-            out = out.underline(self.decoration());
+        let decorated = look.underline_style.is_some()
+            || look.underline_color.is_some()
+            || look.underline_thickness.is_some();
+        if look.underline == Some(true) || (decorated && look.underline != Some(false)) {
+            out = out.underline(look.decoration());
         }
-        if let Some(c) = self.underline_color {
+        if let Some(c) = look.underline_color {
             out = out.underline_color(c);
         }
         if self.strike {
             out = out.strikethrough(Default::default());
         }
-        let [across, down, end] = self.padding.map(num);
+        let [across, down, end] = look.padding.map(num);
         if across.is_some() || down.is_some() {
             out = out.padding(across.unwrap_or(0.), down.unwrap_or(0.));
         }
         if let Some(end) = end {
             out = out.padding_end(end);
         }
-        if let Some(r) = num(self.radius).filter(|r| *r > 0.) {
+        if let Some(r) = num(look.radius).filter(|r| *r > 0.) {
             out = out.radius(r);
         }
         if self.boxed {
@@ -803,12 +905,19 @@ unsafe fn icon(p: &RawProp) -> Option<SpanIcon> {
     })
 }
 
+/// A selection colour read where its view is: the theme's, or a state's
+/// `0xRRGGBBAA` (below 0, the theme's own), followed.
+enum Hue {
+    Token(TokenId),
+    State(Signal<i64>),
+}
+
 /// `view` given this area's properties among its node's (`own`).
 ///
 /// # Safety
 /// As [`crate::native::build`]'s.
 pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
-    let mut tokens: Vec<(u16, TokenId)> = Vec::new();
+    let mut tokens: Vec<(u16, Hue)> = Vec::new();
     for p in own {
         match p.prop {
             extra::SELECTABLE => view = view.selectable(on(p)),
@@ -826,6 +935,15 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 view = link_guarded(view, f, data, user);
             }
+            // Following a state (SAFETY, each: the caller's live state).
+            extra::SELECTION_RADIUS if p.tag == tag::STATE_NUM && p.a != 0 => {
+                let r = unsafe { crate::native::held::<f64>(p.a) };
+                view = view.selection_radius_when(move || r.get() as f32);
+            }
+            extra::SELECTION_RADIUS if p.tag == tag::STATE_F32 && p.a != 0 => {
+                let r = unsafe { crate::native::held::<f32>(p.a) };
+                view = view.selection_radius_when(move || r.get());
+            }
             extra::SELECTION_RADIUS => {
                 if let Some(r) = number(p) {
                     view = view.selection_radius(r);
@@ -836,7 +954,11 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
                     view = view.selection_color(c)
                 }
                 Some(Themed::Value(c)) => view = view.selected_text_color(c),
-                Some(Themed::Token(t)) => tokens.push((p.prop, t)),
+                Some(Themed::Token(t)) => tokens.push((p.prop, Hue::Token(t))),
+                // SAFETY: the caller's.
+                None if p.tag == tag::STATE_INT && p.a != 0 => {
+                    tokens.push((p.prop, Hue::State(unsafe { held(p.a) })));
+                }
                 None => {}
             },
             // A virtual list's alone (a list with no offset is a column).
@@ -865,9 +987,25 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
     let mut view = Some(view);
     component(move |cx| {
         let mut view = view.take().unwrap_or_else(zgx::compose::div);
-        for &(prop, t) in &tokens {
+        for (prop, hue) in tokens {
             let theme = cx.theme();
-            let color = move || theme.get(t).color().unwrap_or(Color(0, 0, 0, 0));
+            let color = move || {
+                let t = match &hue {
+                    Hue::Token(t) => *t,
+                    Hue::State(s) => {
+                        let n = s.get();
+                        if n >= 0 {
+                            let [r, g, b, a] = (n as u32).to_be_bytes();
+                            return Color(r, g, b, a);
+                        }
+                        match prop {
+                            extra::SELECTION_COLOR => zgx::theme::tok::SELECTION.into(),
+                            _ => zgx::theme::tok::SELECTION_TEXT.into(),
+                        }
+                    }
+                };
+                theme.get(t).color().unwrap_or(Color(0, 0, 0, 0))
+            };
             view = match prop {
                 extra::SELECTION_COLOR => view.selection_color_when(color),
                 _ => view.selected_text_color_when(color),

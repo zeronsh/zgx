@@ -7,8 +7,8 @@
 //! area's own, so it grows without touching another's.
 use super::{Area, Made, first_extra, first_kind};
 use crate::native::{
-    Called, KeyedRowFn, KeysFn, RawNode, RawProp, RawTree, RowFn, Tree, build_row, called, held,
-    str_of, tag,
+    Called, KeyedRowFn, KeysFn, RawNode, RawProp, RawTree, RowFn, StyleFn, Tree, build_row, called,
+    held, str_of, tag,
 };
 use crate::{
     lower::apply as style,
@@ -176,7 +176,9 @@ pub mod extra {
     /// An interactive scrollbar over its edge (a boolean).
     pub const SCROLL_BAR: u16 = AT + 5;
     /// Kept clear as what it holds scrolls into view: points on every side
-    /// (a number).
+    /// (a number or a number state), by side (`tag::CORNERS`: top, right,
+    /// bottom, left), or a function giving either, followed (`tag::FN`, a
+    /// [`StyleFn`](crate::native::StyleFn)).
     pub const SCROLL_PADDING: u16 = AT + 6;
     /// The sized pane's size, both ways: a 32-bit number state.
     pub const SPLIT_SIZE: u16 = AT + 7;
@@ -407,12 +409,9 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
                 view = view.scrollbar(on(p));
             }
             extra::SCROLL_PADDING if super::is_list(&view, kind) => {
-                if let Some(all) = number(p) {
-                    view = view.scroll_padding(Insets::all(all));
-                } else if p.tag == tag::STATE_NUM && p.a != 0 {
-                    // SAFETY: the caller's.
-                    let all = unsafe { held::<f64>(p.a) };
-                    view = view.scroll_padding_with(move || Insets::all(all.get() as f32));
+                // SAFETY: the caller's.
+                if let Some(padding) = unsafe { padding_of(p) } {
+                    view = padding.on(view);
                 }
             }
             extra::QUERY => {
@@ -515,7 +514,7 @@ unsafe fn scroll_of(horizontal: bool, own: &[RawProp]) -> View {
     let mut offset = None;
     let (mut follow, mut contain, mut across, mut paging, mut bar) =
         (false, false, false, false, false);
-    let (mut padding, mut followed) = (None, None);
+    let mut padding = None;
     for p in own {
         match p.prop {
             // SAFETY: the caller's.
@@ -527,11 +526,8 @@ unsafe fn scroll_of(horizontal: bool, own: &[RawProp]) -> View {
             extra::SCROLL_WHEEL_ACROSS => across = on(p),
             extra::SCROLL_PAGING => paging = on(p),
             extra::SCROLL_BAR => bar = on(p),
-            extra::SCROLL_PADDING if p.tag == tag::NUM => padding = number(p),
             // SAFETY: the caller's.
-            extra::SCROLL_PADDING if p.tag == tag::STATE_NUM && p.a != 0 => {
-                followed = Some(unsafe { held::<f64>(p.a) })
-            }
+            extra::SCROLL_PADDING => padding = unsafe { padding_of(p) }.or(padding),
             _ => {}
         }
     }
@@ -557,13 +553,75 @@ unsafe fn scroll_of(horizontal: bool, own: &[RawProp]) -> View {
     if bar {
         view = view.scrollbar(true);
     }
-    if let Some(all) = padding {
-        view = view.scroll_padding(Insets::all(all));
-    }
-    if let Some(all) = followed {
-        view = view.scroll_padding_with(move || Insets::all(all.get() as f32));
+    if let Some(padding) = padding {
+        view = padding.on(view);
     }
     view
+}
+
+/// What a scroll view keeps clear (`extra::SCROLL_PADDING`).
+enum Padding {
+    Fixed(Insets),
+    /// A number state, on every side.
+    All(Signal<f64>),
+    /// A function giving it (a style function's `tag::NUM` or
+    /// `tag::CORNERS`), asked again as what it reads changes.
+    Given(Called<StyleFn>),
+}
+
+/// Points on every side (`tag::NUM`), by side (`tag::CORNERS`: top, right,
+/// bottom, left), a number state followed (`tag::STATE_NUM`), or a
+/// [`StyleFn`] followed (`tag::FN`).
+///
+/// # Safety
+/// The caller's: a state or function of its tag.
+unsafe fn padding_of(p: &RawProp) -> Option<Padding> {
+    match p.tag {
+        tag::STATE_NUM if p.a != 0 => Some(Padding::All(unsafe { held::<f64>(p.a) })),
+        tag::FN if p.a != 0 => {
+            // SAFETY: a function of this type, the caller's.
+            let f = unsafe { std::mem::transmute::<usize, StyleFn>(p.a as usize) };
+            Some(Padding::Given(called(f, p)))
+        }
+        _ => insets(p).map(Padding::Fixed),
+    }
+}
+
+fn insets(p: &RawProp) -> Option<Insets> {
+    let half = |w: u64, high: bool| f32::from_bits(if high { (w >> 32) as u32 } else { w as u32 });
+    match p.tag {
+        tag::NUM => Some(Insets::all(f64::from_bits(p.a) as f32)),
+        tag::CORNERS => Some(Insets {
+            top: half(p.a, false),
+            right: half(p.a, true),
+            bottom: half(p.b, false),
+            left: half(p.b, true),
+        }),
+        _ => None,
+    }
+}
+
+impl Padding {
+    fn on(self, view: View) -> View {
+        match self {
+            Self::Fixed(insets) => view.scroll_padding(insets),
+            Self::All(all) => view.scroll_padding_with(move || Insets::all(all.get() as f32)),
+            Self::Given((f, data, user)) => view.scroll_padding_with(move || {
+                let mut out = RawProp {
+                    prop: u16::MAX,
+                    tag: 0,
+                    slot: 0,
+                    word: 0,
+                    a: 0,
+                    b: 0,
+                    c: 0,
+                };
+                // SAFETY: the caller's: live as long as the view.
+                unsafe { f(data, user, &mut out) };
+                insets(&out).unwrap_or_default()
+            }),
+        }
+    }
 }
 
 /// # Safety
@@ -638,15 +696,30 @@ unsafe fn split_of<const COMPOSED: bool>(
     split(size, options, first, second)
 }
 
+/// Whether a `show` shows `then` (its data and its user's word).
+type WhenFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void) -> bool;
+
 /// # Safety
 /// As [`crate::native::build`]'s.
 unsafe fn show_of(own: &[RawProp]) -> View {
+    /// What decides, as it reads: a state, or a function (Luau's
+    /// `ui.show(function() … end, …)`) read as Rust's closure is, with no
+    /// state of its own made for it.
+    enum When {
+        State(Signal<bool>),
+        Fn(Called<WhenFn>),
+    }
     let (mut when, mut then, mut otherwise) = (None, None, None);
     for p in own {
         match p.prop {
             // SAFETY: the caller's.
             extra::SHOW_WHEN if p.tag == tag::STATE_BOOL => {
-                when = Some(unsafe { held::<bool>(p.a) })
+                when = Some(When::State(unsafe { held::<bool>(p.a) }))
+            }
+            extra::SHOW_WHEN if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f = unsafe { std::mem::transmute::<usize, WhenFn>(p.a as usize) };
+                when = Some(When::Fn(called(f, p)));
             }
             extra::SHOW_THEN => then = row_fn(p),
             extra::SHOW_OTHERWISE => otherwise = row_fn(p),
@@ -657,7 +730,11 @@ unsafe fn show_of(own: &[RawProp]) -> View {
         return div().hidden();
     };
     switch_or_none(
-        move || when.get(),
+        move || match &when {
+            When::State(when) => when.get(),
+            // SAFETY: the caller's: it lives as long as the view.
+            When::Fn((f, data, user)) => unsafe { f(*data, *user) },
+        },
         // SAFETY: the caller's: the functions live as long as the view.
         move |shown, cx| match (shown, then, otherwise) {
             (true, Some(f), _) => Some(unsafe { row_view(cx, f, 1) }),

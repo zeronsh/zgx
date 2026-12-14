@@ -133,8 +133,19 @@ menu_radio :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_RADIO
 // A menu item's keys, shown beside it ("cmd+shift+z").
 shortcut :: proc(keys: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_SHORTCUT), keys))}
 
-// Text shown as the pointer rests on it (any element).
-tooltip :: proc(text: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_TOOLTIP), text))}
+// Shown as the pointer rests on it (any element): text in the theme's
+// tooltip look, or what `build` returns, made as it first shows (its
+// procs run with `context.user_ptr` set to `data`), as Luau's
+// `tooltip = ui.row { … }`. A built tip is the app's to name to assistive
+// technology (`ui.description`); a text tip describes it.
+tooltip :: proc {
+	tooltip_text,
+	tooltip_view,
+}
+tooltip_text :: proc(text: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_TOOLTIP), text))}
+tooltip_view :: proc(build: proc() -> Node, data: rawptr = nil) -> Prop {
+	return {prop = in_overlays(EXTRA_TOOLTIP), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(build))), c = u64(uintptr(data))}
+}
 // The menu a secondary click on it opens (any element): `items` returns an
 // element whose children are the menu's items, made as it opens, with
 // `context.user_ptr` set to `data` if given (which row, of many sharing
@@ -151,6 +162,8 @@ context_menu_below :: proc(on := true) -> Prop {return area_flag(in_overlays(EXT
 // text; -1 off its runs), so one menu serves every run and link in it.
 Menu_Event :: struct {
 	x, y, local_x, local_y: f32,
+	// The keys held as it was asked for (more in it with Option held).
+	held:                   bit_set[Held;u32],
 	span:                   int,
 	href, text:             string,
 }
@@ -163,10 +176,10 @@ context_menu_span :: proc(items: proc(e: Menu_Event) -> Node, data: rawptr = nil
 @(private, thread_local)
 menu_asked: Menu_Event
 @(private)
-call_span_menu :: proc "c" (data, user: rawptr, at: ^[4]f32, span: i64, href: [^]u8, href_len: uint, text: [^]u8, text_len: uint, out: ^Raw_Tree) {
+call_span_menu :: proc "c" (data, user: rawptr, at: ^[4]f32, held: u32, span: i64, href: [^]u8, href_len: uint, text: [^]u8, text_len: uint, out: ^Raw_Tree) {
 	context = handler_context
 	context.user_ptr = user if user != nil else context.user_ptr
-	menu_asked = {at[0], at[1], at[2], at[3], int(span), string(href[:href_len]), string(text[:text_len])}
+	menu_asked = {at[0], at[1], at[2], at[3], transmute(bit_set[Held;u32])held, int(span), string(href[:href_len]), string(text[:text_len])}
 	row_tree(proc(r: Row) -> Node {return (cast(proc(e: Menu_Event) -> Node)r.data)(menu_asked)}, {data = data}, out)
 }
 

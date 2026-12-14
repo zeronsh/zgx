@@ -7194,6 +7194,43 @@ fn a_pointer_event_says_where_and_the_keys_held() {
     );
 }
 
+/// A context menu's function is told the keys held as it was asked for, as
+/// `PointerEvent` says.
+#[test]
+fn a_context_menu_is_told_the_keys_held() {
+    let mut h = Harness::inline(
+        r##"local said = ui.state("said", "")
+        return ui.column { w = 400, h = 300,
+            ui.text { id = "said", said },
+            ui.div { id = "page", w = 400, h = 260,
+                context_menu = function(e)
+                    said:set(string.format("%s %s %s %s", tostring(e.shift), tostring(e.ctrl),
+                        tostring(e.alt), tostring(e.meta)))
+                    return { ui.menu_item { "Copy", id = "copy" } }
+                end,
+            },
+        }"##,
+    );
+    h.settle();
+    let button = zgx::input::PointerButton::Secondary;
+    let held = zgx::input::Modifiers {
+        alt: true,
+        shift: true,
+        ..Default::default()
+    };
+    let (x, y) = (100., 120.);
+    for event in [
+        zgx::input::InputEvent::PointerDown { x, y, button },
+        zgx::input::InputEvent::PointerUp { x, y, button },
+    ] {
+        h.ui.input.dispatch_with_modifiers(&h.ui.scene, event, held);
+    }
+    h.settle();
+    assert!(h.find("copy").is_some(), "the menu shows");
+    assert_eq!(h.text("said"), "true false true false");
+    assert_eq!(h.error(), None);
+}
+
 /// `context_menu_open = state` on a node with a context menu: true as its
 /// menu opens, false as Escape closes it.
 #[test]

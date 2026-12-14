@@ -15,7 +15,8 @@
 //! area's own, so it grows without touching another's.
 use super::{Area, Made, first_extra, first_kind};
 use crate::native::{
-    Called, RawNode, RawProp, RawTree, RowFn, Tree, build_row, called, held, str_of, tag, token,
+    Called, RawNode, RawProp, RawTree, RowFn, StyleFn, Tree, build_row, called, held, str_of, tag,
+    token,
 };
 use std::{
     cell::RefCell,
@@ -26,7 +27,7 @@ use std::{
 };
 use zgx::{
     canvas::Canvas,
-    compose::{View, canvas, component, image_signal, svg_signal, switch},
+    compose::{View, canvas, component, image_signal, svg, svg_signal, switch},
     decoration::{Corners, FillShader, ShaderUniforms},
     image::ImageData,
     reactive::Signal,
@@ -130,8 +131,9 @@ pub mod extra {
     /// centre: `a, b` in `a`, `c, d` in `b`, `e, f` in `c` (two `f32`s
     /// each, the first low).
     pub const TRANSFORM: u16 = AT + 6;
-    /// An SVG's or a glass's colour: a colour or a token; for an SVG, a
-    /// boolean true for the text's colour (`"currentColor"`).
+    /// An SVG's or a glass's colour: a colour or a token, or followed
+    /// (`tag::STATE_INT`, its value `0xRRGGBBAA`, below 0 none); for an
+    /// SVG, a boolean true for the text's colour (`"currentColor"`).
     pub const TINT: u16 = AT + 7;
     /// A canvas's drawing: a [`super::DrawFn`].
     pub const DRAW: u16 = AT + 8;
@@ -147,7 +149,8 @@ pub mod extra {
     /// A glass's corners' radius: a number, or a 32-bit number state.
     pub const RADIUS: u16 = AT + 12;
     /// A glass's corners each: top left and right in `a`, bottom right and
-    /// left in `b`.
+    /// left in `b`; or followed, a [`StyleFn`](crate::native::StyleFn)
+    /// giving them so (`tag::FN`).
     pub const CORNERS: u16 = AT + 13;
     /// Its content shown through a bitmap's alpha: the bitmap's handle in
     /// `a`, its size in points in `b` (0: its pixels'), where it is in `c`
@@ -294,6 +297,34 @@ fn color_of(p: &RawProp) -> Color {
     let [r, g, b, a] = p.word.to_be_bytes();
     Color(r, g, b, a)
 }
+/// A tint read where it shows: a colour or a token (`TINT`'s own), or a
+/// state's `0xRRGGBBAA` (below 0, none), followed.
+#[derive(Clone)]
+enum Tint {
+    Given(RawProp),
+    State(Signal<i64>),
+}
+impl Tint {
+    /// # Safety
+    /// As [`crate::native::build`]'s.
+    unsafe fn of(p: &RawProp) -> Self {
+        match p.tag {
+            // SAFETY: the caller's.
+            tag::STATE_INT if p.a != 0 => Self::State(unsafe { held(p.a) }),
+            _ => Self::Given(*p),
+        }
+    }
+    fn color(&self, theme: &ThemeScope) -> Option<Color> {
+        match self {
+            Self::Given(p) => themed(p, Some(theme)),
+            Self::State(s) => {
+                let n = s.get();
+                let [r, g, b, a] = (n as u32).to_be_bytes();
+                (n >= 0).then_some(Color(r, g, b, a))
+            }
+        }
+    }
+}
 /// A colour or a token (`word`) where `theme` is.
 fn themed(p: &RawProp, theme: Option<&ThemeScope>) -> Option<Color> {
     match p.tag {
@@ -382,6 +413,24 @@ pub fn load_svg(src: &str) -> Result<Arc<SvgData>, String> {
     SVGS.with_borrow_mut(|svgs| {
         svgs.retain(|_, kept| kept.strong_count() > 0);
         svgs.insert(src.into(), Arc::downgrade(&svg));
+    });
+    Ok(svg)
+}
+/// An SVG's markup, read once while something holds it: found by the
+/// markup itself, with nothing made to look it up.
+pub fn load_svg_code(code: &str) -> Result<Arc<SvgData>, String> {
+    thread_local! {
+        static CODES: RefCell<HashMap<Box<str>, Weak<SvgData>>> = RefCell::default();
+    }
+    if let Some(svg) = CODES.with_borrow(|codes| codes.get(code).and_then(Weak::upgrade)) {
+        return Ok(svg);
+    }
+    let svg = Arc::new(
+        SvgData::new(Arc::<[u8]>::from(code.as_bytes())).map_err(|e| format!("code: {e}"))?,
+    );
+    CODES.with_borrow_mut(|codes| {
+        codes.retain(|_, kept| kept.strong_count() > 0);
+        codes.insert(code.into(), Arc::downgrade(&svg));
     });
     Ok(svg)
 }
@@ -727,18 +776,67 @@ unsafe fn svg_of(own: &[RawProp]) -> View {
     }
     let label = label_of(own);
     let (mut of, mut tint, mut transform) = (None, None, None);
+    // Markup or a file, as written: read where it is (`fixed`).
+    let (mut code, mut path) = (None, None);
     for p in own {
         match (p.prop, p.tag) {
             // SAFETY (each): the caller's.
-            (extra::SRC, tag::STR) => of = Some(Of::Path(unsafe { str_of(p) }.to_owned())),
-            (extra::SRC, tag::STATE_STR) => of = Some(Of::State(unsafe { held(p.a) })),
-            (extra::CODE, tag::STR) => {
-                of = Some(Of::Path(format!("code:{}", unsafe { str_of(p) })))
+            (extra::SRC, tag::STR) => (path, code, of) = (Some(unsafe { str_of(p) }), None, None),
+            (extra::SRC, tag::STATE_STR) => {
+                (path, code, of) = (None, None, Some(Of::State(unsafe { held(p.a) })))
             }
-            (extra::TINT, _) => tint = Some(*p),
+            (extra::CODE, tag::STR) => (code, path, of) = (Some(unsafe { str_of(p) }), None, None),
+            (extra::TINT, _) => tint = Some(unsafe { Tint::of(p) }),
             (extra::TRANSFORM, _) => transform = Some(affine(p)),
             _ => {}
         }
+    }
+    // A picture that can't change (its markup or file, uncoloured or in a
+    // colour of its own): drawn as Rust's `svg` draws one, with nothing to
+    // follow (a theme's colour, a state) and its markup read once while
+    // something holds it, found by the markup itself.
+    if code.is_some() || path.is_some() {
+        enum Fixed {
+            AsIs,
+            Current,
+            In(Color),
+        }
+        let fixed = match &tint {
+            None => Some(Fixed::AsIs),
+            Some(Tint::Given(p)) if p.tag == tag::BOOL && on(p) => Some(Fixed::Current),
+            Some(Tint::Given(p)) if p.tag == tag::BOOL => Some(Fixed::AsIs),
+            Some(Tint::Given(p)) if p.tag == tag::COLOR => Some(Fixed::In(color_of(p))),
+            Some(_) => None,
+        };
+        if let Some(fixed) = fixed {
+            let data = match (code, path) {
+                (Some(code), _) => load_svg_code(code),
+                (_, Some(path)) => load_svg(path),
+                _ => unreachable!(),
+            }
+            .unwrap_or_else(|why| {
+                if path.is_none_or(|p| !p.is_empty()) {
+                    eprintln!("zgx: {why}");
+                }
+                no_svg()
+            });
+            let data = match fixed {
+                Fixed::AsIs => data,
+                // `"currentColor"`: the text's colour, as CSS's.
+                Fixed::Current => Arc::new(data.current_color()),
+                Fixed::In(color) => Arc::new(data.tinted(color)),
+            };
+            let view = svg(label, data);
+            return match transform {
+                Some(transform) => view.with_transformation(transform),
+                None => view,
+            };
+        }
+        of = Some(Of::Path(match (code, path) {
+            (Some(code), _) => format!("code:{code}"),
+            (_, Some(path)) => path.to_owned(),
+            _ => unreachable!(),
+        }));
     }
     let shown = move |src: &str| {
         load_svg(src).unwrap_or_else(|why| {
@@ -749,20 +847,20 @@ unsafe fn svg_of(own: &[RawProp]) -> View {
         })
     };
     component(move |cx| {
-        let (theme, of) = (cx.theme(), of.clone());
+        let (theme, of, tint) = (cx.theme(), of.clone(), tint.clone());
         let mut view = svg_signal(label.clone(), move || {
             let data = match &of {
                 Some(Of::Path(src)) => shown(src),
                 Some(Of::State(state)) => state.with(|src| shown(src)),
                 None => no_svg(),
             };
-            match tint {
+            match &tint {
                 // `"currentColor"`: the text's colour, as CSS's.
-                Some(p) if p.tag == tag::BOOL => match on(&p) {
+                Some(Tint::Given(p)) if p.tag == tag::BOOL => match on(p) {
                     true => Arc::new(data.current_color()),
                     false => data,
                 },
-                Some(p) => match themed(&p, Some(&*theme)) {
+                Some(tint) => match tint.color(&theme) {
                     Some(color) => Arc::new(data.tinted(color)),
                     None => data,
                 },
@@ -907,12 +1005,18 @@ unsafe fn glass_of(own: &[RawProp]) -> View {
     use zgx::glass::{GlassStyle, GlassVariant, glass};
     let (mut clear, mut clear_state, mut tint) = (false, None, None);
     let (mut radius, mut radius_state, mut corners) = (None, None, None);
+    let mut corners_fn = None;
     for p in own {
         match (p.prop, p.tag) {
             (extra::CLEAR, tag::BOOL) => clear = on(p),
             // SAFETY (each): the caller's.
             (extra::CLEAR, tag::STATE_BOOL) => clear_state = Some(unsafe { held::<bool>(p.a) }),
-            (extra::TINT, _) => tint = Some(*p),
+            (extra::TINT, _) => tint = Some(unsafe { Tint::of(p) }),
+            (extra::CORNERS, tag::FN) if p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f = unsafe { std::mem::transmute::<usize, StyleFn>(p.a as usize) };
+                corners_fn = Some(called(f, p));
+            }
             (extra::RADIUS, tag::NUM) => radius = number(p),
             (extra::RADIUS, tag::STATE_F32) => radius_state = Some(unsafe { held::<f32>(p.a) }),
             (extra::CORNERS, _) => {
@@ -929,19 +1033,54 @@ unsafe fn glass_of(own: &[RawProp]) -> View {
     }
     component(move |cx| {
         let theme = cx.theme();
-        let (clear_state, radius_state) = (clear_state.clone(), radius_state.clone());
+        let (clear_state, radius_state, tint) =
+            (clear_state.clone(), radius_state.clone(), tint.clone());
         glass(move || {
             let mut style = GlassStyle::default();
             if clear_state.as_ref().map_or(clear, Signal::get) {
                 style.variant = GlassVariant::Clear;
             }
-            style.tint = tint.and_then(|p| themed(&p, Some(&*theme)));
+            style.tint = tint.as_ref().and_then(|t| t.color(&theme));
             if let Some(r) = radius_state.as_ref().map(Signal::get).or(radius) {
                 style.radius = r;
             }
-            style.corners = corners;
+            style.corners = match corners_fn {
+                // SAFETY: the caller's: live as long as the view.
+                Some(f) => unsafe { corners_given(f) },
+                None => corners,
+            };
             style
         })
+    })
+}
+
+/// A glass's corners as its function gives them now (a `CORNERS` prop's
+/// `a` and `b`), or none.
+///
+/// # Safety
+/// The caller's: the function lives as long as the view.
+#[cold]
+#[inline(never)]
+unsafe fn corners_given((f, data, user): Called<StyleFn>) -> Option<Corners> {
+    let mut out = RawProp {
+        prop: u16::MAX,
+        tag: 0,
+        slot: 0,
+        word: 0,
+        a: 0,
+        b: 0,
+        c: 0,
+    };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, &mut out) };
+    (out.prop == extra::CORNERS).then(|| {
+        let ((tl, tr), (br, bl)) = (pair(out.a), pair(out.b));
+        Corners {
+            top_left: tl,
+            top_right: tr,
+            bottom_right: br,
+            bottom_left: bl,
+        }
     })
 }
 
@@ -1142,4 +1281,26 @@ unsafe fn shaded(mut view: View, own: &[RawProp]) -> View {
             make.clone(),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_svg_code;
+    use std::sync::Arc;
+
+    /// A list's thousand icons of one markup read it once: each finds the
+    /// picture the first made, by the markup itself, while one holds it.
+    #[test]
+    fn one_markup_is_read_once_while_held() {
+        let code = r#"<svg viewBox="0 0 4 4"><rect width="4" height="4"/></svg>"#;
+        let first = load_svg_code(code).unwrap();
+        for _ in 0..1000 {
+            assert!(Arc::ptr_eq(&first, &load_svg_code(code).unwrap()));
+        }
+        let other = load_svg_code(r#"<svg viewBox="0 0 4 4"><circle r="2"/></svg>"#).unwrap();
+        assert!(!Arc::ptr_eq(&first, &other));
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        assert!(weak.upgrade().is_none(), "the cache holds nothing itself");
+    }
 }

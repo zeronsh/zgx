@@ -1,9 +1,10 @@
 //! Drag and drop, as lower.rs's `with_drag` and `with_file_drop` make a
 //! script's: a source's payload is a 64-bit word of the caller's (an
 //! index, a handle), carried as [`Payload`] so only this interface's
-//! destinations take it; files dragged in from other apps come as paths.
+//! destinations take it; files dragged in from other apps come as files
+//! (each its path, name, size and media type).
 use super::{RawEvent, event, extra, held};
-use crate::native::{RawProp, RawStr, RawTree, RowFn, build_row, tag};
+use crate::native::{RawProp, RawTree, RowFn, build_row, tag};
 use std::{
     cell::{Cell, OnceCell},
     ffi::c_void,
@@ -48,11 +49,12 @@ pub type PayloadFn = unsafe extern "C" fn(
     payload: u64,
     at: *const RawDrag,
 ) -> bool;
-/// Files dropped from another app: `count` paths, lent for the call.
+/// Files dropped from another app: `count` of them (each its path, name,
+/// size and media type, as Luau's `File`), lent for the call.
 pub type FilesFn = unsafe extern "C" fn(
     data: *mut c_void,
     user: *mut c_void,
-    paths: *const RawStr,
+    files: *const super::super::platform::RawFile,
     count: usize,
     at: *const RawDrag,
 ) -> bool;
@@ -345,20 +347,11 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             if cx.default_prevented() {
                 return;
             }
-            let paths: Vec<String> = paths
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect();
-            let raw: Vec<RawStr> = paths
-                .iter()
-                .map(|p| RawStr {
-                    at: p.as_ptr(),
-                    len: p.len(),
-                })
-                .collect();
             let at = place(*x, *y);
-            // SAFETY: the caller's.
-            unsafe { f(data, user, raw.as_ptr(), raw.len(), &at) };
+            super::super::platform::lend_files(paths, |files| {
+                // SAFETY: the caller's.
+                unsafe { f(data, user, files.as_ptr(), files.len(), &at) }
+            });
             cx.prevent_default();
             cx.stop_propagation();
         });

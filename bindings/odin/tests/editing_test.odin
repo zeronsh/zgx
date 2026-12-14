@@ -317,6 +317,46 @@ a_text_areas_ranges_matches_washes_and_marks_are_drawn :: proc(t: ^testing.T) {
 	testing.expect_value(t, count_of(pixels, proc(p: [4]u8) -> bool {return p.r > 200 && p.g < 60 && p.b < 60}), 0)
 }
 
+@(private = "file", thread_local)
+found_in: ui.Int
+@(private = "file")
+found_view :: proc(_: ^ui.Video_Clock, _: rawptr) -> ui.Node {
+	found_in = ui.state(int(0xff0000ff))
+	return ui.column({
+		ui.w(240),
+		ui.h(40),
+		ui.bg(ui.rgb(0x000000)),
+		ui.textarea({ui.state("find me here"), ui.w(240), ui.h(40), ui.text_size(16), ui.find_matches(ui.state("here"), color = found_in)}),
+	})
+}
+
+// A match's colour followed from a state: red, then blue, then (below 0)
+// the theme's selection colour, neither.
+@(test)
+a_find_matchs_colour_follows_its_state :: proc(t: ^testing.T) {
+	s, err := ui.video_stage({width = 240, height = 40, fps = 30, scale = 1, background = 0x000000ff}, found_view)
+	testing.expect_value(t, err, "")
+	if s == nil {return}
+	defer ui.release_stage(s)
+	w, h := ui.stage_pixel_size(s)
+	pixels := make([]u8, w * h * 4)
+	defer delete(pixels)
+	red :: proc(p: [4]u8) -> bool {return p.r > 200 && p.g < 60 && p.b < 60}
+	blue :: proc(p: [4]u8) -> bool {return p.b > 200 && p.r < 60 && p.g < 60}
+	ui.stage_settle(s)
+	testing.expect_value(t, ui.stage_draw(s, pixels), "")
+	testing.expect(t, count_of(pixels, red) > 20, "marked red")
+	ui.set(found_in, int(0x0000ffff))
+	ui.stage_settle(s)
+	testing.expect_value(t, ui.stage_draw(s, pixels), "")
+	testing.expect_value(t, count_of(pixels, red), 0)
+	testing.expect(t, count_of(pixels, blue) > 20, "then blue")
+	ui.set(found_in, -1)
+	ui.stage_settle(s)
+	testing.expect_value(t, ui.stage_draw(s, pixels), "")
+	testing.expect_value(t, count_of(pixels, blue), 0)
+}
+
 @(private = "file")
 Chips :: struct {
 	shown:            ui.Int,

@@ -11,6 +11,17 @@ typedef void (*zgx_text_fn)(void *data, void *user, const uint8_t *at, size_t le
 /* The clipboard's text, lent to `f`; false (and `f` not called) when none. */
 bool zgx_clipboard_read(zgx_text_fn f, void *data, void *user);
 bool zgx_clipboard_write(const uint8_t *at, size_t len);
+/* A file as a script's `File` is: its path, name, size in bytes (0 for a
+ * folder) and media type by extension ("" when not known), lent. */
+typedef struct zgx_file {
+    zgx_str path, name;
+    uint64_t size;
+    zgx_str media_type;
+} zgx_file;
+typedef void (*zgx_file_list_fn)(void *data, void *user, const zgx_file *files, size_t count);
+/* The files on the clipboard (a file manager's copy), lent to `f`, as a
+ * script's `on_paste` hears them; false (and `f` not called) when none. */
+bool zgx_clipboard_files(zgx_file_list_fn f, void *data, void *user);
 /* The clipboard's HTML, or its text of an app's own MIME type, lent to
  * `f`; false (and `f` not called) when none. */
 bool zgx_clipboard_read_html(zgx_text_fn f, void *data, void *user);
@@ -158,12 +169,17 @@ void zgx_folder_release(zgx_str path);
  * after a wait if `reconnect`: `min` ms, `factor` times longer each
  * attempt, at most `max`, give or take `jitter`, `attempts` times. */
 typedef struct zgx_socket zgx_socket;
+/* With `url_of`, the URL is what it writes to `out` (lent until it
+ * returns), called with the socket's data and user and followed: a state
+ * it reads changing opens the socket again at once; `url` is then unread. */
+typedef void (*zgx_url_fn)(void *data, void *user, zgx_str *out);
 typedef struct zgx_socket_options {
     zgx_str url;
     const zgx_str *protocols;
     size_t protocol_count;
     bool reconnect;
     double min, max, factor, jitter, attempts, max_buffered;
+    zgx_url_fn url_of;
 } zgx_socket_options;
 typedef void (*zgx_socket_fn)(void *data, void *user, uint32_t kind, const uint8_t *at, size_t len);
 zgx_socket *zgx_socket_open(const zgx_runtime *runtime, const zgx_socket_options *options, zgx_socket_fn f, void *data, void *user, zgx_free free);
@@ -184,6 +200,13 @@ void zgx_socket_release(zgx_socket *socket);
  * one, for zgx_web_download_save or _cancel: `f` hears where it was saved,
  * or "" if cancelled. */
 void zgx_headless_save_into(zgx_headless *headless, zgx_str dir);
+/* The clipboard holds `count` files at `paths`, as a file manager's copy. */
+void zgx_headless_clipboard_files(zgx_headless *headless, const zgx_str *paths, size_t count);
+/* Headless tests: drops the files at `paths` on the middle of the text
+ * showing exactly `text`, as a file manager's drag does; false if no text
+ * shows it. */
+bool zgx_headless_drop_files(zgx_headless *headless, const uint8_t *text, size_t len, const zgx_str *paths, size_t count);
+
 /* As if the person clicked the notification tagged `tag`. */
 void zgx_headless_click_notification(zgx_headless *headless, zgx_str tag);
 void *zgx_headless_download(zgx_text_fn f, void *data, void *user);

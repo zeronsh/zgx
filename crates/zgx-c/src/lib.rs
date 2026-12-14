@@ -917,6 +917,7 @@ struct Copied {
     html: Option<String>,
     types: Vec<(String, String)>,
     image: Option<std::sync::Arc<zgx::image::ImageData>>,
+    files: Vec<std::path::PathBuf>,
 }
 impl zgx::platform::Platform for StandIn {
     fn clipboard_text(&self) -> Option<String> {
@@ -946,6 +947,7 @@ impl zgx::platform::Platform for StandIn {
             html,
             types: types.to_vec(),
             image: None,
+            files: Vec::new(),
         };
         true
     }
@@ -991,6 +993,7 @@ impl zgx::platform::Platform for StandIn {
             html,
             types: types.to_vec(),
             image: Some(image),
+            files: Vec::new(),
         };
         Box::pin(async { true })
     }
@@ -998,6 +1001,16 @@ impl zgx::platform::Platform for StandIn {
         true
     }
     fn set_badge(&self, _: Option<&str>) -> bool {
+        true
+    }
+    fn clipboard_files(&self) -> Vec<std::path::PathBuf> {
+        self.clipboard.borrow().files.clone()
+    }
+    fn set_clipboard_files(&self, files: Vec<std::path::PathBuf>) -> bool {
+        *self.clipboard.borrow_mut() = Copied {
+            files,
+            ..Copied::default()
+        };
         true
     }
     fn open_files(
@@ -1271,6 +1284,71 @@ pub unsafe extern "C" fn zgx_headless_save_into(_headless: *mut Headless, dir: p
     // SAFETY: the caller's.
     let dir = unsafe { text(dir.at, dir.len) }.filter(|d| !d.is_empty());
     SAVE_INTO.set(dir.map(std::path::PathBuf::from));
+}
+
+/// Headless tests: the clipboard holds `count` files at `paths`, as a file
+/// manager's copy leaves it (in place of what it held).
+///
+/// # Safety
+/// `paths` is `count` texts, each as long as it says, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_clipboard_files(
+    _headless: *mut Headless,
+    paths: *const platform::RawStr,
+    count: usize,
+) {
+    let paths = match count {
+        0 => &[][..],
+        // SAFETY: the caller's.
+        n => unsafe { std::slice::from_raw_parts(paths, n) },
+    };
+    // SAFETY: the caller's.
+    let files = (paths.iter())
+        .filter_map(|p| unsafe { text(p.at, p.len) }.map(std::path::PathBuf::from))
+        .collect();
+    if let Some(platform) = zgx_script::native::areas::reactive::platform() {
+        platform.0.set_clipboard_files(files);
+    }
+}
+
+/// Drops the files at `paths` (`count`) on the middle of the text showing
+/// exactly `text`, as a file manager's drag does, then lays out. False if
+/// no text shows it.
+///
+/// # Safety
+/// As `zgx_headless_has_text`; `paths` is `count` of them, lent for the
+/// call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_drop_files(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+    paths: *const platform::RawStr,
+    count: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(on)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
+        return false;
+    };
+    let Some((x, y)) = middle_of(headless, on) else {
+        return false;
+    };
+    let paths = match count {
+        0 => &[][..],
+        // SAFETY: the caller's.
+        n => unsafe { std::slice::from_raw_parts(paths, n) },
+    };
+    // SAFETY: the caller's.
+    let paths: Vec<std::path::PathBuf> = (paths.iter())
+        .filter_map(|p| unsafe { text(p.at, p.len) }.map(std::path::PathBuf::from))
+        .collect();
+    headless.ui.dispatch(zgx::input::InputEvent::FilesDrop {
+        x,
+        y,
+        paths: paths.into(),
+    });
+    headless.settle();
+    true
 }
 
 /// As if the person clicked the notification tagged `tag`: its click
@@ -1908,6 +1986,71 @@ unsafe fn semantics_of(
                 None => 0,
             },
             numeric: n.numeric_value.unwrap_or(0.),
+        }
+    };
+    true
+}
+
+/// How the text showing exactly `text` reads and shows a selection: the
+/// language its text is in (as the nearest of it and its ancestors says;
+/// lent until the next call) and the highlight a selection draws on it.
+#[repr(C)]
+pub struct RawTextLook {
+    pub lang: platform::RawStr,
+    /// 1 if a selection is drawn on it.
+    pub highlighted: u32,
+    /// The highlight's colour, 0xRRGGBBAA.
+    pub color: u32,
+    /// The colour its selected glyphs paint in, 0xRRGGBBAA; 0 keeps theirs.
+    pub text_color: u32,
+    pub radius: f32,
+}
+
+thread_local! {
+    /// The language the last [`zgx_headless_text_look`] lent.
+    static LOOK_LANG: std::cell::RefCell<String> = Default::default();
+}
+
+/// How the text showing exactly `text` reads and shows a selection,
+/// written to `out`; false if no text shows it.
+///
+/// # Safety
+/// As `zgx_headless_has_text`; `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_text_look(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+    out: *mut RawTextLook,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
+        return false;
+    };
+    headless.settle();
+    let scene = headless.ui.scene.borrow();
+    let Some(node) = find_text(&scene, scene.root(), text) else {
+        return false;
+    };
+    let rgba = |c: zgx::scene::Color| u32::from_be_bytes([c.0, c.1, c.2, c.3]);
+    let highlight = scene.text_highlight(node);
+    let lang = LOOK_LANG.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        kept.clear();
+        kept.push_str(scene.language(node).map_or("", |l| l));
+        platform::RawStr {
+            at: kept.as_ptr(),
+            len: kept.len(),
+        }
+    });
+    // SAFETY: the caller's.
+    unsafe {
+        *out = RawTextLook {
+            lang,
+            highlighted: highlight.is_some() as u32,
+            color: highlight.map_or(0, |h| rgba(h.color)),
+            text_color: highlight.and_then(|h| h.text_color).map_or(0, rgba),
+            radius: highlight.map_or(0., |h| h.radius),
         }
     };
     true

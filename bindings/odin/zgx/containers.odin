@@ -74,15 +74,31 @@ wheel_across :: proc(on := true) -> Prop {return area_flag(in_containers(EXTRA_S
 paging :: proc(on := true) -> Prop {return area_flag(in_containers(EXTRA_SCROLL_PAGING), on)}
 // An interactive scrollbar over its edge.
 scrollbar :: proc(on := true) -> Prop {return area_flag(in_containers(EXTRA_SCROLL_BAR), on)}
-// Kept clear on every side as what it holds scrolls into view.
-// A number, or a number state followed (a composer growing).
+// Kept clear as what it holds scrolls into view: points on every side, a
+// number state followed (a composer growing), or what `f` gives
+// (`ui.scroll_padding_sides`, or points), asked again as the states it
+// reads change.
 scroll_padding :: proc {
 	scroll_padding_points,
 	scroll_padding_state,
+	scroll_padding_followed,
 }
 scroll_padding_points :: proc(points: f32) -> Prop {return area_num(in_containers(EXTRA_SCROLL_PADDING), points)}
 scroll_padding_state :: proc(points: Num) -> Prop {
 	return {prop = in_containers(EXTRA_SCROLL_PADDING), tag = TAG_STATE_NUM, a = u64(uintptr(points))}
+}
+scroll_padding_followed :: proc(f: Style_Fn, data: rawptr = nil) -> Prop {
+	return {prop = in_containers(EXTRA_SCROLL_PADDING), tag = TAG_FN, a = u64(uintptr(rawptr(call_follow))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
+}
+// Kept clear by side (a title bar's height at the top, a composer's at the
+// bottom): `ui.scroll_padding_sides(top = 44, bottom = 80)`.
+scroll_padding_sides :: proc(top: f32 = 0, right: f32 = 0, bottom: f32 = 0, left: f32 = 0) -> Prop {
+	return {
+		prop = in_containers(EXTRA_SCROLL_PADDING),
+		tag = TAG_CORNERS,
+		a = u64(transmute(u32)top) | u64(transmute(u32)right) << 32,
+		b = u64(transmute(u32)bottom) | u64(transmute(u32)left) << 32,
+	}
 }
 
 // A vertical scrollbar drawn apart from its scroll view: place it over the
@@ -339,10 +355,37 @@ min_rest :: proc(points: f32) -> Prop {return area_num(in_containers(EXTRA_SPLIT
 
 // `then`'s elements while `cond` is true, else `otherwise`'s (or nothing),
 // each made as it shows: a branch never shown is never made. Each builds
-// with `context.user_ptr` set to `data`, if given.
-show :: proc(cond: Bool, then: proc() -> Node, otherwise: proc() -> Node = nil, data: rawptr = nil) -> Node {
+// with `context.user_ptr` set to `data`, if given. `cond` is a state, or a
+// proc read as Luau's `ui.show(function() … end, …)` is (again as what it
+// reads changes): a row's own test, with no state made for it.
+//
+//	ui.show(proc(p: ^Paper) -> bool {return ui.get(renaming) == p.id}, title_input, title_text, p)
+show :: proc {
+	show_state,
+	show_proc,
+	show_proc_with,
+}
+show_state :: proc(cond: Bool, then: proc() -> Node, otherwise: proc() -> Node = nil, data: rawptr = nil) -> Node {
+	return show_node({prop = in_containers(EXTRA_SHOW_WHEN), tag = TAG_STATE_BOOL, a = u64(uintptr(cond))}, then, otherwise, data)
+}
+show_proc :: proc(cond: proc() -> bool, then: proc() -> Node, otherwise: proc() -> Node = nil, data: rawptr = nil) -> Node {
+	when_ := Raw_Prop{prop = in_containers(EXTRA_SHOW_WHEN), tag = TAG_FN, a = u64(uintptr(rawptr(call_show_when))), b = u64(uintptr(rawptr(cond))), c = u64(uintptr(data))}
+	return show_node(when_, then, otherwise, data)
+}
+show_proc_with :: proc(cond: proc(data: ^$T) -> bool, then: proc() -> Node, otherwise: proc() -> Node = nil, data: ^T) -> Node {
+	when_ := Raw_Prop{prop = in_containers(EXTRA_SHOW_WHEN), tag = TAG_FN, a = u64(uintptr(rawptr(call_compute_bool_with))), b = u64(uintptr(rawptr(cond))), c = u64(uintptr(data))}
+	return show_node(when_, then, otherwise, data)
+}
+@(private)
+call_show_when :: proc "c" (data, user: rawptr) -> bool {
+	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
+	return (cast(proc() -> bool)data)()
+}
+@(private)
+show_node :: proc(when_: Raw_Prop, then: proc() -> Node, otherwise: proc() -> Node, data: rawptr) -> Node {
 	own: [3]Raw_Prop
-	own[0] = {prop = in_containers(EXTRA_SHOW_WHEN), tag = TAG_STATE_BOOL, a = u64(uintptr(cond))}
+	own[0] = when_
 	own[1] = {prop = in_containers(EXTRA_SHOW_THEN), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(then))), c = u64(uintptr(data))}
 	n := 2
 	if otherwise != nil {

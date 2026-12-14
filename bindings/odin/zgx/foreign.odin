@@ -270,6 +270,9 @@ foreign lib {
 	zgx_headless_paste :: proc(headless: Raw_Headless) -> bool ---
 	zgx_headless_copy :: proc(headless: Raw_Headless, text: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_headless_save_into :: proc(headless: Raw_Headless, dir: Raw_Str) ---
+	zgx_headless_clipboard_files :: proc(headless: Raw_Headless, paths: [^]Raw_Str, count: uint) ---
+	zgx_headless_drop_files :: proc(headless: Raw_Headless, text: [^]u8, len: uint, paths: [^]Raw_Str, count: uint) -> bool ---
+
 	zgx_headless_click_notification :: proc(headless: Raw_Headless, tag: Raw_Str) ---
 	zgx_headless_download :: proc(f: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_headless_sockets :: proc(headless: Raw_Headless, echo: bool) ---
@@ -277,6 +280,7 @@ foreign lib {
 	zgx_headless_swipe_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, forward: bool) -> bool ---
 	zgx_headless_semantics :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^Raw_Semantics) -> bool ---
 	zgx_headless_semantics_ref :: proc(headless: Raw_Headless, r: rawptr, out: ^Raw_Semantics) -> bool ---
+	zgx_headless_text_look :: proc(headless: Raw_Headless, text: [^]u8, len: uint, out: ^Raw_Text_Look) -> bool ---
 	zgx_headless_type :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_free :: proc(headless: Raw_Headless) ---
 
@@ -382,6 +386,7 @@ foreign lib {
 	// The platform area's (crates/zgx-c/src/platform.rs).
 	zgx_clipboard_read :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_clipboard_write :: proc(at: [^]u8, len: uint) -> bool ---
+	zgx_clipboard_files :: proc(f: Raw_Files_Fn, data, user: rawptr) -> bool ---
 	zgx_clipboard_read_html :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_clipboard_read_type :: proc(mime: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_clipboard_write_content :: proc(content: ^Raw_Clipboard, done: proc "c" (data, user: rawptr, ok: bool), data, user: rawptr) -> bool ---
