@@ -13396,15 +13396,13 @@ mod tests {
             clicks: 0,
         };
         event_loop.run_app(&mut probe).unwrap();
-        // Every event arrived as the platform's would: 40 points of motion
-        // and a wheel line's step (down is positive in zgx).
+        // Every event arrived as the platform's would: 40 points of motion,
+        // counted 2.5 times as GTK's are, and a wheel line's step (down is
+        // positive in zgx).
         let step = probe.step;
         let scrolled = probe.scrolled.unwrap();
-        assert!(
-            (scrolled - (40. + step)).abs() < 0.01,
-            "{scrolled} vs {}",
-            40. + step
-        );
+        let moved = 40. * crate::touch::TOUCHPAD_FACTOR + step;
+        assert!((scrolled - moved).abs() < 0.01, "{scrolled} vs {moved}");
         assert_eq!(probe.clicks, 1, "the pointer tape pressed the button once");
     }
 
