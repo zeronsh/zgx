@@ -561,10 +561,14 @@ pub unsafe fn build(raw: &RawTree) -> View {
         }
         return view;
     }
+    // SAFETY: the caller's.
+    let nodes = unsafe { slice(raw.nodes, raw.nodes_len) };
+    if unhooked(nodes) {
+        // SAFETY: the caller's.
+        return unsafe { Plain::of(raw).view() };
+    }
     let composed = composed();
     if composed.is_none() || !animates() {
-        // SAFETY: the caller's.
-        let nodes = unsafe { slice(raw.nodes, raw.nodes_len) };
         // Named elements: built again once, if an owner or the app's
         // first animation comes (`kept`).
         if nodes.iter().any(|n| n.flags & flag::NAMED != 0) {
@@ -574,6 +578,17 @@ pub unsafe fn build(raw: &RawTree) -> View {
     }
     // SAFETY: the caller's.
     unsafe { tree_view(raw, composed) }
+}
+
+/// Whether no hook makes anything of `nodes`, whatever is switched on: none
+/// is named (what selectors, animations and ids find) or has an area's
+/// property, and each is of the core's first kinds, which `Plain` makes as
+/// `made` does. Built plain, as a Rust tree naming nothing pays nothing for
+/// owners.
+fn unhooked(nodes: &[RawNode]) -> bool {
+    nodes
+        .iter()
+        .all(|n| n.flags & (flag::NAMED | flag::AREA) == 0 && n.kind <= kind::LIST)
 }
 
 /// `wrapper`, a wrap's view, holding `element` where its tree has a
@@ -597,7 +612,8 @@ pub fn around(element: View, wrapper: View) -> View {
 /// As [`build`]'s.
 #[inline(always)]
 unsafe fn build_row(raw: &RawTree) -> View {
-    if plain() {
+    // SAFETY: the caller's.
+    if plain() || unhooked(unsafe { slice(raw.nodes, raw.nodes_len) }) {
         // SAFETY: the caller's.
         return unsafe { Plain::of(raw).view() };
     }
@@ -953,6 +969,10 @@ impl Plain<'_> {
                     }
                     // Texts, lists' settings and what selectors match: read apart.
                     0xF000.. => {}
+                    // The commonest literals (a row's sizes, spacing and
+                    // colours), written as a Rust app's builder writes them,
+                    // where `lit` and `apply` would make a `Lit` and match it.
+                    prop if direct(view.styles_mut(), prop, p) => {}
                     prop => {
                         if let (Some(&prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
                             if is_transform(prop) {
@@ -1079,8 +1099,11 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         .get(raw.props as usize..(raw.props as usize).saturating_add(raw.props_len as usize))
         .unwrap_or(&[]);
     // One selectors can name: a mount point; a text's passes through
-    // native owners' filters (`mount_point`).
-    let filtering = match COMPOSED && tree.composed.is_some() {
+    // native owners' filters (`mount_point`). One without a name (an ID to
+    // a label, `flag::NAMED`) is neither, and made as a Rust view without
+    // one is: it pays nothing for owners.
+    let selectable = COMPOSED && tree.composed.is_some() && raw.flags & flag::NAMED != 0;
+    let filtering = match selectable {
         true if raw.kind == kind::TEXT => filtering(own),
         true if raw.kind == areas::containers::kind::EACH => list_filtering(own),
         _ => None,
@@ -1147,6 +1170,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
                 }
                 // Texts, lists' settings and what selectors match: read apart.
                 0xF000.. => {}
+                prop if !combined && direct(view.styles_mut(), prop, p) => {}
                 prop => {
                     if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
                         if combined {
@@ -1197,27 +1221,21 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         // SAFETY: the caller's.
         view = unsafe { (animating.element)(view, raw, own) };
     }
-    if COMPOSED && let Some(composed) = tree.composed {
+    if selectable && let Some(composed) = tree.composed {
         // Its children's ids, for what orders them.
-        let ids = match raw.flags & flag::NAMED != 0 {
-            true => {
-                let range = match kids_made {
-                    true => 0..0,
-                    false => {
-                        raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize)
-                    }
-                };
-                let kids = kids
-                    .get(range)
-                    .unwrap_or(&[])
-                    .iter()
-                    .filter(|&&kid| (kid as usize) < at);
-                // SAFETY: the caller's.
-                kids.map(|&kid| unsafe { id_of(tree, kid as usize) })
-                    .collect()
-            }
-            false => Vec::new(),
+        let range = match kids_made {
+            true => 0..0,
+            false => raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize),
         };
+        let kids = kids
+            .get(range)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|&&kid| (kid as usize) < at);
+        // SAFETY: the caller's.
+        let ids = kids
+            .map(|&kid| unsafe { id_of(tree, kid as usize) })
+            .collect();
         // SAFETY: the caller's.
         return unsafe { (composed.selectable)(view, raw, own, filtering, ids) };
     }
@@ -1692,6 +1710,33 @@ fn interactions(mut view: View, slots: [Vec<(Prop, Lit)>; 4]) -> View {
         };
     }
     view
+}
+
+/// Writes `p` if it is a number, a colour or a `true` of one of the
+/// commonest styles, as [`apply`] would write its [`Lit`]: whether it did.
+#[inline(always)]
+fn direct(s: &mut zgx::style::Styles, prop: u16, p: &RawProp) -> bool {
+    let n = || f64::from_bits(p.a) as f32;
+    let color = || {
+        let [r, g, b, a] = p.word.to_be_bytes();
+        Color(r, g, b, a)
+    };
+    match (p.tag, Prop::ALL.get(usize::from(prop))) {
+        (tag::NUM, Some(Prop::W)) => _ = s.w(n()),
+        (tag::NUM, Some(Prop::H)) => _ = s.h(n()),
+        (tag::NUM, Some(Prop::P)) => _ = s.p(n()),
+        (tag::NUM, Some(Prop::Px)) => _ = s.px(n()),
+        (tag::NUM, Some(Prop::Py)) => _ = s.py(n()),
+        (tag::NUM, Some(Prop::Gap)) => _ = s.gap(n()),
+        (tag::NUM, Some(Prop::TextSize)) => _ = s.text_size(n()),
+        (tag::NUM, Some(Prop::LineHeight)) => _ = s.line_height(n()),
+        (tag::COLOR, Some(Prop::Bg)) => _ = s.bg(color()),
+        (tag::COLOR, Some(Prop::TextColor)) => _ = s.text_color(color()),
+        (tag::BOOL, Some(Prop::WFull)) if p.word != 0 => _ = s.w_full(),
+        (tag::BOOL, Some(Prop::HFull)) if p.word != 0 => _ = s.h_full(),
+        _ => return false,
+    }
+    true
 }
 
 pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
@@ -2324,6 +2369,53 @@ impl Rows {
 #[cfg(test)]
 mod tests {
     use super::utf8;
+
+    /// What `direct` writes is what `lit` and `apply` write, for every
+    /// style and tag, and it writes nothing else: a `false` it leaves to
+    /// them, as it does every other style.
+    #[test]
+    fn a_direct_style_is_written_as_apply_writes_it() {
+        use super::{Prop, RawProp, apply, direct, lit, tag};
+        use zgx::style::Styles;
+        let mut took = 0;
+        for (at, prop) in Prop::ALL.iter().enumerate() {
+            for (tag, word, a) in [
+                (tag::NUM, 0, 12.5_f64.to_bits()),
+                (tag::COLOR, 0x1a2b3c4d, 0),
+                (tag::BOOL, 1, 0),
+                (tag::BOOL, 0, 0),
+            ] {
+                let p = RawProp {
+                    prop: at as u16,
+                    tag,
+                    slot: 0,
+                    word,
+                    a,
+                    b: 0,
+                    c: 0,
+                };
+                let mut written = Styles::default();
+                if !direct(&mut written, p.prop, &p) {
+                    continue;
+                }
+                took += 1;
+                let mut applied = Styles::default();
+                let lit = lit(&p).expect("a literal");
+                apply(&mut applied, *prop, &lit);
+                assert!(
+                    written == applied,
+                    "{} (tag {tag}, word {word})",
+                    prop.name()
+                );
+                assert!(
+                    written != Styles::default(),
+                    "{} wrote nothing",
+                    prop.name()
+                );
+            }
+        }
+        assert_eq!(took, 12);
+    }
 
     /// Every length a word read handles apart (under four, under eight,
     /// a vector's worth and its remainder), with a non-ASCII byte at each
