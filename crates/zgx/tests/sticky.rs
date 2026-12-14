@@ -258,3 +258,50 @@ fn clearing_it_puts_it_back() {
     frame(&ui);
     assert_eq!(top_of(&ui, head), -100.);
 }
+
+/// `fixed`: a box held at its insets from the window, wherever the scroll
+/// view holding it scrolls to and however deep in it it is, as CSS's
+/// `position: fixed`.
+#[test]
+fn a_fixed_box_holds_at_its_insets_from_the_window() {
+    let mut ui = Ui::new(300., 200.);
+    let offset = ui.signal(0_f32);
+    let view = ui.mount(
+        scroll(offset.clone()).w(300.).h(200.).child(
+            column().h(1000.).pt(50.).pl(30.).child(
+                column()
+                    .w(100.)
+                    .h(100.)
+                    .relative()
+                    .child(div().id("top").w(40.).h(10.).fixed().top(5.).left(7.))
+                    .child(
+                        div()
+                            .id("corner")
+                            .w(40.)
+                            .h(10.)
+                            .fixed()
+                            .bottom(10.)
+                            .right(20.),
+                    )
+                    .child(div().id("plain").w(40.).h(10.).absolute().top(5.).left(7.)),
+            ),
+        ),
+    );
+    frame(&ui);
+    let at = |ui: &Ui, id: &str| {
+        let b = ui.scene.borrow().transformed_bounds(view.find(id).unwrap());
+        (b.x, b.y)
+    };
+    for scrolled in [0., 120., 400.] {
+        offset.set(scrolled);
+        frame(&ui);
+        assert_eq!(at(&ui, "top"), (7., 5.), "scrolled {scrolled}");
+        assert_eq!(at(&ui, "corner"), (240., 180.), "scrolled {scrolled}");
+        // Absolute, placed in its relative parent, scrolls with it.
+        assert_eq!(
+            at(&ui, "plain"),
+            (37., 55. - scrolled),
+            "scrolled {scrolled}"
+        );
+    }
+}
