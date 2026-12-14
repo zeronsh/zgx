@@ -321,15 +321,56 @@ thread_local! {
     /// What lets go of an area's own as the interface shown goes (anime's
     /// engine), set by the area as it makes it.
     static UNHOSTS: RefCell<Vec<fn(u64)>> = const { RefCell::new(Vec::new()) };
-    /// Which interface shown set them: the last to mount.
+    /// Which interface shown set them: the last to mount of those still
+    /// mounted.
     static HOST: Cell<u64> = const { Cell::new(0) };
+    /// The number the next interface mounted takes.
+    static NEXT_HOST: Cell<u64> = const { Cell::new(0) };
+    /// The interfaces mounted on this thread, the shown one last: what each
+    /// set, to set again when it shows once more.
+    static HOSTED: RefCell<Vec<Hosting>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What an interface mounted sets for this thread's timers, platform and
+/// runtime.
+#[derive(Clone)]
+struct Hosting {
+    host: u64,
+    runtime: zgx::reactive::Runtime,
+    tasks: Option<zgx::compose::Tasks>,
+    frames: Option<zgx::frame::FrameClock>,
+    platform: Option<zgx::platform::PlatformService>,
+}
+impl Hosting {
+    /// Shows it: what it set, set.
+    fn show(self) {
+        HOST.with(|h| h.set(self.host));
+        TIMERS.with(|timers| {
+            if let Some(tasks) = &self.tasks {
+                timers.set_tasks(tasks.clone());
+            }
+            match self.frames {
+                Some(frames) => timers.set_frames(frames),
+                None => timers.forget_frames(),
+            }
+        });
+        PLATFORM.with(|p| *p.borrow_mut() = self.platform);
+        RUNTIME.with(|r| *r.borrow_mut() = Some((self.runtime, self.tasks)));
+    }
 }
 
 /// Lets go of what an interface set as it goes, unless a later one set it
-/// since.
+/// since; the one mounted before it, if still mounted, shows again (an
+/// app's interface, after a stage drawn on its thread goes). What was its
+/// alone (its animations) goes either way.
 struct Unhost(u64);
 impl Drop for Unhost {
     fn drop(&mut self) {
+        let before = HOSTED.with(|hosted| {
+            let mut hosted = hosted.borrow_mut();
+            hosted.retain(|h| h.host != self.0);
+            hosted.last().cloned()
+        });
         if HOST.with(Cell::get) == self.0 {
             TIMERS.with(|timers| {
                 timers.forget_tasks();
@@ -337,42 +378,50 @@ impl Drop for Unhost {
             });
             PLATFORM.with(|p| p.borrow_mut().take());
             RUNTIME.with(|r| r.borrow_mut().take());
-            let unhosts = UNHOSTS.with(|u| u.borrow().clone());
-            for unhost in unhosts {
-                unhost(self.0);
+            if let Some(before) = before {
+                before.show();
             }
+        }
+        let unhosts = UNHOSTS.with(|u| u.borrow().clone());
+        for unhost in unhosts {
+            unhost(self.0);
         }
     }
 }
 
-/// `view` as an app's (or a headless interface's) whole interface: its
-/// tasks run this thread's timers, its platform serves the clipboard and
-/// the rest of `areas::platform`, and toasts show over it.
+/// `view` as an app's (or a headless interface's, or a video stage's) whole
+/// interface: its tasks run this thread's timers, its platform serves the
+/// clipboard and the rest of `areas::platform`, anime animates it, and
+/// toasts show over it. The last mounted shows; as it goes, the one before.
 #[doc(hidden)]
 pub fn hosted(view: View) -> View {
     component(move |cx| {
-        let host = HOST.with(|h| {
+        let host = NEXT_HOST.with(|h| {
             h.set(h.get() + 1);
             h.get()
         });
         cx.retain(Unhost(host));
-        if cx.try_service::<zgx::compose::TaskRunner>().is_some() {
-            let tasks = cx.tasks();
-            TIMERS.with(|timers| timers.set_tasks(tasks));
-        }
-        // The thread's one copy of the frame clock: what steps animations,
-        // a model's clip a pose a frame, and frame measures. A host without
-        // frames has none to step them by.
-        match cx.try_service::<zgx::frame::FrameClock>() {
-            Some(frames) => TIMERS.with(|timers| timers.set_frames((*frames).clone())),
-            None => TIMERS.with(crate::timers::Timers::forget_frames),
-        }
-        let platform = cx.try_service::<zgx::platform::PlatformService>();
-        PLATFORM.with(|p| *p.borrow_mut() = platform.map(|p| (*p).clone()));
         let tasks = cx
             .try_service::<zgx::compose::TaskRunner>()
             .map(|_| cx.tasks());
-        RUNTIME.with(|r| *r.borrow_mut() = Some((cx.runtime().clone(), tasks)));
+        // The thread's one copy of the frame clock: what steps animations,
+        // a model's clip a pose a frame, and frame measures. A host without
+        // frames has none to step them by.
+        let frames = cx
+            .try_service::<zgx::frame::FrameClock>()
+            .map(|frames| (*frames).clone());
+        let platform = cx
+            .try_service::<zgx::platform::PlatformService>()
+            .map(|p| (*p).clone());
+        let hosting = Hosting {
+            host,
+            runtime: cx.runtime().clone(),
+            tasks,
+            frames,
+            platform,
+        };
+        HOSTED.with(|hosted| hosted.borrow_mut().push(hosting.clone()));
+        hosting.show();
         super::overlays::with_toasts(view)
     })
 }
