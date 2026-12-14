@@ -7,7 +7,7 @@ each scaled to the size and rounded half up, then summed. For the native
 probes, so an expectation follows the system's face rather than a number
 measured once on one machine.
 
-    python3 scripts/font_pitch.py sans-serif 20
+    python3 scripts/font_pitch.py sans-serif 20 [scale]
 """
 import math
 import struct
@@ -53,26 +53,26 @@ def metrics(path, index=0):
 
 
 def zgx_monospace():
-    """The family zgx draws `monospace` in on Linux (`font_cache.rs`):
-    cosmic-text's own, Noto Sans Mono, where it has an upright face, else
-    the first of a common list that does, else what fontconfig matches.
-    (Chrome takes fontconfig's match: where the two differ, so do their
-    monospace faces.)"""
+    """The family zgx draws `monospace` in on Linux (`font_cache.rs`'s
+    `alias_families`), as Chrome does: Courier New, or a face fontconfig's
+    metric aliases give for it (Liberation Mono, Cousine), where one has an
+    upright face; else fontconfig's monospace."""
     out = subprocess.check_output(["fc-list", ":slant=0", "family"], text=True)
     upright = {name.strip() for line in out.splitlines() for name in line.split(",")}
-    for name in ["Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Ubuntu Mono",
-                 "Cascadia Mono", "Source Code Pro", "Hack", "Fira Mono", "Noto Mono"]:
+    for name in ["Courier New", "Liberation Mono", "Cousine"]:
         if name in upright:
             return name
     return "monospace"
 
 
-def pitch(family, size):
-    """`family`'s normal pitch at `size` pixels."""
+def pitch(family, size, scale=1):
+    """`family`'s normal pitch at `size` pixels, its metrics rounded in
+    device pixels at `scale` (as Chrome, and zgx's `normal_at`, round them
+    there), in pixels."""
     ascent, descent, gap = metrics(*face(family))
-    round_ = lambda ems: math.floor(ems * size + 0.5)
-    return round_(ascent) + round_(descent) + round_(gap)
+    round_ = lambda ems: math.floor(ems * size * scale + 0.5)
+    return (round_(ascent) + round_(descent) + round_(gap)) / scale
 
 
 if __name__ == "__main__":
-    print(pitch(sys.argv[1], float(sys.argv[2])))
+    print(pitch(sys.argv[1], float(sys.argv[2]), *map(float, sys.argv[3:4])))

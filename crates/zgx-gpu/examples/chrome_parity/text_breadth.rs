@@ -58,9 +58,6 @@ impl Face {
 #[derive(Clone, Copy, Default)]
 struct Block {
     align: Option<TextAlign>,
-    /// CSS's `text-align: justify`, which zgx has no word for: zgx's side
-    /// starts its lines at the left.
-    justify: bool,
     rtl: bool,
     lang: Option<&'static str>,
     /// Tabs and spaces kept (`white-space: pre-wrap`).
@@ -119,7 +116,8 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
         });
     }
     let mut style = format!(
-        "position:absolute;left:{x}px;top:{y}px;width:{w}px;font:{}{} {}px/{}px {family};color:{}",
+        // zgx breaks a word too long for its line, as zgx-dom writes it.
+        "position:absolute;left:{x}px;top:{y}px;width:{w}px;overflow-wrap:anywhere;font:{}{} {}px/{}px {family};color:{}",
         if face.italic { "italic " } else { "" },
         face.weight,
         face.size,
@@ -134,9 +132,6 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
         // CSS's word is the variant's (`Start`: `start`).
         let name = format!("{align:?}").to_lowercase();
         let _ = write!(style, ";text-align:{name}");
-    }
-    if block.justify {
-        style.push_str(";text-align:justify");
     }
     if block.rtl {
         v = v.direction(Direction::Rtl);
@@ -161,6 +156,32 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
 }
 fn plain(x: f32, y: f32, w: f32, value: &str, face: Face) -> (View, String) {
     set(x, y, w, value, face, Block::default())
+}
+/// Text at (`x`, `y`) in a generic `family`, written for Chrome as zgx's DOM
+/// writes it (`zgx::dom`'s `family_css`).
+fn generic(x: f32, y: f32, value: &str, family: FontFamily, size: f32) -> (View, String) {
+    let list = match family {
+        FontFamily::Serif => "serif",
+        FontFamily::Monospace => "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace",
+        _ => "system-ui,-apple-system,'Segoe UI',sans-serif",
+    };
+    let line = (size * 1.4).round();
+    let v = text(value)
+        .absolute()
+        .left(x)
+        .top(y)
+        .w(400.)
+        .text_wrap(true)
+        .font_family(family)
+        .text_size(size)
+        .line_height(line)
+        .text_color(INK);
+    let html = format!(
+        "<div style=\"position:absolute;left:{x}px;top:{y}px;width:400px;font:400 {size}px/{line}px {list};color:{}\">{}</div>",
+        css(INK),
+        escape(value)
+    );
+    (v, html)
 }
 
 const WEIGHTS: [u16; 9] = [100, 200, 300, 400, 500, 600, 700, 800, 900];
@@ -393,6 +414,36 @@ pub(super) fn scenes() -> Vec<Scene> {
                 .collect();
             scene("text_emoji_sizes", "text", (x + 10., 84.), PAPER, items)
         },
+        // The generic families, as zgx's DOM writes them: on Linux Chrome's
+        // serif and monospace are its own preferences (Times New Roman,
+        // Courier New), its sans-serif and system-ui fontconfig's.
+        {
+            let mut y = 6.;
+            let mut items = Vec::new();
+            for family in [
+                FontFamily::SansSerif,
+                FontFamily::Serif,
+                FontFamily::Monospace,
+            ] {
+                for size in [13., 20.] {
+                    items.push(generic(
+                        10.,
+                        y,
+                        "Sphinx of black quartz 0123",
+                        family.clone(),
+                        size,
+                    ));
+                    y += (size * 1.4_f32).round() + 4.;
+                }
+            }
+            scene(
+                "text_generic_families",
+                "text",
+                (420., y + 4.),
+                PAPER,
+                items,
+            )
+        },
         // Scripts Geist lacks, taken from the system's fallback in order.
         scene(
             "text_scripts_mixed",
@@ -568,7 +619,7 @@ pub(super) fn scenes() -> Vec<Scene> {
                     PARAGRAPH,
                     geist(13., 400),
                     Block {
-                        justify: true,
+                        align: Some(TextAlign::Justify),
                         ..Block::default()
                     },
                 ),
@@ -579,7 +630,7 @@ pub(super) fn scenes() -> Vec<Scene> {
                     PARAGRAPH,
                     system(13., 400),
                     Block {
-                        justify: true,
+                        align: Some(TextAlign::Justify),
                         ..Block::default()
                     },
                 ),

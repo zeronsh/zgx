@@ -16,6 +16,8 @@ mod chip_selection;
 mod damage;
 #[path = "../decorations.rs"]
 mod decorations;
+#[path = "../desktop_scale.rs"]
+mod desktop_scale;
 #[path = "../logical_accessibility.rs"]
 mod logical_accessibility;
 #[path = "../menu_accessibility.rs"]
