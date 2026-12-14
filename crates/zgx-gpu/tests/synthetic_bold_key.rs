@@ -4,7 +4,6 @@
 //! synthetic bold glyph was stroked as a 9 px one, 1/24 of its size where
 //! Chrome's 16 px is about 1/26 and its 36 px 1/32.
 use cosmic_text::{Attrs, Buffer, CacheKeyFlags, Family, Metrics, Shaping, Weight};
-use std::sync::Arc;
 use zgx_gpu::{GpuRenderer, text::FontData};
 
 /// A static regular face no system has: bold asked of it is synthetic.
@@ -24,7 +23,7 @@ fn a_synthetic_bold_key_carries_its_strokes_size() {
         weight: 700,
         ..Default::default()
     };
-    let text: Arc<str> = "Bold".into();
+    let text: zgx::TextStr = "Bold".into();
     for (size, scale) in [(16., 1.), (16., 2.), (32., 1.5)] {
         let (places, ..) = zgx_gpu::plain_glyph_places(
             &mut fonts, &mut cache, &text, size, &font, 1_000., 100., scale, 0.,
