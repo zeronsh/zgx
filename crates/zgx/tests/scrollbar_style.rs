@@ -594,3 +594,64 @@ fn zgx_s_own_thumb_is_light_over_a_dark_ground() {
     // Drawn on its track (scrollbars always shown), the theme's.
     assert_eq!(shown(Some(navy), None, false), theme);
 }
+
+/// The system's overlay thumb (GNOME's and Windows': the text at some
+/// alpha) over its view's own ground takes that ground's contrast as zgx's
+/// does: light over a dark ground at its own alpha, as it was where it
+/// already shows, and an app's own thumb colour kept.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_systems_thumb_is_light_over_a_dark_ground() {
+    let look = if cfg!(windows) {
+        zgx::theme::windows_look()
+    } else {
+        zgx::theme::linux_look()
+    };
+    let shown = |ground: Color, over: Option<Color>| {
+        let mut ui = Ui::new(400., 300.);
+        zgx::theme::Themes::of(&ui.runtime).set_system_tokens(look.clone());
+        let offset = ui.signal(0.);
+        let view = scroll(offset)
+            .w(200.)
+            .h(100.)
+            .scrollbar_style(ScrollbarStyle {
+                always_overlay: Some(true),
+                ..Default::default()
+            })
+            .child(div().h(400.))
+            .bg(ground);
+        let view = match over {
+            Some(color) => {
+                theme_scope(ThemeOverride::new().with(tok::SCROLLBAR_THUMB, color), view)
+            }
+            None => view,
+        };
+        ui.mount(view);
+        ui.prepare_frame();
+        wheel(&mut ui, 150.);
+        let system = ui.theme_scope().color(tok::SCROLLBAR_THUMB);
+        (thumb(&ui).1, system)
+    };
+    // Whichever the theme, dark over a light ground and light over a dark
+    // one, as the theme's own colour where that already is.
+    let light =
+        |Color(r, g, b, _): Color| u16::from(r.max(g).max(b)) + u16::from(r.min(g).min(b)) > 255;
+    let (drawn, system) = shown(Color(255, 255, 255, 255), None);
+    let dark = if light(system) {
+        Color(0, 0, 0, system.3)
+    } else {
+        system
+    };
+    assert_eq!(drawn, dark);
+    let (drawn, system) = shown(Color(30, 58, 138, 255), None);
+    let bright = if light(system) {
+        system
+    } else {
+        Color(255, 255, 255, system.3)
+    };
+    assert_eq!(drawn, bright);
+    // The default theme's text is one of the two: each arm met.
+    assert_ne!(dark, bright);
+    let own = Color(20, 20, 20, 200);
+    assert_eq!(shown(Color(30, 58, 138, 255), Some(own)).0, own);
+}
