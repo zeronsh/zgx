@@ -6,8 +6,11 @@
 //!
 //! Kinds `3 * kind::AREA..`, properties `0xF000 + 3 * 0x100..`: this
 //! area's own, so it grows without touching another's.
+use super::containers::WhenFn;
 use super::{Area, Made, first_extra, first_kind};
-use crate::native::{Called, RawNode, RawProp, RowFn, Tree, called, held, str_of, tag};
+use crate::native::{
+    Called, RawNode, RawProp, RowFn, StyleFn, Tree, called, given_text, held, str_of, tag,
+};
 use zgx::{
     compose::{View, checkbox, progress, radio, radio_group, slider},
     reactive::Signal,
@@ -1110,6 +1113,15 @@ unsafe fn flag_of(p: &RawProp) -> Option<Box<dyn FnMut() -> bool>> {
             let on = unsafe { held::<bool>(p.a) };
             Some(Box::new(move || on.get()))
         }
+        // What a function says, asked again as what it reads changes (a
+        // row's own test, as Luau's `selected = function() … end`).
+        tag::FN if p.a != 0 => {
+            // SAFETY: a function of this type, the caller's.
+            let f = unsafe { std::mem::transmute::<usize, WhenFn>(p.a as usize) };
+            let (f, data, user) = called(f, p);
+            // SAFETY: the caller's: it lives as long as the view.
+            Some(Box::new(move || unsafe { f(data, user) }))
+        }
         _ => None,
     }
 }
@@ -1128,6 +1140,17 @@ unsafe fn text_of(p: &RawProp) -> Option<Box<dyn FnMut() -> String>> {
         tag::STATE_STR if p.a != 0 => {
             let text = unsafe { held::<String>(p.a) };
             Some(Box::new(move || text.get()))
+        }
+        // What a function writes, as a text's part (`given_text`).
+        tag::FN if p.a != 0 => {
+            // SAFETY: a function of this type, the caller's.
+            let f = unsafe { std::mem::transmute::<usize, StyleFn>(p.a as usize) };
+            let f = called(f, p);
+            Some(Box::new(move || {
+                let mut out = String::new();
+                given_text(&mut out, &f);
+                out
+            }))
         }
         _ => None,
     }

@@ -21,6 +21,8 @@ use zgx::{
     theme::{Themes, TokenId, TokenInput},
 };
 #[doc(hidden)]
+pub use zgx_script::native::StyleFn;
+#[doc(hidden)]
 pub use zgx_script::native::SubmitFn;
 pub use zgx_script::native::{
     BASE, COMPOUND, Callback, KeyedRowFn, KeysFn, RawLayer, RawNode, RawProp, RawRecipe, RawTree,
@@ -309,6 +311,79 @@ computed! {
     i64: ComputeInt, zgx_computed_int_new;
     f64: ComputeNum, zgx_computed_num_new;
     bool: ComputeBool, zgx_computed_bool_new;
+}
+
+/// A text state holding what `f` writes, called again as a state it read
+/// changes (and only then): `f` writes a literal text to its `out` as a
+/// followed style's does (`tag::STR`, its text lent until `f` is called
+/// again), and anything else leaves the text as it was. Otherwise as the
+/// other computed values (`zgx_computed_int_new`): a handle like any text
+/// state's, living until [`zgx_computed_release`] or its runtime ends.
+///
+/// # Safety
+/// `runtime` is live; `f` may be called, with `data` and `user`, until the
+/// value is released or its runtime ends.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_computed_str_new(
+    runtime: *const Runtime,
+    f: StyleFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    // SAFETY: the caller's.
+    let runtime = unsafe { &*runtime };
+    let out = runtime.signal(String::new());
+    let set = out.clone();
+    let effect = runtime.effect_now(move || {
+        let mut raw = RawProp {
+            prop: extra::TEXT,
+            tag: 0,
+            slot: 0,
+            word: 0,
+            a: 0,
+            b: 0,
+            c: 0,
+        };
+        // SAFETY: the caller's.
+        unsafe { f(data, user, &mut raw) };
+        if raw.tag != tag::STR {
+            return;
+        }
+        let text = match raw.b {
+            0 => "",
+            // SAFETY: `f`'s: UTF-8 at `a`, `b` long, lent until it is
+            // called again.
+            len => std::str::from_utf8(unsafe {
+                std::slice::from_raw_parts(raw.a as usize as *const u8, len as usize)
+            })
+            .unwrap_or(""),
+        };
+        // Copied only when it changed: what reads it is told only then.
+        set.mutate(|held| {
+            let changed = held != text;
+            if changed {
+                held.clear();
+                held.push_str(text);
+            }
+            changed
+        });
+    });
+    let handle = out.into_raw();
+    let release = Box::new(move || {
+        // SAFETY: the caller's handle, given back once.
+        drop(unsafe { Signal::<String>::from_raw(handle) });
+    });
+    computing(
+        handle as usize,
+        Computing {
+            runtime: runtime.downgrade(),
+            effect,
+            release,
+            key: None,
+        },
+    );
+    handle.cast()
 }
 
 macro_rules! debounced {
@@ -883,6 +958,9 @@ pub struct Headless {
     window: windows::WindowId,
     /// A refresh's length (`zgx_headless_frames`; 60 a second unless set).
     interval: std::time::Duration,
+    /// What it mounted: where targets (`zgx_headless_click_target`) are
+    /// found by the names elements were given.
+    mounted: Vec<zgx::compose::ViewHandle>,
 }
 impl Drop for Headless {
     fn drop(&mut self) {
@@ -1035,6 +1113,7 @@ pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
         clock,
         window,
         interval: std::time::Duration::from_secs_f64(1. / 60.),
+        mounted: Vec::new(),
     }))
 }
 
@@ -1134,7 +1213,8 @@ pub unsafe extern "C" fn zgx_headless_mount(headless: *mut Headless, view: *mut 
             zgx::compose::provide(platform, areas::reactive::hosted(view)),
         ),
     ));
-    areas::text::mounted(handle);
+    areas::text::mounted(handle.clone());
+    headless.mounted.push(handle);
     headless.settle();
 }
 
@@ -1240,6 +1320,95 @@ pub unsafe extern "C" fn zgx_headless_click_button(
     headless.ui.input.note_gesture();
     headless.ui.dispatch(InputEvent::PointerUp { x, y, button });
     headless.settle();
+    true
+}
+
+impl Headless {
+    /// The node `target` names in what it mounted, the last first: an
+    /// element's `id`, or a target as a test's (`role=button "Archive"`,
+    /// `#messages >> text=…`). None if it names none, or several.
+    fn target(&mut self, target: &str) -> Option<zgx::scene::NodeId> {
+        self.settle();
+        self.mounted.retain(zgx::compose::ViewHandle::is_mounted);
+        // What it mounted, and what took a tree's place as it was built
+        // again (`native::kept_mounts`: a first animation's), the last
+        // first.
+        let mut mounted = zgx_script::native::kept_mounts();
+        mounted.extend(self.mounted.iter().cloned());
+        let mounted = mounted.iter().rev();
+        // An id by the names elements were given, as a Luau test's; else
+        // a target.
+        mounted
+            .clone()
+            .find_map(|handle| handle.find(target))
+            .or_else(|| {
+                mounted
+                    .clone()
+                    .find_map(|handle| zgx_script::driver::find(&self.ui, handle, target).ok())
+            })
+    }
+    /// A person's click at the middle of `node`, then laid out.
+    fn click_node(&mut self, node: zgx::scene::NodeId) {
+        let bounds = self.ui.scene.borrow().hit_bounds(node);
+        self.ui.input.note_gesture();
+        zgx_script::driver::click_at(&mut self.ui, bounds);
+        self.settle();
+    }
+}
+
+/// Clicks the middle of what `target` names (an element's `id`, or a
+/// target as a Luau test's: `role=button "Archive"`, `#list >> text=Ada`),
+/// then lays out. False if it names nothing mounted, or several.
+///
+/// # Safety
+/// `headless` is live; `target_at` holds `len` bytes of UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_click_target(
+    headless: *mut Headless,
+    target_at: *const u8,
+    len: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(target)) = (unsafe { &mut *headless }, unsafe { text(target_at, len) })
+    else {
+        return false;
+    };
+    let Some(node) = headless.target(target) else {
+        return false;
+    };
+    headless.click_node(node);
+    true
+}
+
+/// Clicks the middle of row `n` (from 1, top to bottom) of the rows list
+/// `list` (a target, as `zgx_headless_click_target`'s) has mounted, then
+/// lays out: a row by where it shows, whatever it holds (Luau's
+/// `click_row`). False if there is no such list or row.
+///
+/// # Safety
+/// As `zgx_headless_click_target`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_click_row(
+    headless: *mut Headless,
+    list_at: *const u8,
+    len: usize,
+    n: u32,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(list)) = (unsafe { &mut *headless }, unsafe { text(list_at, len) }) else {
+        return false;
+    };
+    let Some(list) = headless.target(list) else {
+        return false;
+    };
+    let rows = zgx_script::driver::rows(&headless.ui.scene.borrow(), list);
+    let Some(row) = (n as usize)
+        .checked_sub(1)
+        .and_then(|i| rows.get(i).copied())
+    else {
+        return false;
+    };
+    headless.click_node(row);
     true
 }
 

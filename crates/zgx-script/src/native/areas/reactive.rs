@@ -193,6 +193,19 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 let label = unsafe { crate::native::held::<String>(p.a) };
                 view = view.accessible_label_when(move || label.get());
             }
+            // A name a function writes, asked again as what it reads
+            // changes (Luau's `label = function() … end`).
+            extra::LABEL_FOLLOWED if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f =
+                    unsafe { std::mem::transmute::<usize, crate::native::StyleFn>(p.a as usize) };
+                let f = crate::native::called(f, p);
+                view = view.accessible_label_when(move || {
+                    let mut out = String::new();
+                    crate::native::given_text(&mut out, &f);
+                    out
+                });
+            }
             extra::PROVIDE if p.b != 0 => {
                 // SAFETY: the caller's: the name's bytes, live for the call.
                 let name: Rc<str> = unsafe {
