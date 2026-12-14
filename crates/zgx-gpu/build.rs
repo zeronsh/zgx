@@ -86,7 +86,8 @@ fn parsed() {
 }
 
 /// `zgx_metallib`: the direct Metal path's two shader libraries every
-/// window's first frame needs (draw.metal, copy_offset.metal) compiled
+/// window's first frame needs (draw.metal, copy_offset.metal), and its
+/// polyline strokes' (polyline.metal, a first canvas stroke's), compiled
 /// here, so a launch whose shader cache misses (the first after an install
 /// or a system update) loads them rather than compiling them, about 150 ms
 /// before its first frame on an M5. Built for macOS by a macOS host with
@@ -99,6 +100,7 @@ fn metallib(os: &str) {
     println!("cargo::rustc-check-cfg=cfg(zgx_metallib)");
     println!("cargo::rerun-if-changed=src/draw.metal");
     println!("cargo::rerun-if-changed=src/copy_offset.metal");
+    println!("cargo::rerun-if-changed=src/polyline.metal");
     println!("cargo::rerun-if-env-changed=ZGX_NO_METALLIB");
     println!("cargo::rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     if os != "macos" || !cfg!(target_os = "macos") || std::env::var_os("ZGX_NO_METALLIB").is_some()
@@ -130,7 +132,7 @@ fn metallib(os: &str) {
             .is_ok_and(|status| status.success())
     };
     let mut hashes = String::new();
-    for name in ["draw", "copy_offset"] {
+    for name in ["draw", "copy_offset", "polyline"] {
         let source = format!("src/{name}.metal");
         let (air, lib) = (
             out.join(format!("{name}.air")),
