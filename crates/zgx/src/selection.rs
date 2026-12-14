@@ -576,6 +576,29 @@ pub(crate) struct SelectionStyle {
     pub(crate) radius: Option<Box<dyn FnMut() -> f32>>,
 }
 
+/// Style editor `editor`'s selection (at `root`) as its view asks
+/// (`View::selection_color` and the like, CSS's `::selection` on a field),
+/// following the values they read; the rest the theme's.
+pub(crate) fn style_editor(
+    ui: &mut Ui,
+    root: NodeId,
+    editor: crate::widgets::EditorHandle,
+    mut style: SelectionStyle,
+) {
+    ui.bind(root, move || {
+        editor.set_selection_look(crate::widgets::SelectionLook {
+            background: style.background.as_mut().map(|color| color()),
+            // Transparent: the glyphs' own colour, as a region's.
+            text: style
+                .text
+                .as_mut()
+                .map(|color| color())
+                .filter(|color| color.3 > 0),
+            radius: style.radius.as_mut().map(|radius| radius().max(0.)),
+        });
+    });
+}
+
 /// Make `root` a selectable region (`View::selectable(true)`).
 pub(crate) fn mount_root(ui: &mut Ui, root: NodeId, mut style: SelectionStyle) {
     ui.scene.borrow_mut().set_user_select(root, Some(true));

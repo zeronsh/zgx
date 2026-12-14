@@ -1,0 +1,56 @@
+name: AT-SPI survey (Linux)
+# Manual only: what AT-SPI gives Orca from zgx's `atspi_text` example beside
+# GTK4's own widgets (scripts/atspi_text_survey.py, docs/validation.md), on
+# X11 (Xvfb and Openbox) and on Wayland (Sway): each control's role, name,
+# states, interfaces, Text and Value answers, the events told per key in
+# the fields, through a list's rows and a scrolled area's wheel, and Tab's
+# order. The surveys and their comparisons are the run's
+# `atspi-survey-linux` artifact. Not a check: nothing fails on a difference,
+# only on a survey that couldn't run.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+jobs:
+  survey:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-setup
+        with:
+          vulkan: "false"
+      # GTK4 itself: not in .github/linux-packages.txt, which no other job
+      # needs it in.
+      - run: timeout 15m sh .github/apt-install.sh libgtk-4-1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: u26-linux
+          prefix-key: v0-rust
+          save-if: "false"
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: u26
+      - run: cargo build -p zgx-desktop --example atspi_text --locked
+      - name: Surveys
+        run: |
+          out="$RUNNER_TEMP/survey"
+          for backend in x11 wayland; do
+            for app in zgx gtk4; do
+              python3 scripts/atspi_text_survey.py --app $app --backend $backend \
+                --binary target/debug/examples/atspi_text --output "$out/$backend-$app" || echo "survey $backend-$app failed: $?"
+            done
+            python3 scripts/atspi_text_survey.py --compare "$out/$backend-zgx/survey.json" "$out/$backend-gtk4/survey.json" \
+              | tee "$out/compare-$backend.txt" || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: atspi-survey-linux
+          path: ${{ runner.temp }}/survey
+          retention-days: 14

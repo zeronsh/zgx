@@ -616,6 +616,8 @@ The `ui.tween(state, opts)`, `ui.spring(state, opts)` and `ui.loop(opts)` bindin
 
 Writing to the scene directly is the floor for the work itself; the engine is below it because it skips values that did not change and writes a moving, fading element's translation and opacity together, damaging each look once. What remains is the scene's own invalidation.
 
+The same motion from Odin (`cargo run --release -p zgx-c --example anime_c_bench`: every dot a native tree's node with a class, one `ui.animate`) costs what Luau's does: 66 to 68 µs a frame each, three alternated runs of both on an Apple M5 Max. The gate counts both (`anime`, `anime-c`).
+
 `script_layout_bench` (`cargo run --release -p zgx-script --example script_layout_bench`) reverses 1,000 rows of three heights in a scroll view (same machine, release, mean of 20):
 
 | | the change | its layout frame | each moving frame |
