@@ -44,16 +44,10 @@ fn scrollbar_track_paging_thumb_capture_resize_and_cancel() {
     ui.prepare_frame();
     let bar = bar(&ui);
     let bounds = ui.scene.borrow().bounds(bar);
-    // At the content's right edge, in the platform's track: zgx's 11 (its
-    // thumb 2 in from the edge, as Chrome's on macOS), Windows' 15 (as
-    // Chrome's classic one there) and GNOME's 12.
-    let track = if cfg!(windows) {
-        15.
-    } else if cfg!(target_os = "linux") {
-        12.
-    } else {
-        11.
-    };
+    // At the content's right edge, in the platform's track where
+    // scrollbars always show (a `Ui`'s default): Chrome's classic one, 15
+    // on Windows, Linux and macOS alike.
+    let track = 15.;
     assert_eq!(
         (bounds.x, bounds.y, bounds.width, bounds.height),
         (190. - track, 10., track, 100.)
