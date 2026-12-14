@@ -585,6 +585,21 @@ fn an_underline_skips_the_ink_of_descenders() {
     let chrome = "########.??#?.##.??.###############.?#??#?..##############.??..\
                   #############..???....?..##.?#?..######################.??.####\
                   ###############.?#??#?..#########.?#?.##########################";
+    // On Linux Geist is drawn autohinted, as Chrome hints a web font there,
+    // and a descender's hinted ink at the line ends a pixel sooner on its
+    // right: there the line comes back a pixel before macOS's Chrome
+    // brings it back, as Linux's Chrome does too. Those five pixels go
+    // either way.
+    let linux_ends: &[usize] = if cfg!(target_os = "linux") {
+        &[43, 82, 87, 95, 149]
+    } else {
+        &[]
+    };
+    let chrome: String = chrome
+        .chars()
+        .enumerate()
+        .map(|(i, c)| if linux_ends.contains(&i) { '?' } else { c })
+        .collect();
     let row: String = (10..200)
         .zip(chrome.chars())
         .map(|(x, want)| match (want, pixels[(27 * 340 + x) * 4 + 3]) {
