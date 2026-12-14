@@ -4377,9 +4377,13 @@ impl Child {
     }
 }
 
+/// A table's indexed children with their indices, as read: a few kept on
+/// the stack (an element's own, while its node is made), not in a list
+/// made and dropped for every element.
+type ChildItems = smallvec::SmallVec<[(i64, Child); 4]>;
 /// A table's indexed children, sorted when they are consumed.
-fn child_items(table: &Table) -> mlua::Result<Vec<(i64, Child)>> {
-    let mut items = Vec::with_capacity(table.raw_len());
+fn child_items(table: &Table) -> mlua::Result<ChildItems> {
+    let mut items = ChildItems::with_capacity(table.raw_len());
     table.for_each_borrowed(|key, value| {
         if let mlua::Value::Integer(i) = key.to_value()?
             && i >= 1
@@ -4398,13 +4402,14 @@ fn child_items(table: &Table) -> mlua::Result<Vec<(i64, Child)>> {
 fn children(
     lua: &Lua,
     owner: &Weak<Vm>,
-    mut items: Vec<(i64, Child)>,
+    items: &mut ChildItems,
     out: &mut Vec<Rc<Node>>,
 ) -> mlua::Result<()> {
     if !items.is_sorted_by_key(|(i, _)| *i) {
         items.sort_unstable_by_key(|(i, _)| *i);
     }
-    for (_, child) in items {
+    // Drained where they lie, not moved out whole: the list is large.
+    for (_, child) in items.drain(..) {
         let child = match child {
             Child::Node(node) => {
                 out.push(node);
@@ -4424,7 +4429,7 @@ fn children(
                 owner.clone(),
                 Kind::Text(Text::Computed(Computed::Script(f))),
             ))),
-            mlua::Value::Table(nested) => children(lua, owner, child_items(&nested)?, out)?,
+            mlua::Value::Table(nested) => children(lua, owner, &mut child_items(&nested)?, out)?,
             mlua::Value::Nil | mlua::Value::Boolean(false) => {}
             other => out.push(Rc::new(uncommon_child(owner, other)?)),
         }
@@ -5388,7 +5393,7 @@ fn fill_from(
     let mut variants = None;
     // One walk over the table: properties as they come, children kept to
     // put in order after.
-    let mut items = Vec::new();
+    let mut items = ChildItems::new();
     let lint = Some(lint);
     // Keys are read where they lie on the stack (a string key's identity
     // finds its property): no reference is made for them.
@@ -5985,7 +5990,7 @@ fn fill_from(
     // border_sides = …` keeps the per-side widths `border` would reset.
     node.props.sort_by_key(|(prop, _)| specificity(*prop));
     let mut kids = Vec::with_capacity(items.len());
-    children(lua, &node.owner, items, &mut kids)?;
+    children(lua, &node.owner, &mut items, &mut kids)?;
     if !kids.is_empty() && !node.kind.takes_children() {
         return Err(mlua::Error::runtime(format!(
             "`{}` does not take children",
