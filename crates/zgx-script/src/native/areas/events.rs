@@ -443,8 +443,11 @@ struct Handlers([Option<Handler>; 15], Option<f32>);
 /// # Safety
 /// As [`crate::native::build`]'s: each handler lives as long as the view.
 pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
-    // SAFETY: the caller's.
-    view = unsafe { drag::apply(view, own) };
+    // Moved through only where it drags: a view is hundreds of bytes.
+    if drag::given(own) {
+        // SAFETY: the caller's.
+        view = unsafe { drag::apply(view, own) };
+    }
     let mut handlers = Handlers::default();
     let mut any = false;
     for p in own {
@@ -624,16 +627,18 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     if !any {
         return view;
     }
-    let handlers = Rc::new(handlers);
-    let handle: Rc<OnceCell<NodeHandle>> = Rc::default();
     // Its node, kept as it mounts: where a pointer is on it, whether it
     // edits text for a key, what mounts or resizes it. Focus and blur alone
-    // (a list's rows, focused by the arrows) ask none of it.
+    // (a list's rows, focused by the arrows) ask none of it, and are told
+    // with nothing more kept.
     let placed = (handlers.0.iter().enumerate())
         .any(|(e, h)| h.is_some() && !matches!(e as u32, event::FOCUS | event::BLUR));
-    if placed {
-        view = mounted(view, &handlers, handle.clone());
+    if !placed {
+        return focused(view, &handlers);
     }
+    let handlers = Rc::new(handlers);
+    let handle: Rc<OnceCell<NodeHandle>> = Rc::default();
+    view = mounted(view, &handlers, handle.clone());
     let input = (event::KEY..=event::AUX_CLICK).any(|e| handlers.0[e as usize].is_some());
     if input {
         view = listened(view, handlers, handle);
@@ -1034,6 +1039,33 @@ fn on_visible(node: &NodeHandle, h: Handler, margin: Option<f32>) {
         *pending.borrow_mut() = Some(timer);
     });
     node.retain(effect);
+}
+
+/// Its focus and blur handlers alone, told as [`listened`] tells them.
+fn focused(view: View, handlers: &Handlers) -> View {
+    let (focus, blur) = (
+        handlers.0[event::FOCUS as usize],
+        handlers.0[event::BLUR as usize],
+    );
+    view.on_event(move |cx| {
+        // As they bubble, once.
+        if cx.phase == EventPhase::Capture {
+            return;
+        }
+        let (h, kind) = match cx.event {
+            InputEvent::Focus => (focus, event::FOCUS),
+            InputEvent::Blur => (blur, event::BLUR),
+            _ => return,
+        };
+        if let Some(h) = h.filter(|_| DENIED.get() & (1 << kind) == 0) {
+            let e = RawEvent {
+                kind,
+                ..RawEvent::default()
+            };
+            // SAFETY: the caller's.
+            unsafe { h.call(&e) };
+        }
+    })
 }
 
 /// One listener for the input handlers, as lower.rs's `with_events`.

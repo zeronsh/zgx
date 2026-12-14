@@ -283,6 +283,15 @@ fn sidebar(mail: &Mail) -> View {
         .child(list)
 }
 
+/// A row's height for the density now, peeked as Luau's `row_height()`
+/// peeks it.
+fn row_height(mail: &Mail) -> f32 {
+    match mail.density.with_untracked(|d| *d == "compact") {
+        true => 52.,
+        false => 72.,
+    }
+}
+
 fn message_row(mail: &Mail, r: &Rc<Record>) -> View {
     let id = r.m.id;
     let (a, b, c, d, e) = (
@@ -312,7 +321,7 @@ fn message_row(mail: &Mail, r: &Rc<Record>) -> View {
         })
         .selected_when(move || b.selected.get() == id)
         .w_full()
-        .h(72.)
+        .h(row_height(mail))
         .pl(6.)
         .pr(14.)
         .py(8.)

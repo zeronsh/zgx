@@ -1189,6 +1189,12 @@ unsafe fn accessible(mut view: View, own: &[RawProp]) -> View {
                 }
                 _ => {}
             },
+            // A row's own test, called as it is: not boxed twice.
+            extra::SELECTED if p.tag == tag::FN && p.a != 0 => {
+                let f = unsafe { std::mem::transmute::<usize, WhenFn>(p.a as usize) };
+                let (f, data, user) = called(f, p);
+                view = view.selected_when(move || unsafe { f(data, user) });
+            }
             extra::SELECTED => {
                 if let Some(f) = unsafe { flag_of(p) } {
                     view = view.selected_when(f);

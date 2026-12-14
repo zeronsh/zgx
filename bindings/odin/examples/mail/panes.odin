@@ -113,7 +113,7 @@ message_row :: proc(r: ui.Row) -> ui.Node {
 	rec := ui.record(messages, r.key)
 	m := ui.peek_record(rec)
 	return ui.row({
-		ui.id(fmt.tprintf("message-%d", rec.id)), ui.ref(rows), ui.aria_role("option"),
+		ui.id("message-", int(rec.id)), ui.ref(rows), ui.aria_role("option"),
 		// Read as one name, as a mail app's rows are: whether it is unread,
 		// who, what, when.
 		ui.label(proc(rec: ^Record) -> string {

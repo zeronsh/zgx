@@ -1469,6 +1469,12 @@ enum Pick {
 #[cold]
 #[inline(never)]
 unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
+    // Without a recipe to merge them under, its own styles apply as they
+    // are read, as a plain node's do: a transform's parts and single
+    // corners, which combine, kept for the end (`apply_whole`).
+    let direct = !own.iter().any(|p| p.prop == extra::VARIANT && p.a != 0);
+    let mut whole: smallvec::SmallVec<[(Prop, Lit); 4]> = smallvec::SmallVec::new();
+    let mut shaped = false;
     let mut lits: Vec<(Prop, Lit)> = Vec::new();
     let mut followed: Vec<Followed> = Vec::new();
     let mut slots: [Vec<(Prop, Lit)>; 4] = Default::default();
@@ -1510,6 +1516,18 @@ unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
                     followed.push(state);
                 } else if let Some(lit) = lit(p) {
                     match p.slot {
+                        slot::OWN if direct => {
+                            if is_transform(*prop) {
+                                shaped = true;
+                                whole.push((*prop, lit));
+                                continue;
+                            }
+                            apply(view.styles_mut(), *prop, &lit);
+                            if is_corner(*prop) || matches!(prop, Prop::Rounded | Prop::Corners) {
+                                shaped |= is_corner(*prop);
+                                whole.push((*prop, lit));
+                            }
+                        }
                         slot::OWN => lits.push((*prop, lit)),
                         s @ slot::HOVER..=slot::DISABLED => {
                             slots[usize::from(s - 1)].push((*prop, lit));
@@ -1523,6 +1541,13 @@ unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
     }
     if !menu.is_empty() {
         view = view.context_menu_style(apply_all(zgx::style::Styles::new(), &menu));
+    }
+    if direct {
+        if shaped {
+            apply_whole(view.styles_mut(), &whole);
+        }
+        let following = (!followed.is_empty()).then(|| Following::new(followed, &whole));
+        return following_in(interactions(view, slots), following);
     }
     let following = (!followed.is_empty()).then(|| Following::new(followed, &lits));
     let Some(recipe) = recipe else {
