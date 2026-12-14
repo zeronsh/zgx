@@ -838,6 +838,9 @@ pub(crate) struct ColdStyles {
     pub(crate) display_contents: bool,
     /// `Styled::sticky_top`.
     pub(crate) sticky_top: Option<f32>,
+    /// `Styled::order`: here, not in the layout options every laid-out
+    /// node copies and compares.
+    pub(crate) order: Option<i32>,
     /// `Styled::object_position`.
     pub(crate) object_position: Option<(f32, f32)>,
     /// `Styled::text_shadow` and `text_shadows`.
@@ -1130,6 +1133,9 @@ impl RareStyles {
                 if theirs.drop_shadow.is_some() {
                     mine.drop_shadow = theirs.drop_shadow;
                 }
+            }
+            if theirs.order.is_some() {
+                mine.order = theirs.order;
             }
             if theirs.z.is_some() {
                 mine.z = theirs.z;
@@ -1710,6 +1716,19 @@ pub trait Styled: Sized {
     /// `items_*` (CSS `align-self`).
     fn align_self(mut self, value: Align) -> Self {
         self.styles_mut().layout_options_mut().align_self = Some(value);
+        self
+    }
+    /// Lay it out among its flex or grid siblings by `value`, lower first,
+    /// equal ones in document order (CSS `order`; 0 unset). It moves where
+    /// it is laid out only: it paints, takes focus and is read in document
+    /// order.
+    #[doc(hidden)]
+    fn order(mut self, value: i32) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .order = Some(value);
         self
     }
     /// How a wrapping container spaces its lines across its axis (CSS
