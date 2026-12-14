@@ -340,15 +340,18 @@ a_component_is_luaus_an_instance_with_its_props_children_and_name :: proc(t: ^te
 	testing.expect(t, ui.has_text(h, "Disk: 1"))
 	testing.expect(t, ui.has_text(h, "Net: 0"))
 	// Its id names it for selectors. The thread's first owner builds the
-	// tree again in its place (as any tree naming an element), each
-	// instance with its props, which the first build doesn't free.
+	// tree again in its place (as any tree naming an element): each
+	// instance keeps its props and its state.
 	notes := ui.owner("card notes")
 	testing.expect_value(t, ui.contribute(notes, "#disk", .After, card_note), ui.Compose_Error.None)
 	testing.expect(t, ui.has_text(h, "Card note"))
 	note, _ := ui.bounds(h, "Card note")
 	testing.expect(t, note[1] > child[1])
-	testing.expect(t, ui.has_text(h, "Disk: 0"))
+	testing.expect(t, ui.has_text(h, "Disk: 1"))
 	testing.expect(t, ui.has_text(h, "Net: 0"))
+	testing.expect(t, ui.click(h, "Disk: 1"))
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Disk: 2"))
 	testing.expect_value(t, ui.retract(notes), ui.Compose_Error.None)
 }
 
