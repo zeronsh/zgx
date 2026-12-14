@@ -4,10 +4,11 @@ zgx's retained interface, built from Odin: windows, elements, styles from the
 theme's tokens, states, lists and handlers, with no Rust in the app. The
 package is `zgx/` (`import ui "libs:zgx"` installed by opm, `"lib:zgx"` with
 `-collection:lib=bindings/odin` from a checkout); `zgx/zgx.odin`'s header
-shows an app, and `examples/` has six (`counter`, `messages`, `notes`,
+shows an app, and `examples/` has seven (`counter`, `messages`, `notes`,
 `composed`, `tasks`, an app using states, lists, overlays, text and
-plugins together, and `library`, the Luau library bench's 2,000 papers
-scrolled headless, measured against Luau and Rust). [`docs/odin.md`](../../docs/odin.md) is the guide:
+plugins together, `library`, the Luau library bench's 2,000 papers
+scrolled headless, and `mail`, the Luau mail example's records, selection,
+search and split panes, both measured against Luau and Rust). [`docs/odin.md`](../../docs/odin.md) is the guide:
 getting started, how Odin maps to Luau, composition, and the library.
 
 ```odin
