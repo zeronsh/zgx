@@ -102,20 +102,23 @@ def main():
             pointer.move_to(PAGE // 2, HEIGHT // 2, *OUTPUT)
             time.sleep(.3)
             # Well under 300 points a second, whatever a software renderer does to
-            # when scrolls arrive: 1 point a frame at 120 Hz, 120 a second, 40 of 300.
-            pointer.swipe(dx=1, frames=40)
+            # when scrolls arrive: 0.4 of a touchpad's units a frame at 120 Hz,
+            # which scroll 2.5 times as many points (GTK's factor,
+            # `touch::TOUCHPAD_FACTOR`; each swipe here in those units): 1 point a
+            # frame, 120 a second, 40 of 300.
+            pointer.swipe(dx=.4, frames=40)
             resting_on(0, "slow-small")
             result["slow_small_stays"] = True
             # A flick: 6 points a frame, 720 points a second, 48 points along.
-            pointer.swipe(dx=6, frames=8)
+            pointer.swipe(dx=2.4, frames=8)
             resting_on(1, "flick")
             result["flick_goes_on"] = True
             # Slow, past half: 1 point a frame for 170 of 300.
-            pointer.swipe(dx=1, frames=170)
+            pointer.swipe(dx=.4, frames=170)
             resting_on(2, "slow-past-half")
             result["slow_past_half_goes_on"] = True
             # A flick back.
-            pointer.swipe(dx=-6, frames=8)
+            pointer.swipe(dx=-2.4, frames=8)
             resting_on(1, "flick-back")
             result["flick_back_comes_back"] = True
             # A flick the app takes late: stopped 200 ms from its second frame
@@ -128,7 +131,7 @@ def main():
                 os.kill(app.pid, signal.SIGCONT)
             stopper = threading.Thread(target=stalled)
             stopper.start()
-            pointer.swipe(dx=6, frames=8)
+            pointer.swipe(dx=2.4, frames=8)
             stopper.join()
             resting_on(2, "flick-taken-late")
             result["flick_taken_late_goes_on"] = True
