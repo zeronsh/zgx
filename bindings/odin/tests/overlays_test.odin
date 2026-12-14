@@ -430,3 +430,34 @@ a_toasts_action_runs_with_its_data :: proc(t: ^testing.T) {
 	testing.expect_value(t, renamed.undone, 1)
 	testing.expect_value(t, moved.undone, 1)
 }
+
+// The record a modal edits: its `data`.
+Edited :: struct {
+	title: string,
+}
+@(private = "file")
+edit_form :: proc(opened: int) -> ui.Node {
+	return ui.text({fmt.tprintf("Editing %s", (cast(^Edited)context.user_ptr).title)})
+}
+
+// Modals sharing one build proc each make their content from their own
+// record.
+@(test)
+a_modals_content_is_made_with_its_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	first_open, second_open := ui.state(false), ui.state(false)
+	first, second := Edited{"Groceries"}, Edited{"Taxes"}
+	ui.mount(h, ui.column({
+		ui.modal(first_open, {ui.label("First"), ui.build(edit_form, &first)}),
+		ui.modal(second_open, {ui.label("Second"), ui.build(edit_form, &second)}),
+	}))
+	ui.set(second_open, true)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Editing Taxes"))
+	testing.expect(t, !ui.has_text(h, "Editing Groceries"))
+	ui.set(second_open, false)
+	ui.set(first_open, true)
+	ui.wait(h, 1000)
+	testing.expect(t, ui.has_text(h, "Editing Groceries"))
+}
