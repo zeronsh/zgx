@@ -277,9 +277,11 @@ CONTROL_KEYS = {
     "Survey menu bar": ("click", "Survey entry", ["f10", "down", "down", "down", "right", "escape", "right", "escape",
                                                   "escape"]),
 }
+# F10 by its keycode (evdev's FK10): xdotool's "F10" finds the keysym on a
+# level of the key Alt reaches in Xvfb's map and sends Alt+F10.
 KEYS = {"right": "Right", "left": "Left", "up": "Up", "down": "Down", "pageup": "Page_Up", "pagedown": "Page_Down",
         "end": "End", "home": "Home", "alt+down": "alt+Down", "enter": "Return", "space": "space", "escape": "Escape",
-        "f10": "F10"}
+        "f10": "76"}
 # The rows of the lists typed into and choosing several, as zgx's example's.
 FRUITS = ("Apple", "Apricot", "Avocado", "Banana", "Blackberry", "Blueberry", "Cherry", "Coconut", "Cranberry", "Date",
           "Dragonfruit", "Elderberry", "Fig", "Grape", "Guava", "Kiwi", "Lemon", "Lime", "Mango", "Melon", "Nectarine",
