@@ -2620,6 +2620,18 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     }
     if let Some(options) = &s.layout_options {
         layout_css(options, css);
+        // A basis of one of its content's sizes (`Styled::flex_basis_sized`),
+        // over `auto`.
+        if options.basis == Some(crate::layout::Length::Auto)
+            && let Some(rare) = &s.rare
+            && let Some(cold) = &rare.cold
+            && let Some(content) = cold
+                .size_calcs
+                .as_ref()
+                .and_then(|sizes| sizes.basis_content)
+        {
+            let _ = write!(css, "flex-basis:{};", content.css());
+        }
     }
     if let Some(rare) = &s.rare {
         rare_css(rare, text, css);
@@ -2879,6 +2891,9 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         );
     }
     if let Some(cold) = &r.cold {
+        if cold.box_sizing == Some(crate::layout::BoxSizing::ContentBox) {
+            css.push_str("box-sizing:content-box;");
+        }
         if let Some(clip) = cold.clip_path() {
             let _ = write!(css, "clip-path:{};", clip.css());
         }
@@ -2891,12 +2906,24 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if let Some(top) = cold.sticky_top {
             let _ = write!(css, "position:sticky;top:{}px;", num(top));
         }
+        if let Some(order) = cold.order {
+            let _ = write!(css, "order:{order};");
+        }
+        if cold.fixed {
+            css.push_str("position:fixed;");
+        }
         if let Some(template) = &cold.grid_template {
             if let Some(columns) = &template.columns {
                 let _ = write!(css, "grid-template-columns:{};", tracks_css(columns));
             }
             if let Some(rows) = &template.rows {
                 let _ = write!(css, "grid-template-rows:{};", tracks_css(rows));
+            }
+            if let Some(columns) = &template.auto_columns {
+                let _ = write!(css, "grid-auto-columns:{};", tracks_css(columns));
+            }
+            if let Some(rows) = &template.auto_rows {
+                let _ = write!(css, "grid-auto-rows:{};", tracks_css(rows));
             }
         }
         if cold.text_balance == Some(true) {

@@ -223,7 +223,7 @@ const TAKES: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "f32 Space Token Percent",
+        "f32 Space Token Percent string",
         &[
             "p",
             "px",
@@ -273,6 +273,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "underline_offset",
             "col_start",
             "row_start",
+            "order",
             "col_span",
             "row_span",
             "sticky_top",
@@ -327,7 +328,7 @@ const TAKES: &[(&str, &[&str])] = &[
     // A family's name, or several (`"Inter, Noto Sans, sans"`).
     ("Font_Token Token string", &["font"]),
     // A grid's columns: a count, or tracks ("1fr 2fr", "repeat(3, 1fr)").
-    ("f32 string", &["cols", "rows"]),
+    ("f32 string", &["cols", "rows", "auto_cols", "auto_rows"]),
     // Two numbers: a dash's length and gap, a fade's two edges, a point in
     // fractions of the box.
     (
@@ -379,6 +380,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "border_image_width",
             "isolation",
             "border_style",
+            "box_sizing",
             "corner_curve",
             "cursor",
             "decode",
@@ -417,6 +419,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "h_full",
             "absolute",
             "relative",
+            "fixed",
             "flex_wrap",
             "hidden",
             "invisible",

@@ -64,3 +64,67 @@ fn what_is_not_a_length_says_why() {
         assert!(error.contains(says), "{error}");
     }
 }
+
+/// `box_sizing = "content-box"`: `w` and `h` measure the content, padding
+/// outside them.
+#[test]
+fn a_content_box_puts_its_padding_outside_its_width() {
+    let mut h = Harness::inline(
+        r##"local wide = ui.state("wide", 100)
+        ui.command { id = "wider", run = function() wide:set(150) end }
+        return ui.column { w = 300,
+            ui.div { id = "content", box_sizing = "content-box", w = wide, h = 10, p = 10 },
+            ui.div { id = "border", box_sizing = "border-box", w = 100, h = 10, p = 10 },
+        }"##,
+    );
+    assert_eq!(width(&mut h, "content"), 120.);
+    assert_eq!(width(&mut h, "border"), 100.);
+    // Styled again, its padding is added once.
+    assert!(h.host.run_command("wider"));
+    assert_eq!(width(&mut h, "content"), 170.);
+    assert_eq!(h.error(), None);
+}
+
+/// `basis = "max-content"`, `"min-content"` and `"fit-content"` start a flex
+/// item from that size of its content, as Chrome's `flex-basis` keywords:
+/// a wrapping row of 30, 40 and 50 wide chips is 120 at most, 50 at least.
+#[test]
+fn a_sized_basis_starts_from_that_size_of_its_content() {
+    let mut h = Harness::inline(
+        r##"local function chips(id, basis)
+            return ui.row { id = id, w = 100, flex_wrap = true, shrink = 0, basis = basis,
+                ui.div { w = 30, h = 10, shrink = 0 },
+                ui.div { w = 40, h = 10, shrink = 0 },
+                ui.div { w = 50, h = 10, shrink = 0 },
+            }
+        end
+        return ui.column { items = "start",
+            ui.row { w = 300, chips("max", "max-content") },
+            ui.row { w = 300, chips("min", "min-content") },
+            ui.row { w = 80, chips("fit", "fit-content") },
+        }"##,
+    );
+    assert_eq!(width(&mut h, "max"), 120.);
+    assert_eq!(width(&mut h, "min"), 50.);
+    assert_eq!(width(&mut h, "fit"), 80.);
+    assert_eq!(h.error(), None);
+}
+
+/// `basis = "content"` starts a flex item from its content's size, not its
+/// `w` (CSS `flex-basis: content`), and a state can switch it back.
+#[test]
+fn a_content_basis_passes_over_the_width() {
+    let mut h = Harness::inline(
+        r##"local basis = ui.state("basis", "content")
+        ui.command { id = "auto", run = function() basis:set("auto") end }
+        return ui.row { w = 400,
+            ui.div { id = "a", w = 200, basis = "content", ui.div { w = 50, h = 10 } },
+            ui.div { id = "b", w = 200, basis = basis, ui.div { w = 50, h = 10 } },
+        }"##,
+    );
+    assert_eq!(width(&mut h, "a"), 50.);
+    assert_eq!(width(&mut h, "b"), 50.);
+    assert!(h.host.run_command("auto"));
+    assert_eq!(width(&mut h, "b"), 200.);
+    assert_eq!(h.error(), None);
+}

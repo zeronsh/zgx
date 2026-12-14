@@ -82,3 +82,28 @@ fn on_a_list_it_is_the_inset_of_the_rows_not_a_place() {
     );
     assert_eq!(h.error(), None);
 }
+
+/// `fixed = true`: held at its insets from the window as its scroll view
+/// scrolls; turned off, it scrolls with what holds it again.
+#[test]
+fn fixed_holds_an_element_at_its_insets_from_the_window() {
+    let mut h = Harness::inline(
+        r##"local offset = ui.state("offset", 0)
+        local held = ui.state("held", true)
+        ui.command { id = "down", run = function() offset:set(50) end }
+        ui.command { id = "free", run = function() held:set(false) end }
+        return ui.scroll { w = 100, h = 100, offset = offset,
+            ui.column { pt = 30,
+                ui.div { id = "bar", w = 100, h = 10, absolute = true, fixed = held, top = 4 },
+                ui.div { w = 100, h = 400 },
+            },
+        }"##,
+    );
+    assert_eq!(y(&mut h, "bar"), 4.);
+    assert!(h.host.run_command("down"));
+    assert_eq!(y(&mut h, "bar"), 4.);
+    assert!(h.host.run_command("free"));
+    // Absolute in its column, 4 below its top, scrolled 50 up.
+    assert_eq!(y(&mut h, "bar"), -46.);
+    assert_eq!(h.error(), None);
+}

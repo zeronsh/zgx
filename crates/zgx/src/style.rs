@@ -836,8 +836,16 @@ pub(crate) struct ColdStyles {
     pub(crate) border_image_css: crate::decoration::CssBorderImage,
     /// `Styled::display_contents`.
     pub(crate) display_contents: bool,
+    /// `Styled::box_sizing`: here, where a byte of the last word was free;
+    /// in `RareStyles` it took a word more of every one.
+    pub(crate) box_sizing: Option<crate::layout::BoxSizing>,
     /// `Styled::sticky_top`.
     pub(crate) sticky_top: Option<f32>,
+    /// `Styled::order`: here, not in the layout options every laid-out
+    /// node copies and compares.
+    pub(crate) order: Option<i32>,
+    /// `Styled::fixed`.
+    pub(crate) fixed: bool,
     /// `Styled::object_position`.
     pub(crate) object_position: Option<(f32, f32)>,
     /// `Styled::text_shadow` and `text_shadows`.
@@ -1131,6 +1139,9 @@ impl RareStyles {
                     mine.drop_shadow = theirs.drop_shadow;
                 }
             }
+            if theirs.order.is_some() {
+                mine.order = theirs.order;
+            }
             if theirs.z.is_some() {
                 mine.z = theirs.z;
             }
@@ -1155,6 +1166,10 @@ impl RareStyles {
             image.width = theirs_image.width.or(image.width);
             image.repeat = theirs_image.repeat.or(image.repeat);
             mine.display_contents |= theirs.display_contents;
+            if theirs.box_sizing.is_some() {
+                mine.box_sizing = theirs.box_sizing;
+            }
+            mine.fixed |= theirs.fixed;
             if let Some(template) = &theirs.grid_template {
                 match &mut mine.grid_template {
                     Some(mine) => {
@@ -1170,6 +1185,12 @@ impl RareStyles {
                         }
                         if template.flow.is_some() {
                             mine.flow = template.flow;
+                        }
+                        if template.auto_columns.is_some() {
+                            mine.auto_columns = template.auto_columns.clone();
+                        }
+                        if template.auto_rows.is_some() {
+                            mine.auto_rows = template.auto_rows.clone();
                         }
                     }
                     None => mine.grid_template = Some(template.clone()),
@@ -1706,10 +1727,39 @@ pub trait Styled: Sized {
         self.styles_mut().layout_options_mut().basis = Some(value.into());
         self
     }
+    /// Start from the size of its content along its parent's main axis,
+    /// not its own width or height (CSS `flex-basis: content`).
+    #[doc(hidden)]
+    fn flex_basis_content(self) -> Self {
+        self.flex_basis_sized(crate::layout::BasisContent::Content)
+    }
+    /// Start from one of its content's sizes along its parent's main axis,
+    /// not its own width or height (CSS `flex-basis: max-content`,
+    /// `min-content`, `fit-content`, `content`).
+    #[doc(hidden)]
+    fn flex_basis_sized(mut self, content: crate::layout::BasisContent) -> Self {
+        let styles = self.styles_mut();
+        styles.layout_options_mut().basis = Some(crate::layout::Length::Auto);
+        size_calcs(styles).basis_content = Some(content);
+        self
+    }
     /// Align this child across its parent's axis, overriding the parent's
     /// `items_*` (CSS `align-self`).
     fn align_self(mut self, value: Align) -> Self {
         self.styles_mut().layout_options_mut().align_self = Some(value);
+        self
+    }
+    /// Lay it out among its flex or grid siblings by `value`, lower first,
+    /// equal ones in document order (CSS `order`; 0 unset). It moves where
+    /// it is laid out only: it paints, takes focus and is read in document
+    /// order.
+    #[doc(hidden)]
+    fn order(mut self, value: i32) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .order = Some(value);
         self
     }
     /// How a wrapping container spaces its lines across its axis (CSS
@@ -1734,6 +1784,19 @@ pub trait Styled: Sized {
         self.styles_mut().layout_options_mut().aspect_ratio = Some(value);
         self
     }
+    /// What its width and height measure: the whole box (zgx's), or its
+    /// content alone, its padding and border outside them (CSS
+    /// `box-sizing`). Sizes in points: percentages measure the whole box
+    /// either way.
+    #[doc(hidden)]
+    fn box_sizing(mut self, value: crate::layout::BoxSizing) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .box_sizing = Some(value);
+        self
+    }
     /// Paint and hit it by `z` among its siblings, higher over lower (`0`, as
     /// written, keeps document order). Unlike CSS's `z-index` it orders
     /// siblings only; layout, focus and the accessibility tree keep document
@@ -1748,6 +1811,21 @@ pub trait Styled: Sized {
     fn sticky_top(mut self, top: f32) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
         cold.sticky_top = Some(top);
+        self
+    }
+    /// Take the view out of normal flow and hold it at its insets from the
+    /// window, wherever what holds it is or scrolls to (CSS's `position:
+    /// fixed`). It lays out as `absolute` does, then moves there; without
+    /// insets on an axis it stays where that puts it. It paints over its
+    /// siblings unless it has a `z`, and under its ancestors' clips.
+    #[doc(hidden)]
+    fn fixed(mut self) -> Self {
+        self.styles_mut().fields_mut(bit::ABSOLUTE).absolute = Some(true);
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .fixed = true;
         self
     }
     /// Its width from its containing block's (CSS's `calc()`, `min()`,
@@ -1810,6 +1888,25 @@ pub trait Styled: Sized {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
         let template = cold.grid_template.get_or_insert_default();
         std::sync::Arc::make_mut(template).areas = Some(std::sync::Arc::new(areas));
+        self
+    }
+    /// The sizes of a grid's columns past its template's, which items
+    /// placed beyond it make, in turn (CSS `grid-auto-columns`): `"100"`,
+    /// `"min-content 1fr"`. Unset, they're `auto`.
+    #[doc(hidden)]
+    fn grid_auto_columns(mut self, tracks: crate::grid_tracks::GridTracks) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        let template = cold.grid_template.get_or_insert_default();
+        std::sync::Arc::make_mut(template).auto_columns = Some(std::sync::Arc::new(tracks));
+        self
+    }
+    /// The sizes of a grid's rows past its template's (CSS
+    /// `grid-auto-rows`): every row of a grid with no row template.
+    #[doc(hidden)]
+    fn grid_auto_rows(mut self, tracks: crate::grid_tracks::GridTracks) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        let template = cold.grid_template.get_or_insert_default();
+        std::sync::Arc::make_mut(template).auto_rows = Some(std::sync::Arc::new(tracks));
         self
     }
     /// How a grid places items without a place (CSS `grid-auto-flow`).

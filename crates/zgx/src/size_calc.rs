@@ -117,6 +117,11 @@ pub(crate) struct SizeCalcs {
     pub(crate) max_width: Option<Arc<SizeCalc>>,
     pub(crate) min_height: Option<Arc<SizeCalc>>,
     pub(crate) max_height: Option<Arc<SizeCalc>>,
+    /// Which of its content's sizes its `auto` flex basis is, if any, not its
+    /// own (CSS `flex-basis: content` and the sizing keywords,
+    /// `Styled::flex_basis_sized`): its size along its parent's main axis set
+    /// aside, as one worked out from more than its options.
+    pub(crate) basis_content: Option<crate::layout::BasisContent>,
 }
 impl SizeCalcs {
     /// Take each size `other` sets, keeping the rest.
@@ -129,6 +134,9 @@ impl SizeCalcs {
             )*};
         }
         merge!(width, height, min_width, max_width, min_height, max_height);
+        if other.basis_content.is_some() {
+            self.basis_content = other.basis_content;
+        }
     }
 }
 impl FromStr for SizeCalc {
