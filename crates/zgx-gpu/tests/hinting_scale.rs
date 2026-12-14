@@ -5,7 +5,6 @@
 //! 0.13 apart on average. At 1x CoreGraphics autohints whole pixel sizes
 //! from 7 to 18 its own way: the renderer keeps swash's hinting there.
 use cosmic_text::{CacheKeyFlags, SwashImage};
-use std::sync::Arc;
 use zgx::text_layout::FontStyle;
 use zgx_gpu::GpuRenderer;
 
@@ -57,7 +56,7 @@ fn at_2x_glyphs_are_unhinted_and_match_core_text() {
     let (mut diffs, mut ours, mut theirs) = (Vec::new(), 0f32, 0f32);
     for size in [13f32, 16.] {
         for line in LINES {
-            let text: Arc<str> = line.into();
+            let text: zgx::TextStr = line.into();
             let (places, ..) = zgx_gpu::plain_glyph_places(
                 &mut fonts,
                 &mut cache,
@@ -67,6 +66,7 @@ fn at_2x_glyphs_are_unhinted_and_match_core_text() {
                 10_000.,
                 100.,
                 2.,
+                0.,
             )
             .expect("plain text");
             for (key, ..) in places {
@@ -108,7 +108,7 @@ fn at_1x_glyphs_keep_their_hinting() {
     let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
     let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
     let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
-    let text: Arc<str> = LINES[0].into();
+    let text: zgx::TextStr = LINES[0].into();
     let (places, ..) = zgx_gpu::plain_glyph_places(
         &mut fonts,
         &mut cache,
@@ -118,6 +118,7 @@ fn at_1x_glyphs_keep_their_hinting() {
         10_000.,
         100.,
         1.,
+        0.,
     )
     .expect("plain text");
     assert!(!places.is_empty());

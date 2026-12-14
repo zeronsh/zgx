@@ -567,7 +567,18 @@ pub enum Draw {
         /// Which parts of it are inside.
         rule: FillRule,
     },
-    /// End the most recent clip.
+    /// Draw later commands, until the matching `Restore`, as one picture
+    /// cut to `path`: its edge anti-aliased once over all of them, where a
+    /// `Clip` cuts each (as CSS cuts a box's background and border
+    /// together).
+    #[doc(hidden)]
+    Group {
+        /// The group's shape.
+        path: Path,
+        /// Which parts of it are inside.
+        rule: FillRule,
+    },
+    /// End the most recent clip or group.
     Restore,
     /// Fill `path` with `brush`.
     Fill {
@@ -980,7 +991,7 @@ impl Canvas {
     fn push(&mut self, command: Draw) {
         // (Out of line: a command before any text, a terminal's row's
         // background, keeps no order, and is a push as it was.)
-        let clip = matches!(command, Draw::Clip { .. });
+        let clip = matches!(command, Draw::Clip { .. } | Draw::Group { .. });
         if clip || (self.order.is_none() && !self.text.is_empty()) {
             self.order_command(clip);
         }
@@ -1085,7 +1096,14 @@ impl Canvas {
         self.push(Draw::Clip { path, rule });
         self
     }
-    /// End the most recent clip.
+    /// Draw the commands after this, until `restore`, as one picture cut
+    /// to `path` (`Draw::Group`).
+    #[doc(hidden)]
+    pub fn group(&mut self, path: Path, rule: FillRule) -> &mut Self {
+        self.push(Draw::Group { path, rule });
+        self
+    }
+    /// End the most recent clip or group.
     pub fn restore(&mut self) -> &mut Self {
         self.push(Draw::Restore);
         self
@@ -1248,7 +1266,7 @@ impl Canvas {
         let mut depth = 0usize;
         let balanced = other.commands.iter().all(|command| {
             match command {
-                Draw::Clip { .. } => depth += 1,
+                Draw::Clip { .. } | Draw::Group { .. } => depth += 1,
                 Draw::Restore if depth == 0 => return false,
                 Draw::Restore => depth -= 1,
                 _ => {}
@@ -1286,7 +1304,7 @@ impl Canvas {
                 clips.push(open.last().copied().flatten());
             }
             match self.commands.get(at) {
-                Some(Draw::Clip { path, .. }) => {
+                Some(Draw::Clip { path, .. } | Draw::Group { path, .. }) => {
                     let (rect, radius) = clip_box(path);
                     let clip = match open.last().copied().flatten() {
                         None => TextClip { rect, radius },
@@ -1466,7 +1484,7 @@ impl Canvas {
         let mut open: Vec<usize> = Vec::new();
         for (at, command) in self.commands[..layer.commands.start].iter().enumerate() {
             match command {
-                Draw::Clip { .. } => open.push(at),
+                Draw::Clip { .. } | Draw::Group { .. } => open.push(at),
                 Draw::Restore => {
                     open.pop();
                 }
@@ -1480,7 +1498,7 @@ impl Canvas {
         let mut depth = open.len();
         for command in &self.commands[layer.commands.clone()] {
             match command {
-                Draw::Clip { .. } => depth += 1,
+                Draw::Clip { .. } | Draw::Group { .. } => depth += 1,
                 Draw::Restore => depth = depth.saturating_sub(1),
                 _ => {}
             }
@@ -1610,7 +1628,7 @@ fn command_bounds(command: &Draw) -> Option<Rect> {
                 .expand(spread.max(0.) + 3. * blur.max(0.)),
             )
         }
-        Draw::Clip { .. } | Draw::Restore => None,
+        Draw::Clip { .. } | Draw::Group { .. } | Draw::Restore => None,
     }
 }
 

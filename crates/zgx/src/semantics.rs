@@ -170,7 +170,7 @@ pub struct SemanticNode {
     /// What it is.
     pub role: Role,
     /// Its accessible name.
-    pub label: String,
+    pub label: crate::TextStr,
     /// Its value as text (a text field's contents, a paragraph's text):
     /// kept with the node, as every paragraph has one.
     pub value: Option<String>,
@@ -252,6 +252,11 @@ pub struct SemanticRare {
     /// A text field's atoms (chips): stretches of its value a reader takes
     /// as one unit, read as their label where they have one.
     pub text_units: Option<std::sync::Arc<[TextUnit]>>,
+    /// A password field's (`EditorHandle::set_secure`): its value is a
+    /// bullet per character, and platforms read it as a secure field, whose
+    /// typed characters a screen reader doesn't echo.
+    #[doc(hidden)]
+    pub secure: bool,
 }
 /// One of a text field's atoms as assistive technology reads it
 /// (`SemanticRare::text_units`): its UTF-8 bytes of the value, and what is
@@ -280,6 +285,7 @@ static NO_RARE: SemanticRare = SemanticRare {
     active_descendant: None,
     table: None,
     text_units: None,
+    secure: false,
 };
 /// A [`SemanticRare`] made as one is first assigned to. A node's copy shares
 /// it until one of them assigns ([`Semantics::update`] copies each node it
@@ -311,9 +317,14 @@ impl std::ops::DerefMut for SemanticNode {
 impl SemanticNode {
     /// A node of `role` named `label`, everything else unset.
     pub fn new(role: Role, label: impl Into<String>) -> Self {
+        Self::of_text(role, Into::<String>::into(label).into())
+    }
+    /// [`SemanticNode::new`] named by text as a node holds it.
+    #[inline]
+    pub(crate) fn of_text(role: Role, label: crate::TextStr) -> Self {
         Self {
             role,
-            label: label.into(),
+            label,
             value: None,
             named: false,
             checked: None,
@@ -372,6 +383,16 @@ pub struct Semantics {
     /// unnamed popover's or menu's trigger. Few nodes have one, and their
     /// portal clears it as it goes (`unlabel_within`).
     labelled_by: HashMap<NodeId, NodeId>,
+    /// What a node controls (`set_controls`, `aria-controls`): ids of views
+    /// (`View::id`), found in its tree's registry as they're asked for, so
+    /// a view mounted later is found. Few nodes have any.
+    controls: HashMap<NodeId, Controls>,
+}
+/// The views a node controls (`Semantics::set_controls`): their ids, and
+/// the registry of the tree that names them.
+struct Controls {
+    ids: Box<[String]>,
+    registry: std::rc::Rc<std::cell::RefCell<HashMap<String, Vec<NodeId>>>>,
 }
 impl Default for Semantics {
     fn default() -> Self {
@@ -392,6 +413,7 @@ impl Default for Semantics {
             text_nodes: HashMap::new(),
             text_lines: HashMap::new(),
             labelled_by: HashMap::new(),
+            controls: HashMap::new(),
         }
     }
 }
@@ -416,7 +438,7 @@ impl Semantics {
     #[cold]
     pub fn memory(&self, report: &mut crate::memory::Report) {
         use crate::memory::{map_bytes, vec_bytes};
-        let text = |s: &String| s.capacity();
+        let text = |s: &crate::TextStr| s.heap_bytes();
         let some = |s: &Option<String>| s.as_ref().map_or(0, String::capacity);
         let strings: usize = self
             .nodes
@@ -436,11 +458,20 @@ impl Semantics {
             + vec_bytes(&self.buried)
             + map_bytes(&self.long)
             + map_bytes(&self.errors)
-            + self.errors.values().map(text).sum::<usize>()
+            + self.errors.values().map(String::capacity).sum::<usize>()
             + map_bytes(&self.text_nodes)
             + map_bytes(&self.text_lines)
             + self.text_lines.values().map(vec_bytes).sum::<usize>()
-            + map_bytes(&self.labelled_by);
+            + map_bytes(&self.labelled_by)
+            + map_bytes(&self.controls)
+            + (self.controls.values())
+                .map(|c| {
+                    c.ids
+                        .iter()
+                        .map(|id| size_of::<String>() + id.capacity())
+                        .sum::<usize>()
+                })
+                .sum::<usize>();
         report.add("semantics", "nodes", Some(self.nodes.len()), Some(bytes));
     }
     /// An empty store.
@@ -487,6 +518,9 @@ impl Semantics {
         self.long.remove(&id);
         if !self.errors.is_empty() {
             self.errors.remove(&id);
+        }
+        if !self.controls.is_empty() {
+            self.forget_controls(&id);
         }
         if !self.text_nodes.is_empty() {
             self.text_nodes.remove(&id);
@@ -711,7 +745,24 @@ impl Semantics {
         if entry.node.label == label {
             return;
         }
-        label.clone_into(&mut entry.node.label);
+        entry.node.label = label.into();
+        self.revision = self.revision.wrapping_add(1);
+        entry.revision = self.revision;
+    }
+    /// [`Semantics::set_label`] of text as a node holds it: a text node's
+    /// own, shared with its scene entry.
+    #[doc(hidden)]
+    pub fn set_label_text(&mut self, id: NodeId, label: crate::TextStr) {
+        if self.buried(id) {
+            return;
+        }
+        let Some(entry) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        if entry.node.label == label {
+            return;
+        }
+        entry.node.label = label;
         self.revision = self.revision.wrapping_add(1);
         entry.revision = self.revision;
     }
@@ -729,7 +780,7 @@ impl Semantics {
         if node.label == text && node.value.as_deref() == Some(text.as_str()) {
             return;
         }
-        node.label = text.clone();
+        node.label = text.as_str().into();
         node.value = Some(text);
         self.revision = self.revision.wrapping_add(1);
         entry.revision = self.revision;
@@ -779,6 +830,22 @@ impl Semantics {
             return;
         }
         entry.node.placeholder = placeholder.map(str::to_owned);
+        self.revision = self.revision.wrapping_add(1);
+        entry.revision = self.revision;
+    }
+    /// Mark a text input as a password's (`SemanticRare::secure`).
+    #[doc(hidden)]
+    pub fn set_secure(&mut self, id: NodeId, secure: bool) {
+        if self.buried(id) {
+            return;
+        }
+        let Some(entry) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        if entry.node.secure == secure {
+            return;
+        }
+        entry.node.secure = secure;
         self.revision = self.revision.wrapping_add(1);
         entry.revision = self.revision;
     }
@@ -851,6 +918,50 @@ impl Semantics {
         }
         self.labelled_by.get(&id).copied()
     }
+    /// `id` controls the views of `ids` (`View::id`, ARIA's
+    /// `aria-controls`), named in `registry`: a tab its panel.
+    pub(crate) fn set_controls(
+        &mut self,
+        id: NodeId,
+        ids: Box<[String]>,
+        registry: std::rc::Rc<std::cell::RefCell<HashMap<String, Vec<NodeId>>>>,
+    ) {
+        let Some(entry) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        self.controls.insert(id, Controls { ids, registry });
+        self.revision = self.revision.wrapping_add(1);
+        entry.revision = self.revision;
+    }
+    /// `id` controls nothing now. Out of line, the `Controls` it drops
+    /// with it: `remove` runs for every node unmounted, few of which
+    /// control another.
+    #[cold]
+    #[inline(never)]
+    fn forget_controls(&mut self, id: &NodeId) {
+        self.controls.remove(id);
+    }
+    /// The nodes `id` controls (`set_controls`) mounted now, in the order
+    /// their ids were given: none for most nodes, without a lookup.
+    #[inline]
+    pub fn controls(&self, id: NodeId) -> Vec<NodeId> {
+        if self.controls.is_empty() || self.buried(id) {
+            return Vec::new();
+        }
+        self.controlled(id)
+    }
+    #[inline(never)]
+    fn controlled(&self, id: NodeId) -> Vec<NodeId> {
+        let Some(Controls { ids, registry }) = self.controls.get(&id) else {
+            return Vec::new();
+        };
+        let registry = registry.borrow();
+        (ids.iter())
+            .filter_map(|name| registry.get(name))
+            .flatten()
+            .copied()
+            .collect()
+    }
     /// Remove `id`'s information.
     pub fn remove(&mut self, id: NodeId) {
         if self.buried(id) {
@@ -858,6 +969,9 @@ impl Semantics {
         }
         if self.nodes.remove(&id).is_some() {
             self.long.remove(&id);
+            if !self.controls.is_empty() {
+                self.forget_controls(&id);
+            }
             if !self.errors.is_empty() {
                 self.errors.remove(&id);
             }
@@ -881,6 +995,9 @@ impl Semantics {
         }
         if !self.labelled_by.is_empty() {
             self.labelled_by.retain(|id, _| scene.contains(*id));
+        }
+        if !self.controls.is_empty() {
+            self.controls.retain(|id, _| scene.contains(*id));
         }
         if !self.text_lines.is_empty() {
             self.text_lines.retain(|id, _| scene.contains(*id));
