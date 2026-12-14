@@ -280,3 +280,22 @@ fn typing_jumps_to_a_row_by_its_text_even_one_not_mounted() {
     });
     assert_eq!(position(&ui), Some(7_002));
 }
+/// A list a person moves through by its rows is their list, as a
+/// GtkListView is (its rows list items); one without keys, a scroll view
+/// of what it holds.
+#[test]
+fn a_list_navigated_by_keys_is_a_list_and_one_without_a_scroll_view() {
+    for (keys, role) in [(true, Role::List), (false, Role::ScrollView)] {
+        let mut ui = Ui::new(400., 300.);
+        let offset = ui.signal(0.);
+        let view = ui.mount(
+            virtual_list(offset, 20., 1, || 10, |n| n, |_, n, _| text(n.to_string()))
+                .keyboard_navigation(keys)
+                .accessible_label("Rows"),
+        );
+        ui.prepare_frame();
+        let semantics = ui.semantics.borrow();
+        let node = semantics.get(view.node()).unwrap();
+        assert_eq!((node.role, node.label.as_str()), (role, "Rows"));
+    }
+}

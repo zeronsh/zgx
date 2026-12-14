@@ -248,3 +248,81 @@ fn a_text_turned_by_itself_draws_once() {
     assert!((b / a - 1.).abs() < 0.01, "ink in a box {a}, alone {b}");
     assert_eq!(alone, in_a_box);
 }
+
+/// Turned a quarter at 1.25x, a line 6 points down its box (7.5 device
+/// pixels) has its baseline on a whole pixel of the box's space, as Chrome
+/// puts a turned line's row (the box's centre, which it turns about, on a
+/// whole device pixel, so its space's pixels are the window's): its H's
+/// feet, now its leftmost columns, end on a whole one: the column past them
+/// holds a sliver of a stem's ink (an unhinted outline's edge: a tenth),
+/// or none. Laid on the half pixel, it holds half and more (0.6).
+#[test]
+fn a_turned_line_stands_on_a_whole_pixel() {
+    let scale = 1.25;
+    let side = (W * scale) as u32;
+    let mut gpu = GpuRenderer::new(side, side).unwrap();
+    gpu.set_scale_factor(scale);
+    let mut scene = Scene::new(W, W);
+    scene.set_pixel_scale(scale);
+    gpu.install_text(&mut scene);
+    let root = scene.root();
+    scene.set_kind(root, NodeKind::Container(Layout::Overlay));
+    let fixed = |width: f32, height: f32| Style {
+        width: Some(width),
+        height: Some(height),
+        ..Default::default()
+    };
+    scene.append(root, NodeKind::Rect(Color(255, 255, 255, 255)), fixed(W, W));
+    // 96 by 40 at (8, 40): its centre (56, 60), device (70, 75).
+    let card = scene.append(
+        root,
+        NodeKind::Container(Layout::Overlay),
+        Style {
+            padding_edges: Some(zgx::scene::Insets {
+                top: 6.,
+                right: 0.,
+                bottom: 0.,
+                left: 4.,
+            }),
+            ..fixed(96., 40.)
+        },
+    );
+    scene.set_transform(card, Transform { x: 8., y: 40. });
+    let text = NodeKind::Text {
+        text: "HHHHHH".into(),
+        font_size: 14.,
+        color: Color(0, 0, 0, 255),
+    };
+    scene.append(card, text, fixed(92., 30.));
+    scene.set_local_transform(card, turned(90.));
+    let tick = scene.append(
+        root,
+        NodeKind::Rect(Color(255, 255, 255, 255)),
+        fixed(1., 1.),
+    );
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    // Held still a frame: drawn on the window's pixels, not in its layer.
+    scene.set_kind(tick, NodeKind::Rect(Color(255, 255, 255, 254)));
+    scene.flush();
+    gpu.render(&scene, &[zgx::scene::Rect::new(0., 0., W, W)])
+        .unwrap();
+    let levels: Vec<u8> = (gpu.readback().unwrap().chunks(4)).map(|p| p[1]).collect();
+    let width = side as usize;
+    let columns: Vec<u32> = (0..width)
+        .map(|x| {
+            let column: Vec<u8> = (0..width).map(|y| levels[y * width + x]).collect();
+            ink(&column)
+        })
+        .collect();
+    let inked: Vec<usize> = (0..width).filter(|&x| columns[x] > 0).collect();
+    let (foot, top) = (inked[0], *inked.last().unwrap());
+    // A stem's column: the H's between its feet and its crossbar.
+    let stem = columns[foot + 2];
+    let edge = columns[foot];
+    assert!(
+        edge * 5 <= stem || edge * 10 >= stem * 9,
+        "the column past the feet ({foot}) holds {edge} of a stem's {stem}, columns {foot}..={top}: {:?}",
+        &columns[foot..=top]
+    );
+}
