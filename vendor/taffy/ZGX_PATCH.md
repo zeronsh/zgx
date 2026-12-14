@@ -105,7 +105,10 @@ caches as they were.
     margins leave in its containing block (its area in a grid), as CSS's
     shrink-to-fit width is: upstream gave it the whole block, so text
     pinned near the block's end ran past it instead of wrapping (zgx's own
-    path, for a box escaping to a relative ancestor, already did). Its
+    path, for a box escaping to a relative ancestor, already did). It is
+    as wide as that width allows its content (`compute/common/shrink_to_fit.rs`):
+    its max-content width, no wider than the room, so text that wraps
+    there fills the room as Chrome's does, not its longest line. Its
     height is its content's, so the room down the block stays the
     block's: a picture moving in a scrolling terminal keeps its cached
     layout.

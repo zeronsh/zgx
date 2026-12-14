@@ -1,6 +1,7 @@
 //! Alignment of tracks and final positioning of items
 use super::types::GridTrack;
 use crate::compute::common::alignment::{apply_alignment_fallback, compute_alignment_offset};
+use crate::compute::common::shrink_to_fit::shrink_to_fit_layout;
 use crate::geometry::{InBothAbsAxis, Line, Point, Rect, Size};
 use crate::style::{AlignContent, AlignItems, AlignSelf, AvailableSpace, CoreStyle, GridItemStyle, Overflow, Position};
 use crate::tree::{Layout, LayoutPartialTreeExt, NodeId, SizingMode};
@@ -199,29 +200,35 @@ pub(super) fn align_and_position_item(
 
     // Layout node
     drop(style);
-    // zgx: an absolute box sized by its content has the width its insets
-    // leave in its area, as CSS's (and the flexbox's): its height is its
-    // content's whatever room is left.
-    let room = if position == Position::Absolute && width.is_none() {
-        let w = grid_area_minus_item_margins_size.width;
-        Size {
-            width: f32_max(w - inset_horizontal.start.unwrap_or(0.0) - inset_horizontal.end.unwrap_or(0.0), 0.0),
-            height: grid_area_minus_item_margins_size.height,
-        }
-    } else {
-        grid_area_minus_item_margins_size
-    };
     // zgx: the area its percentages count from, for whoever lays out what
     // it holds after the grid.
     tree.set_grid_area(node, grid_area_size);
-    let layout_output = tree.perform_child_layout(
-        node,
-        Size { width, height },
-        grid_area_size.map(Option::Some),
-        room.map(AvailableSpace::Definite),
-        SizingMode::InherentSize,
-        Line::FALSE,
-    );
+    // zgx: an absolute box sized by its content is as wide as CSS's
+    // shrink-to-fit width in what its insets leave of its area (as the
+    // flexbox's), its height its content's whatever room is left.
+    let layout_output = match position == Position::Absolute && width.is_none() {
+        true => shrink_to_fit_layout(
+            tree,
+            node,
+            Size { width, height },
+            grid_area_size.map(Option::Some),
+            f32_max(
+                grid_area_minus_item_margins_size.width
+                    - inset_horizontal.start.unwrap_or(0.0)
+                    - inset_horizontal.end.unwrap_or(0.0),
+                0.0,
+            ),
+            AvailableSpace::Definite(grid_area_minus_item_margins_size.height),
+        ),
+        false => tree.perform_child_layout(
+            node,
+            Size { width, height },
+            grid_area_size.map(Option::Some),
+            grid_area_minus_item_margins_size.map(AvailableSpace::Definite),
+            SizingMode::InherentSize,
+            Line::FALSE,
+        ),
+    };
 
     // Resolve final size
     let Size { width, height } = Size { width, height }.unwrap_or(layout_output.size).maybe_clamp(min_size, max_size);

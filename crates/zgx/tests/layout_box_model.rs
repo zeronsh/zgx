@@ -1048,6 +1048,37 @@ fn an_absolute_box_of_text_wraps_in_the_room_its_insets_leave() {
     }
 }
 
+/// An absolute box holding text that wraps in the room its insets leave
+/// is as wide as that room, CSS's shrink-to-fit width (its max-content
+/// width, no wider than the room): 80 pinned 220 from the left of a 300
+/// wide block, as Chrome lays out the layout2 parity scene
+/// `geo2_intrinsic`, not its longest line. Text that fits keeps its width.
+#[test]
+fn an_absolute_box_whose_text_wraps_fills_the_room_its_insets_leave() {
+    for grid in [false, true] {
+        let boxed = |id: &str, words: &str, left: f32| {
+            div()
+                .id(id)
+                .absolute()
+                .top(10.)
+                .left(left)
+                .child(text(words).text_wrap(true))
+        };
+        let block = column()
+            .w(300.)
+            .h(200.)
+            .when(grid, |v| v.grid())
+            .child(boxed("wraps", "Absolute, its text's width", 220.))
+            .child(boxed("fits", "Short", 0.));
+        let (ui, h) = mount(block);
+        let case = format!("grid {grid}");
+        let wraps = rect(&ui, &h, "wraps");
+        assert_eq!((wraps.x, wraps.width), (220., 80.), "{case}: {wraps:?}");
+        let fits = rect(&ui, &h, "fits");
+        assert!(fits.width > 0. && fits.width < 80., "{case}: {fits:?}");
+    }
+}
+
 /// An absolute box of an aspect ratio is no shorter than the text it
 /// holds, as a browser sizes it (CSS Sizing 4's automatic minimum, the
 /// layout2 parity scene `geo2_aspect`): 50 wide at 2:1 is 25 tall empty,

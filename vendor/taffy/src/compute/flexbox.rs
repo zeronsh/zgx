@@ -1,5 +1,6 @@
 //! Computes the [flexbox](https://css-tricks.com/snippets/css/a-guide-to-flexbox/) layout algorithm on [`TaffyTree`](crate::TaffyTree) according to the [spec](https://www.w3.org/TR/css-flexbox-1/)
 use crate::compute::common::alignment::compute_alignment_offset;
+use crate::compute::common::shrink_to_fit::shrink_to_fit_layout;
 use crate::geometry::{Line, Point, Rect, Size};
 use crate::style::{
     AlignContent, AlignItems, AlignSelf, AvailableSpace, FlexWrap, JustifyContent, LengthPercentageAuto, Overflow,
@@ -2290,29 +2291,37 @@ fn perform_absolute_layout_on_absolute_children(
             known_dimensions.height = Some(f32_max(new_height_raw, 0.0));
             known_dimensions = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
         }
-        // zgx: sized by its content (shrink-to-fit), it has the width its
-        // insets and margins leave in the containing block (`shrink_to_fit_room`).
-        // Sized (a picture), or down the block, the container's room as before.
-        let room_width = match known_dimensions.width {
-            Some(_) => container_width,
-            None => shrink_to_fit_room(inset_relative_size.width, left, right, margin),
-        };
         // zgx: a height its aspect ratio alone gives it, its own layout works out
         // (`leaf::ratio_measured_height`): no shorter than its content.
         if aspect_ratio.is_some() {
             ratio_height_from_content(&mut known_dimensions, own_size.height, top, bottom);
         }
-        let layout_output = tree.perform_child_layout(
-            child,
-            known_dimensions,
-            constants.node_inner_size,
-            Size {
-                width: AvailableSpace::Definite(room_width.maybe_clamp(min_size.width, max_size.width)),
-                height: AvailableSpace::Definite(container_height.maybe_clamp(min_size.height, max_size.height)),
-            },
-            SizingMode::InherentSize,
-            Line::FALSE,
-        );
+        let height_space = AvailableSpace::Definite(container_height.maybe_clamp(min_size.height, max_size.height));
+        // zgx: sized by its content, it is as wide as CSS's shrink-to-fit
+        // width (`shrink_to_fit_layout`). Sized (a picture), or down the block,
+        // the container's room as before.
+        let layout_output = match known_dimensions.width {
+            Some(_) => tree.perform_child_layout(
+                child,
+                known_dimensions,
+                constants.node_inner_size,
+                Size {
+                    width: AvailableSpace::Definite(container_width.maybe_clamp(min_size.width, max_size.width)),
+                    height: height_space,
+                },
+                SizingMode::InherentSize,
+                Line::FALSE,
+            ),
+            None => shrink_to_fit_layout(
+                tree,
+                child,
+                known_dimensions,
+                constants.node_inner_size,
+                shrink_to_fit_room(inset_relative_size.width, left, right, margin)
+                    .maybe_clamp(min_size.width, max_size.width),
+                height_space,
+            ),
+        };
         let measured_size = layout_output.size;
         let final_size = known_dimensions.unwrap_or(measured_size).maybe_clamp(min_size, max_size);
 
@@ -2489,14 +2498,8 @@ fn perform_absolute_layout_on_absolute_children(
     content_size
 }
 
-/// zgx: the width an absolute box of no set width lays out in: what its insets
-/// and margins leave of its containing block (`inner`), as CSS's shrink-to-fit
-/// width; text pinned near the block's end wraps there. Its height is its
-/// content's whatever room is left, so down the block it has the block's, and a
-/// box that moves (a picture in a scrolling terminal) keeps the space taffy
-/// cached it in. Out of line: sized boxes, the common case, take the block's.
-#[cold]
-#[inline(never)]
+/// zgx: the width an absolute box of no set width has room for: what its
+/// insets and margins leave of its containing block (`inner`).
 fn shrink_to_fit_room(inner: f32, left: Option<f32>, right: Option<f32>, margin: Rect<Option<f32>>) -> f32 {
     f32_max(
         inner - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margin.left.unwrap_or(0.0) - margin.right.unwrap_or(0.0),
