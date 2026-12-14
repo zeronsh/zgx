@@ -39,7 +39,7 @@ struct Hit {
     position: crate::text_layout::TextPosition,
     /// The pointer in the node's box.
     local: (f32, f32),
-    text: Arc<str>,
+    text: crate::TextStr,
     layout: Rc<dyn TextLayout>,
 }
 impl Hit {
@@ -148,7 +148,7 @@ struct Pending {
 #[derive(PartialEq)]
 enum Source {
     Plain {
-        text: Arc<str>,
+        text: crate::TextStr,
         size: u32,
         font: FontStyle,
     },
@@ -722,7 +722,7 @@ pub(crate) fn mount_root(ui: &mut Ui, root: NodeId, mut style: SelectionStyle) {
                     .is_some_and(|(at, ..)| at == root) =>
             {
                 let (_, px, py) = ui.selection_state().borrow().text_press.unwrap();
-                if (x - px).hypot(y - py) > cx.drag_threshold() {
+                if crate::input::past_drag_threshold(x - px, y - py, cx.drag_threshold()) {
                     ui.selection_state().borrow_mut().text_press = None;
                     let text = ui.selected_text();
                     cx.start_drag_from(crate::input::DraggedText::new(text), px, py);
@@ -944,7 +944,7 @@ impl Ui {
             gesture.pointer = (x, y);
             // Not yet past the drag threshold: still a click.
             if let Some(((px, py), threshold)) = gesture.slop {
-                if (x - px).hypot(y - py) <= threshold {
+                if !crate::input::past_drag_threshold(x - px, y - py, threshold) {
                     return true;
                 }
                 gesture.slop = None;
@@ -1077,7 +1077,7 @@ impl Ui {
             false => bounds,
         };
         let layout = self.selection_layout(&scene, leaf.id)?;
-        let text: Arc<str> = text_of(&scene, leaf.id)?;
+        let text: crate::TextStr = text_of(&scene, leaf.id)?;
         let end = text.len();
         // Past an edge of the text (not of its clip): its start or end.
         let offset = if y < visible.y && bounds.y >= visible.y - 0.5 {
@@ -2801,10 +2801,10 @@ fn list_marker(scene: &Scene, semantics: &Semantics, id: NodeId) -> Option<NodeI
     None
 }
 
-pub(crate) fn text_of(scene: &Scene, id: NodeId) -> Option<Arc<str>> {
+pub(crate) fn text_of(scene: &Scene, id: NodeId) -> Option<crate::TextStr> {
     match scene.kind(id) {
         NodeKind::Text { text, .. } if !scene.font(id).masked => Some(text.clone()),
-        NodeKind::RichText { text } => Some(text.text_arc()),
+        NodeKind::RichText { text } => Some(text.text_arc().into()),
         _ => None,
     }
 }
