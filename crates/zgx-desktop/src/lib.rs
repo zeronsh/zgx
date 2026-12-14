@@ -80,6 +80,7 @@ pub mod file_dialog;
 /// IBus over D-Bus on X11 (`ibus::choose`), the vendored winit opening no XIM.
 #[cfg(all(target_os = "linux", zgx_winit_patched))]
 mod ibus;
+mod keyboard_access;
 #[cfg(target_os = "linux")]
 mod linux_dbus;
 #[cfg(target_os = "linux")]
@@ -195,8 +196,13 @@ pub mod raster;
 mod raster_window;
 #[doc(hidden)]
 pub use raster_window::RendererChoice;
+/// Windows' system caret at the focused editor's (`system_caret::SystemCaret`).
+#[cfg(windows)]
+mod system_caret;
 pub mod terminal_process;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(target_os = "macos", zgx_winit_patched), test))]
+// macOS reads the document only (its input methods edit through the view).
+#[cfg_attr(not(windows), allow(dead_code))]
 mod text_store;
 #[cfg(windows)]
 mod tsf;
