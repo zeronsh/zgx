@@ -5339,7 +5339,28 @@ pub(crate) fn fill(lua: &Lua, mut node: Node, table: Option<&Table>) -> mlua::Re
 #[derive(Default)]
 struct TextArgs {
     content: mlua::Value,
+    /// The content when it is a string, copied (`content` stays nil).
+    written: Option<zgx::TextStr>,
     literal: Option<bool>,
+}
+impl TextArgs {
+    /// The content as text: a string a template unless `literal`, as
+    /// `text_of` reads it.
+    fn text(self, lua: &Lua, what: &str) -> mlua::Result<Text> {
+        let literal = self.literal.unwrap_or(false);
+        match self.written {
+            Some(text) if literal || !text.contains(['{', '}']) => Ok(Text::Literal(text)),
+            Some(text) => template(lua, &text),
+            None => text_of(lua, self.content, what, literal),
+        }
+    }
+}
+/// A string's bytes as text, as `lossy` reads them.
+fn written_text(bytes: &[u8]) -> zgx::TextStr {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => zgx::TextStr::new(text),
+        Err(_) => zgx::TextStr::new(&String::from_utf8_lossy(bytes)),
+    }
 }
 /// A numeric literal read without making either intermediate value enum.
 struct StackNumber(Option<f64>);
@@ -5384,7 +5405,12 @@ fn fill_from(
         if borrowed.as_bytes().is_none() {
             match borrowed.to_value()? {
                 mlua::Value::Integer(1) if let Some(text) = text.as_deref_mut() => {
-                    text.content = value.to_value()?;
+                    // A string copied where it lies: no reference made, and
+                    // its bytes borrowed once.
+                    match value.as_bytes() {
+                        Some(bytes) => text.written = Some(written_text(bytes)),
+                        None => text.content = value.to_value()?,
+                    }
                 }
                 // An `i32` in the browser (Luau's integer on wasm32).
                 #[allow(clippy::unnecessary_cast)]
@@ -6545,8 +6571,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             let mut args = TextArgs::default();
             let mut node = Node::new(owner, Kind::Text(Text::Literal(zgx::TextStr::empty())));
             fill_from(lua, &mut node, &table, Some(&mut args), lint)?;
-            let literal = args.literal.unwrap_or(false);
-            node.kind = Kind::Text(text_of(lua, args.content, "ui.text", literal)?);
+            node.kind = Kind::Text(args.text(lua, "ui.text")?);
             node_ud(lua, node)
         })?,
     )?;
@@ -6581,8 +6606,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             let (owner, lint) = owner_and_lint(lua)?;
             let mut node = Node::new(owner, empty);
             fill_from(lua, &mut node, &table, Some(&mut args), lint)?;
-            let literal = args.literal.unwrap_or(false);
-            let text = text_of(lua, args.content, "ui.markdown_view", literal)?;
+            let text = args.text(lua, "ui.markdown_view")?;
             node.kind = Kind::Markdown { text, options };
             // Prose: selectable as a web page's is, unless asked not to be.
             if node.selectable.is_none() {

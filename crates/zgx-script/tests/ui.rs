@@ -71,6 +71,36 @@ fn computed_text_formats_as_state_text_does() {
     }
 }
 
+/// A text's string content is a template unless `literal` (given before
+/// or after it), as it is read wherever it lies in the table; text that
+/// is not UTF-8 reads as its replacement characters.
+#[test]
+fn a_text_string_is_a_template_unless_literal() {
+    let mut h = Harness::inline(
+        r#"local n = ui.state("n", 3)
+        return ui.column {
+            ui.text { id = "plain", "no braces here" },
+            ui.text { id = "template", "n is {n}" },
+            ui.text { id = "after", "n is {n}", literal = true },
+            ui.text { literal = true, id = "before", "n is {n}" },
+            ui.text { id = "escaped", "{{n}} is {n}" },
+            ui.text { id = "bytes", "caf\xff {n}" },
+            ui.text { id = "bytes-literal", "caf\xff {n}", literal = true },
+            ui.text { id = "number", 12 },
+            ui.text { id = "none" },
+        }"#,
+    );
+    assert_eq!(h.text("plain"), "no braces here");
+    assert_eq!(h.text("template"), "n is 3");
+    assert_eq!(h.text("after"), "n is {n}");
+    assert_eq!(h.text("before"), "n is {n}");
+    assert_eq!(h.text("escaped"), "{n} is 3");
+    assert_eq!(h.text("bytes"), "caf\u{fffd} 3");
+    assert_eq!(h.text("bytes-literal"), "caf\u{fffd} {n}");
+    assert_eq!(h.text("number"), "12");
+    assert_eq!(h.text("none"), "");
+}
+
 #[test]
 fn components_have_their_own_state_and_mount_hooks() {
     let mut h = Harness::inline(
