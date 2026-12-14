@@ -60,6 +60,7 @@ rust:zgx::scene::Direction::of_language         dir
 rust:zgx::scene::DropShadow                     drop_shadow
 rust:zgx::scene::Effects                        filter
 rust:zgx::scene::Effects::color_matrix          filter
+rust:zgx::scene::Effects::paints_layer          filter
 rust:zgx::scene::FadeMask                       fade
 rust:zgx::scene::Feather                        clip_feather
 rust:zgx::scene::Feather::new                   clip_feather
