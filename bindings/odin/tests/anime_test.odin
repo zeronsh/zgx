@@ -477,3 +477,45 @@ animes_utils_and_eases_are_odins :: proc(t: ^testing.T) {
 		ui.set_now("#box", {{"width", 40}})
 	}
 }
+
+// What one card's animations heard: their `data`, as `context.user_ptr`.
+Card_Heard :: struct {
+	began, completed, then, called, landed: int,
+}
+card_of :: proc() -> ^Card_Heard {return cast(^Card_Heard)context.user_ptr}
+card_began :: proc(_: ui.Animation) {card_of().began += 1}
+card_completed :: proc(_: ui.Animation) {card_of().completed += 1}
+card_then :: proc(_: ui.Animation) {card_of().then += 1}
+card_called :: proc(_: ui.Animation) {card_of().called += 1}
+card_landed :: proc() {card_of().landed += 1}
+
+// Cards sharing one set of handlers each hear their own data: an
+// animation's handlers, what follows it, a timeline's call and a spring's
+// landing.
+@(test)
+animation_handlers_run_with_their_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.column({ui.id("left"), ui.w(40), ui.h(20)}),
+		ui.column({ui.id("right"), ui.w(40), ui.h(20)}),
+	}))
+	left, right: Card_Heard
+	a := ui.animate("#left", {{"width", 80}}, {duration = 100, on_begin = card_began, on_complete = card_completed, data = &left})
+	b := ui.animate("#right", {{"width", 80}}, {duration = 200, on_complete = card_completed, data = &right})
+	ui.animation_then(b, card_then, &right)
+	tl := ui.timeline()
+	testing.expect(t, ui.timeline_call(tl, card_called, data = &left))
+	page := ui.state(0.0)
+	run := ui.spring_to(page, 1, {response = 100}, card_landed, &right)
+	ui.wait(h, 2000)
+	testing.expect_value(t, left, Card_Heard{began = 1, completed = 1, called = 1})
+	testing.expect_value(t, right, Card_Heard{completed = 1, then = 1, landed = 1})
+	ui.spring_stop(run)
+	ui.release_animation(a)
+	ui.release_animation(b)
+	ui.release_animation(tl)
+	// Taken by a scroll's and a drag's options too.
+	_ = ui.on_scroll(on_enter = card_called, data = &left)
+	_ = ui.Draggable_Params{on_grab = proc(_: ui.Draggable) {card_of().began += 1}, data = &left}
+}
