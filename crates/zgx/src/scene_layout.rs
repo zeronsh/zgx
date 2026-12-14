@@ -414,11 +414,10 @@ fn style_with(
     // measurement. An overlay stacks its children as CSS grid stacks items
     // in one area: a single track each way, its children aligned there on
     // their own, `align` across (`justify-items`) and `justify` down
-    // (`align-items`). Explicit Grid overrides this policy.
+    // (`align-items`). Explicit Grid overrides this policy. Its one track
+    // each way is set where it is laid out (`stacked_tracks`).
     if !leaf && layout == Layout::Overlay && options.display != Some(ViewDisplay::Grid) {
         output.display = t::Display::Grid;
-        output.grid_template_columns = taffy::style_helpers::evenly_sized_tracks(1);
-        output.grid_template_rows = taffy::style_helpers::evenly_sized_tracks(1);
         output.justify_items = Some(match style.align {
             Align::Baseline => t::AlignItems::Start,
             other => align(other),
@@ -427,6 +426,38 @@ fn style_with(
         output.justify_content = None;
     }
     output
+}
+thread_local! {
+    /// A stacking overlay's one track each way, made once.
+    static ONE_TRACK: Vec<taffy::style::GridTemplateComponent<String>> =
+        taffy::style_helpers::evenly_sized_tracks(1);
+}
+/// Whether `held` is `mapped` (a stacking overlay's style, made without its
+/// one track each way) with those tracks. If not, `mapped` gets them:
+/// `held`'s own when it has them, so that laying an overlay out again makes
+/// no lists.
+fn stacked_tracks(held: &mut t::Style, mapped: &mut t::Style) -> bool {
+    let has_them =
+        ONE_TRACK.with(|one| held.grid_template_columns == *one && held.grid_template_rows == *one);
+    if !has_them {
+        (mapped.grid_template_columns, mapped.grid_template_rows) = one_track_each_way();
+        return false;
+    }
+    let columns = std::mem::take(&mut held.grid_template_columns);
+    let rows = std::mem::take(&mut held.grid_template_rows);
+    let same = held == mapped;
+    let target = if same { held } else { mapped };
+    target.grid_template_columns = columns;
+    target.grid_template_rows = rows;
+    same
+}
+/// A stacking overlay's tracks, made anew.
+#[cold]
+fn one_track_each_way() -> (
+    Vec<taffy::style::GridTemplateComponent<String>>,
+    Vec<taffy::style::GridTemplateComponent<String>>,
+) {
+    ONE_TRACK.with(|one| (one.clone(), one.clone()))
 }
 /// An overlay's vertical alignment of each child (see `Justify`).
 fn overlay_down(value: Justify) -> t::AlignItems {
@@ -1121,7 +1152,15 @@ impl Scene {
         mapping_options.min_height = None;
         mapping_options.max_height = None;
         let mut mapped = style_with(&root_style, mapping_options, layout, false);
+        // A stacking overlay's one track each way (`stacked_tracks`), or a
+        // template's in their place.
+        let mut stacked_root =
+            layout == Layout::Overlay && root_options.display != Some(ViewDisplay::Grid);
         if let Some(template) = self.grid_template(id) {
+            if stacked_root {
+                stacked_root = false;
+                (mapped.grid_template_columns, mapped.grid_template_rows) = one_track_each_way();
+            }
             grid_template(&mut mapped, template);
         }
         mapped.position = t::Position::Relative;
@@ -1192,7 +1231,12 @@ impl Scene {
             }
         }
         let auto_width = mapped.size.width.is_auto();
-        if cache.tree.style(root).expect("retained root style") != &mapped {
+        let held = cache.tree.style_mut(root).expect("retained root style");
+        let same = match stacked_root {
+            true => stacked_tracks(held, &mut mapped),
+            false => held == &mapped,
+        };
+        if !same {
             cache
                 .tree
                 .set_style(root, mapped)
