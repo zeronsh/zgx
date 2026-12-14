@@ -896,6 +896,12 @@ thread_local! {
     /// Where a headless save dialog answers (`zgx_headless_save_into`).
     static SAVE_INTO: std::cell::RefCell<Option<std::path::PathBuf>> =
         const { std::cell::RefCell::new(None) };
+    /// The notifications clicked (`zgx_headless_click_notification`), by
+    /// tag, not yet told; and who waits to be.
+    static NOTIFICATION_CLICKS: std::cell::RefCell<(
+        std::collections::VecDeque<String>,
+        Option<std::task::Waker>,
+    )> = std::cell::RefCell::default();
 }
 
 /// A headless interface's platform: a clipboard (text, HTML, types of the
@@ -1015,6 +1021,18 @@ impl zgx::platform::Platform for StandIn {
                 None => Err("no file dialogs here (headless)".into()),
             }
         })
+    }
+    fn next_notification_click(&self) -> zgx::platform::Pending<Option<String>> {
+        // What a test clicked (`zgx_headless_click_notification`).
+        Box::pin(std::future::poll_fn(|cx| {
+            NOTIFICATION_CLICKS.with_borrow_mut(|(clicked, waiting)| match clicked.pop_front() {
+                Some(tag) => std::task::Poll::Ready(Some(tag)),
+                None => {
+                    *waiting = Some(cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+            })
+        }))
     }
 }
 
@@ -1253,6 +1271,30 @@ pub unsafe extern "C" fn zgx_headless_save_into(_headless: *mut Headless, dir: p
     // SAFETY: the caller's.
     let dir = unsafe { text(dir.at, dir.len) }.filter(|d| !d.is_empty());
     SAVE_INTO.set(dir.map(std::path::PathBuf::from));
+}
+
+/// As if the person clicked the notification tagged `tag`: its click
+/// handler (`zgx_notification_clicked`) is called as the interface next
+/// runs its tasks.
+///
+/// # Safety
+/// `headless` is live; `tag` is live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_click_notification(
+    _headless: *mut Headless,
+    tag: platform::RawStr,
+) {
+    // SAFETY: the caller's.
+    let Some(tag) = (unsafe { text(tag.at, tag.len) }) else {
+        return;
+    };
+    let waiting = NOTIFICATION_CLICKS.with_borrow_mut(|(clicked, waiting)| {
+        clicked.push_back(tag.to_owned());
+        waiting.take()
+    });
+    if let Some(waiting) = waiting {
+        waiting.wake();
+    }
 }
 
 /// A download as a page starts one (for `zgx_web_download_save` or

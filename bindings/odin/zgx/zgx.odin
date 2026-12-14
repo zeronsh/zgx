@@ -1489,6 +1489,9 @@ echo_sockets :: proc(h: Headless, on := true) {zgx_headless_sockets(Raw_Headless
 // Save dialogs answer as if the person took the suggested name in folder
 // `dir` ("": none again, each saying there are no dialogs).
 answer_saves_in :: proc(h: Headless, dir: string) {zgx_headless_save_into(Raw_Headless(h), raw_str(dir))}
+// As if the person clicked the notification tagged `tag`: its `on_click`
+// runs as the interface next runs its tasks (`ui.wait`).
+click_notification :: proc(h: Headless, tag: string) {zgx_headless_click_notification(Raw_Headless(h), raw_str(tag))}
 @(private)
 call_saved :: proc "c" (data: rawptr, _: rawptr, at: [^]u8, len: uint) {
 	context = handler_context

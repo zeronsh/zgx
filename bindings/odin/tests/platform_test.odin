@@ -41,6 +41,48 @@ a_notification_says_how_it_went :: proc(t: ^testing.T) {
 	testing.expect_value(t, notified, ui.Notified.Unsupported)
 }
 
+Notice_Clicks :: struct {
+	chat, newer: int,
+}
+saved_notice_clicks: int
+
+@(test)
+a_notifications_click_runs_its_on_click :: proc(t: ^testing.T) {
+	h := ui.headless()
+	ui.mount(h, ui.text({"x"}))
+	c := Notice_Clicks{}
+	ui.notify("Ada", proc(_: ui.Notified, _: string, _: ^Notice_Clicks) {}, &c, body = "lunch?", tag = "chat-ada", on_click = proc(c: ^Notice_Clicks) {
+		c.chat += 1
+	})
+	ui.notify("Saved", tag = "saved", on_click = proc() {saved_notice_clicks += 1})
+	ui.click_notification(h, "chat-ada")
+	ui.wait(h, 0)
+	testing.expect_value(t, c.chat, 1)
+	testing.expect_value(t, saved_notice_clicks, 0)
+	ui.click_notification(h, "saved")
+	ui.click_notification(h, "someone else's")
+	ui.wait(h, 0)
+	testing.expect_value(t, saved_notice_clicks, 1)
+	testing.expect_value(t, c.chat, 1)
+	// One with the same tag takes its clicks.
+	ui.notify("Ada", proc(_: ui.Notified, _: string, _: ^Notice_Clicks) {}, &c, tag = "chat-ada", on_click = proc(c: ^Notice_Clicks) {
+		c.newer += 1
+	})
+	ui.click_notification(h, "chat-ada")
+	ui.wait(h, 0)
+	testing.expect_value(t, c.chat, 1)
+	testing.expect_value(t, c.newer, 1)
+	ui.destroy(h)
+	// The next interface listens again.
+	h = ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	ui.notify("Saved", tag = "saved", on_click = proc() {saved_notice_clicks += 1})
+	ui.click_notification(h, "saved")
+	ui.wait(h, 0)
+	testing.expect_value(t, saved_notice_clicks, 2)
+}
+
 dialog_paths: int
 // Whether each said it has no dialogs (what it said is lent for the call).
 dialog_refused, save_refused: bool

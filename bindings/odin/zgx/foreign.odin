@@ -270,6 +270,7 @@ foreign lib {
 	zgx_headless_paste :: proc(headless: Raw_Headless) -> bool ---
 	zgx_headless_copy :: proc(headless: Raw_Headless, text: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_headless_save_into :: proc(headless: Raw_Headless, dir: Raw_Str) ---
+	zgx_headless_click_notification :: proc(headless: Raw_Headless, tag: Raw_Str) ---
 	zgx_headless_download :: proc(f: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_headless_sockets :: proc(headless: Raw_Headless, echo: bool) ---
 	zgx_headless_key :: proc(headless: Raw_Headless, name: [^]u8, len: uint, held: u32) -> bool ---
@@ -390,6 +391,7 @@ foreign lib {
 	zgx_open_url :: proc(at: [^]u8, len: uint) -> bool ---
 	zgx_badge :: proc(at: [^]u8, len: uint) -> bool ---
 	zgx_notify :: proc(title: [^]u8, title_len: uint, body: [^]u8, body_len: uint, tag: [^]u8, tag_len: uint, done: Raw_Notified, data, user: rawptr) ---
+	zgx_notification_clicked :: proc(tag: [^]u8, tag_len: uint, f: Raw_Callback, data, user: rawptr) ---
 	zgx_open_files :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
