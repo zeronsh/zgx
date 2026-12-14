@@ -111,6 +111,21 @@ heard `ThemeChanged`, so its content kept its mode too.
    `scripts/windows_settings_smoke.py --both`: switched both ways while
    the window runs, its title bar and its content follow within a second.
 
+Under a contrast theme winit said light whatever the theme, Night sky's
+black window included, where Chrome takes `prefers-color-scheme` from the
+theme's window colour; and it asked for high contrast with a structure of
+no size.
+
+10. Under a contrast theme `should_use_dark_mode` is the theme's own: dark
+    where its window colour (`COLOR_WINDOW`) has a relative luminance under
+    0.33, as Chrome's `NativeThemeWin::CalculatePreferredColorScheme`
+    decides (`dark_mode::is_dark_window`); `SPI_GETHIGHCONTRAST` is given
+    `HIGHCONTRASTA`'s size (`src/platform_impl/windows/dark_mode.rs`).
+    Switched on or off, `WM_SETTINGCHANGE` reads it again as before.
+    Checked by `dark_mode::tests::a_contrast_theme_is_dark_by_its_window_colour`
+    and `a_contrast_theme_switched_on_is_dark_by_its_window` (CI's
+    windows job).
+
 ## Windows: `WindowEvent::Occluded`
 
 Windows has no event for a window being covered, and winit sent none, so a
@@ -607,3 +622,22 @@ through `XFilterEvent` to an XIM server as well.
   event's, for keys an input method sends back (`ForwardKeyEvent`).
 
 zgx-desktop's `ibus.rs`; `scripts/x11_ibus_smoke.py`.
+
+## X11: a desktop's scale is Chrome's, GTK's window scale included
+
+winit took a monitor's scale from `Xft.dpi` alone (XSETTINGS' `Xft/DPI`,
+else the resource) over 96, so a desktop scaled by `GDK_SCALE` or GNOME's
+window scale (XSETTINGS' `Gdk/WindowScalingFactor`) drew at 1 where Chrome
+and GTK drew at 2. `scale_factor_for` (`util/randr.rs`) now takes, unless
+`WINIT_X11_SCALE_FACTOR` says otherwise, `desktop_scale` (`util/desktop_scale.rs`):
+the window scale (`GDK_SCALE`, else `Gdk/WindowScalingFactor`, else 1) times
+the font DPI (`Gdk/UnscaledDPI` with a window scale from XSETTINGS, which
+GNOME sets beside an `Xft/DPI` that already holds it, else `Xft.dpi` as
+before; `GDK_SCALE` scales `Xft/DPI` as it is) over 96, rounded to
+64ths, as Chrome 158's `devicePixelRatio` under each in Xvfb (110 dpi is
+73/64, not 110/96). The monitor's size counts only where none is set, as
+before. `xsettings.rs` reads any integer setting (`xsettings_integer`).
+A change of XSETTINGS rescales windows as a change of `Xft/DPI` did.
+
+zgx-desktop's `tests/desktop_scale.rs` includes `desktop_scale.rs`;
+`scripts/fractional_scale_smoke.py` checks it against Chrome.

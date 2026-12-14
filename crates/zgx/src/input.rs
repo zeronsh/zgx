@@ -885,6 +885,16 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// How far the pointer moves from a press before it is a drag, until the
 /// host gives the system's: Windows' default (`SM_CXDRAG`).
 const DRAG_THRESHOLD: f32 = 4.;
+
+/// Whether the pointer, moved `dx` and `dy` points from a press, is past
+/// the drag `threshold`: farther than it along either axis, as Windows'
+/// `DragDetect` measures (`SM_CXDRAG` on either side of the press, a box),
+/// and GTK's and Chrome's drags do. Measured round, a move of 3 by 3 went
+/// past a threshold of 4 that none of them leaves.
+#[doc(hidden)]
+pub fn past_drag_threshold(dx: f32, dy: f32, threshold: f32) -> bool {
+    dx.abs() > threshold || dy.abs() > threshold
+}
 impl Default for ClickTracker {
     fn default() -> Self {
         Self(None, DOUBLE_CLICK, None)
@@ -4825,6 +4835,18 @@ mod tests {
         );
         d.dispatch(&scene, release);
         assert_eq!(*hits.borrow(), 1);
+    }
+
+    /// A drag begins past the threshold along either axis, as Windows'
+    /// `DragDetect` box and GTK's and Chrome's drags measure it: 3 by 3
+    /// from the press is still a click at 4, though 4.2 points away.
+    #[test]
+    fn a_drag_begins_past_the_threshold_along_either_axis() {
+        assert!(!past_drag_threshold(3., 3., 4.));
+        assert!(!past_drag_threshold(-4., 4., 4.), "on its edge");
+        assert!(past_drag_threshold(4.5, 0., 4.));
+        assert!(past_drag_threshold(0., -4.5, 4.));
+        assert!(past_drag_threshold(5., 5., 4.));
     }
 }
 

@@ -732,14 +732,17 @@ jobs:
             echo "::error title=Chrome parity::the headless shell is missing libraries"; exit 1
           fi
           python3 scripts/parity/test_guard.py
+          python3 scripts/parity/test_run.py
           cargo build -p zgx-gpu --example chrome_parity --locked
           python3 scripts/parity/run.py --skip-noise --out "$RUNNER_TEMP/parity" \
             --chrome "$chrome/chrome-headless-shell-linux64/chrome-headless-shell" > /dev/null
           report_only=$([ "$ZGX_PARITY_ENFORCE" = true ] || echo --report-only)
           python3 scripts/parity/guard.py check scripts/parity/baseline-linux.json "$RUNNER_TEMP/parity" \
             --diffs "$RUNNER_TEMP/parity-diff" $report_only
-      - name: Chrome parity's moved scenes
-        if: ${{ !cancelled() && steps.parity.outcome == 'failure' }}
+      # Every run's report (and the moved scenes' pictures), to bless the
+      # baseline from, report-only runs' too.
+      - name: Chrome parity's report and moved scenes
+        if: ${{ !cancelled() && steps.parity.outcome != 'skipped' }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -1842,8 +1845,10 @@ jobs:
       # separator bug), in one run.
       - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --lib --test components --test bundle --locked
       # HTML (CF_HTML's fragment), custom types, and image round-trips through
-      # the system clipboard (ignored locally), serialized so tests don't race.
-      - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --lib --locked -- --test-threads=1 --ignored --exact clipboard::tests::html_and_its_text_round_trip_through_the_system_clipboard clipboard::tests::types_round_trip_through_the_system_clipboard clipboard::tests::an_image_with_its_text_and_types_round_trips_through_the_system_clipboard
+      # the system clipboard (ignored locally), serialized so tests don't race;
+      # and each Windows setting changed live reaching a window (the runner's
+      # user's settings, changed and put back).
+      - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --lib --locked -- --test-threads=1 --ignored --exact clipboard::tests::html_and_its_text_round_trip_through_the_system_clipboard clipboard::tests::types_round_trip_through_the_system_clipboard clipboard::tests::an_image_with_its_text_and_types_round_trips_through_the_system_clipboard window_chrome::win::tests::each_setting_changed_live_is_followed --show-output
       # Windows-only desktop probes (swap chain alpha #513, wake handle #478):
       # standalone binaries since each builds a winit EventLoop.
       - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test opaque_swap_chain --test proxy_wake --test early_context --locked
@@ -1880,7 +1885,10 @@ jobs:
             $t::powershell_runs_completes_and_recalls $t::cmd_runs_commands $t::git_bash_runs_and_pages \
             2>&1 | tee programs.txt
           grep -q "test result: ok. 3 passed" programs.txt
-      - run: cargo test -p winit --lib --locked -- occlusion_area hwnd_dpi_keeps_no_gdi_handles a_deadline_already_armed_isnt_armed_again a_wheel_and_a_press_are_read_from_their_messages
+      - run: cargo test -p winit --lib --locked -- occlusion_area hwnd_dpi_keeps_no_gdi_handles a_deadline_already_armed_isnt_armed_again a_wheel_and_a_press_are_read_from_their_messages a_contrast_theme_is_dark_by_its_window_colour
+      # A contrast theme switched on while running: the runner's user's
+      # setting, changed and put back, alone.
+      - run: cargo test -p winit --lib --locked -- --ignored --exact platform_impl::windows::dark_mode::tests::a_contrast_theme_switched_on_is_dark_by_its_window
       # The vendored accesskit_windows' tests of zgx's patches (UIA's
       # HeadingLevel and Level, a grid cell named by its text for Narrator,
       # FindText, a font size in points, a password's value refused;
