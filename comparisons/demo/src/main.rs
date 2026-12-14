@@ -55,7 +55,7 @@ fn label(
         scene,
         parent,
         NodeKind::Text {
-            text: text.into(),
+            text: Into::<std::sync::Arc<str>>::into(text).into(),
             color: FG,
             font_size: size,
         },
