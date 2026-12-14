@@ -112,9 +112,10 @@ struct State {
     checked_at: Option<Instant>,
     /// The layout revision the last update saw.
     seen: Option<u64>,
-    /// Whether the last update saw layout change: a run of such updates (a
-    /// scroll, an animation) is checked at most every `WARNINGS_EVERY`.
-    moving: bool,
+    /// When an update last saw layout change: while it changes within
+    /// `WARNINGS_EVERY` of the last change (a scroll, an animation),
+    /// warnings are checked at most every `WARNINGS_EVERY`.
+    changed_at: Option<Instant>,
     reported: HashSet<(NodeId, WarningKind)>,
     warnings: Vec<Warning>,
     details: Vec<Line>,
@@ -143,9 +144,10 @@ enum Tone {
     Warning,
 }
 
-/// How often warnings are checked while layout changes every frame (a
-/// scroll, an animation): each check walks the whole scene. The layout such
-/// a run comes to rest at is checked at once.
+/// How often warnings are checked while layout keeps changing (a scroll, an
+/// animation): each check walks the whole scene. A change after this long
+/// unchanged is checked at once, and so is the first frame this long after
+/// a run of changes, at rest.
 const WARNINGS_EVERY: Duration = Duration::from_millis(250);
 
 /// Outlines drawn at most: the inspector stays usable in huge scenes.
@@ -283,8 +285,7 @@ impl Inspector {
         self.0.state.borrow().warnings.clone()
     }
     /// The warnings of `ui`'s layout as it is now: checked first if a run
-    /// of frames that each laid out again left it unchecked
-    /// (`WARNINGS_EVERY`).
+    /// of layout changes left it unchecked (`WARNINGS_EVERY`).
     #[doc(hidden)]
     pub fn settled_warnings(&self, ui: &Ui) -> Vec<Warning> {
         let layout = ui.scene.borrow().layout_revision();
@@ -350,16 +351,19 @@ impl Inspector {
             state.details.clear();
         }
         let layout = ui.scene.borrow().layout_revision();
-        let changed = state.seen.is_some_and(|seen| seen != layout);
-        state.seen = Some(layout);
-        let moving = std::mem::replace(&mut state.moving, changed) && changed;
         let now = Instant::now();
-        let due = !moving
-            || state
-                .checked_at
-                .is_none_or(|at| now.saturating_duration_since(at) >= WARNINGS_EVERY);
-        // Not due: checked as the run goes on, or by the frame after it
-        // rests (or `settled_warnings`).
+        let since = |at: Option<Instant>| {
+            at.is_none_or(|at| now.saturating_duration_since(at) >= WARNINGS_EVERY)
+        };
+        // Unchanged for a while before this frame (as it was before a
+        // change it brings), or not checked for a while.
+        let due = since(state.changed_at) || since(state.checked_at);
+        if state.seen.is_some_and(|seen| seen != layout) {
+            state.changed_at = Some(now);
+        }
+        state.seen = Some(layout);
+        // Not due: checked as the run goes on, by a frame once it rests, or
+        // when asked (`settled_warnings`).
         if self.warnings_enabled() && state.checked != Some(layout) && due {
             self.check_warnings(ui, &mut state, layout, now);
         }

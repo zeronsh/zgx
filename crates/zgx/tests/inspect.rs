@@ -337,50 +337,59 @@ fn warnings_are_checked_while_the_overlay_is_hidden() {
     assert_eq!(inspector.overlay(), None);
 }
 
-/// While every frame lays out again (a scroll, an animation), warnings are
+/// While layout keeps changing (a scroll, an animation), warnings are
 /// checked now and then, not each frame: each check walks the whole scene.
-/// The first frame of such a run is checked, the layout it rests at too,
-/// and `settled_warnings` checks whatever the last frame left.
+/// A change after a quiet spell is checked at once, a frame once the run
+/// rests checks what it came to, and `settled_warnings` checks whatever the
+/// last change left.
 #[test]
-fn warnings_are_checked_now_and_then_while_layout_changes_every_frame() {
+fn warnings_are_checked_now_and_then_while_layout_keeps_changing() {
     let (ui, handle) = mounted(suspicious);
     let inspector = Inspector::off();
     inspector.set_warnings(true);
     inspector.update(&ui, None);
     let clipped = handle.find("clipped").unwrap();
-    let overflows = |inspector: &Inspector| {
-        kinds(&inspector.warnings(), clipped).contains(&WarningKind::Overflow)
+    let overflows = |warnings: &[zgx::inspect::Warning]| {
+        kinds(warnings, clipped).contains(&WarningKind::Overflow)
     };
-    assert!(overflows(&inspector));
-    // A frame laid out again: its clip `tall` high.
-    let frame = |tall: f32| {
-        let mut style = ui.scene.borrow().style(clipped).clone();
-        style.height = Some(tall);
-        ui.scene.borrow_mut().set_style(clipped, style);
+    assert!(overflows(&inspector.warnings()));
+    // A frame laid out again, its clip `tall` high; or, at `None`, not.
+    let frame = |tall: Option<f32>| {
+        if let Some(tall) = tall {
+            let mut style = ui.scene.borrow().style(clipped).clone();
+            style.height = Some(tall);
+            ui.scene.borrow_mut().set_style(clipped, style);
+        }
         ui.prepare_frame();
         ui.scene.borrow_mut().flush();
         inspector.update(&ui, None);
     };
-    // The first frame that changes is checked: the clip holds its content.
-    frame(200.);
+    // The first change is checked: the clip holds its content.
+    frame(Some(200.));
     assert!(
-        !overflows(&inspector),
-        "the first change is checked at once"
+        !overflows(&inspector.warnings()),
+        "the first change, at once"
     );
-    // The next ones, each laid out again, wait their turn.
-    frame(40.);
+    // The next ones, and the frames between them, wait their turn.
+    frame(Some(40.));
+    frame(None);
     assert!(
-        !overflows(&inspector),
-        "laid out again the frame after: not checked again so soon"
+        !overflows(&inspector.warnings()),
+        "a change soon after: not checked again so soon, nor the frame after"
     );
     assert!(
-        kinds(&inspector.settled_warnings(&ui), clipped).contains(&WarningKind::Overflow),
+        overflows(&inspector.settled_warnings(&ui)),
         "asked, the layout as it is now"
     );
-    frame(200.);
-    frame(30.);
-    // At rest, the next frame checks what the run came to.
-    ui.prepare_frame();
-    inspector.update(&ui, None);
-    assert!(overflows(&inspector), "checked once it rests");
+    frame(Some(30.));
+    frame(Some(200.));
+    frame(None);
+    assert!(
+        overflows(&inspector.warnings()),
+        "still changing: the last check's (at 40)"
+    );
+    // At rest a while, the next frame checks what the run came to.
+    std::thread::sleep(std::time::Duration::from_millis(260));
+    frame(None);
+    assert!(!overflows(&inspector.warnings()), "checked once it rests");
 }
