@@ -1254,7 +1254,19 @@ impl Effects {
     /// another would clamp apart from it and its overlap show.
     #[inline]
     pub fn paints_layer(&self) -> bool {
-        self.filter_blur > 0. || self.brightness > 1. || self.contrast > 1. || self.saturate > 1.
+        // The three factors' greatest against 1, without a branch a factor:
+        // every effects write asks this of the old effects and the new.
+        let most = if self.brightness > self.contrast {
+            self.brightness
+        } else {
+            self.contrast
+        };
+        let most = if most > self.saturate {
+            most
+        } else {
+            self.saturate
+        };
+        (self.filter_blur > 0.) | (most > 1.)
     }
 }
 impl Default for Effects {
@@ -11810,10 +11822,7 @@ impl Scene {
     // Both entry points keep their own body: public calls do not pay for
     // another call, and styles do not normalize inherited fields again.
     #[inline(always)]
-    fn write_effects(&mut self, id: NodeId, mut effects: Effects) {
-        if self.backdrop_colored {
-            effects = self.backdrop_read(id, effects);
-        }
+    fn write_effects(&mut self, id: NodeId, effects: Effects) {
         if self.node(id).effects == effects {
             return;
         }
@@ -18230,6 +18239,12 @@ impl Scene {
             .is_some_and(|cold| !cold.snapping.is_empty())
         {
             self.snap_to_pixels();
+        }
+        // Backdrop colour filters read the backdrop through a blur, whatever
+        // effects were written since (`read_backdrops`): looked at here, once
+        // a frame, so no effects write asks.
+        if self.backdrop_colored {
+            self.read_backdrops();
         }
         // (A subtree goes without each node being told: its loops go here.)
         #[cfg(target_os = "macos")]
@@ -31687,7 +31702,7 @@ mod local_transform_tests {
         scene.set_backdrop_colors(pane, &[ColorFunction::Invert(1.)]);
         assert_eq!(scene.effects(pane).blur_radius, BACKDROP_READ);
         assert_eq!(scene.backdrop_color_steps(pane).len(), 1);
-        // A fade written later keeps the read.
+        // A fade written later keeps the read, from the frame's flush.
         scene.set_effects(
             pane,
             Effects {
@@ -31695,6 +31710,18 @@ mod local_transform_tests {
                 ..Effects::default()
             },
         );
+        scene.flush();
+        assert_eq!(scene.effects(pane).blur_radius, BACKDROP_READ);
+        // And a move written with a fade, as an animation writes them.
+        scene.set_transform_and_effects(
+            pane,
+            Transform { x: 4., y: 0. },
+            Effects {
+                opacity: 0.25,
+                ..Effects::default()
+            },
+        );
+        scene.flush();
         assert_eq!(scene.effects(pane).blur_radius, BACKDROP_READ);
         // A blur of its own stays as it was set.
         scene.set_effects(

@@ -4063,17 +4063,24 @@ type Backdrop = (
     zgx::scene::Effects,
     [f32; 4],
     [Option<zgx::scene::RoundRect>; 2],
-    ColorSteps,
+    // Boxed, and none without colour filters: every backdrop the walk
+    // meets carries it.
+    Option<Box<ColorSteps>>,
 );
 /// A backdrop filter's colour maps after its blur, each clamped after
 /// (`Scene::backdrop_color_steps`), and how many it has.
 type ColorSteps = ([zgx::scene::ColorMatrix; zgx::scene::COLOR_STEPS], u32);
-/// Node `id`'s backdrop colour steps (`ColorSteps`).
-fn color_steps_of(scene: &Scene, id: NodeId) -> ColorSteps {
+/// Node `id`'s backdrop colour steps (`ColorSteps`), if it has any. Out
+/// of line: the paint walks call it for each backdrop they meet.
+#[inline(never)]
+fn color_steps_of(scene: &Scene, id: NodeId) -> Option<Box<ColorSteps>> {
     let steps = scene.backdrop_color_steps(id);
+    if steps.is_empty() {
+        return None;
+    }
     let mut out = [[[0.; 4]; 3]; zgx::scene::COLOR_STEPS];
     out[..steps.len()].copy_from_slice(steps);
-    (out, steps.len() as u32)
+    Some(Box::new((out, steps.len() as u32)))
 }
 /// What a draw's quads sample: the glyph atlas, an image (or the effect
 /// atlas) by id, or a cached layer. One of them, never two.
@@ -22822,8 +22829,10 @@ fn batch_filters(draws: &[Draw], regions: &[(Rect, Scissor)], members: &[usize])
         .iter()
         .map(|&i| {
             let draw = &draws[i];
-            let &(bounds, effects, corners, rounded, colors) =
+            let (bounds, effects, corners, rounded, colors) =
                 draw.blur.as_deref().expect("batched filter");
+            let (bounds, effects, corners, rounded) = (*bounds, *effects, *corners, *rounded);
+            let colors = colors.as_deref().copied().unwrap_or_default();
             Filter {
                 bounds,
                 clip: draw.clip,

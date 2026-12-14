@@ -958,6 +958,23 @@ impl Scene {
             .filter(|_| self.backdrop_colored)
             .and_then(|cold| cold.backdrop_colors.get(&id))
     }
+    /// Each node with backdrop colour filters and no blur of its own given
+    /// the blur that reads its backdrop (`backdrop_read`), as the frame
+    /// flushes: effects written since may have none.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn read_backdrops(&mut self) {
+        let Some(cold) = self.cold.as_ref() else {
+            return;
+        };
+        let unread: Vec<NodeId> = (cold.backdrop_colors.keys().copied())
+            .filter(|&id| self.node(id).effects.blur_radius <= 0.)
+            .collect();
+        for id in unread {
+            let effects = self.node(id).effects;
+            self.set_finite_effects(id, self.backdrop_read(id, effects));
+        }
+    }
     /// `effects` for node `id` as its backdrop colour filters need them: a
     /// blur that reads the backdrop while it has some (`BACKDROP_READ`, if
     /// none was set), and not once it has none.
