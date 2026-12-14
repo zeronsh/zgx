@@ -1301,37 +1301,11 @@ impl Scene {
             - root_layout.border.top
             - root_layout.border.bottom)
             .max(0.);
-        let mut place = |child: NodeId, child_layout: t::Layout, percent: (f32, f32)| {
-            let child_constraints = Constraints {
-                width: Some(child_layout.size.width),
-                height: Some(child_layout.size.height),
-                percent_width: Some(percent.0),
-                percent_height: Some(percent.1),
-                force_width: Some(child_layout.size.width),
-                force_height: Some(child_layout.size.height),
-            };
-            if self
-                .node(child)
-                .style
-                .layout_options
-                .as_deref()
-                .is_some_and(|options| options.display == Some(ViewDisplay::None))
-            {
-                self.measure_hidden(child, child_constraints);
-            } else {
-                self.measure(child, child_constraints);
-            }
-            (
-                child,
-                Rect::new(
-                    child_layout.location.x,
-                    child_layout.location.y,
-                    child_layout.size.width,
-                    child_layout.size.height,
-                ),
-                child_constraints,
-            )
-        };
+        // An item's own percentage heights (a `min_h_percent`) count from
+        // this box's height where that is definite: not one it takes from
+        // what it holds, as taffy left them. A grid area or an overlay's is,
+        // and an absolute child's containing block always.
+        let definite_h = child_percent_height.is_some() || layout == Layout::Overlay;
         let positions = match grid {
             // A grid item's percentages count from its area, as taffy
             // placed it in it.
@@ -1340,22 +1314,87 @@ impl Scene {
                 .zip(children)
                 .map(|(child, key)| {
                     let (child_layout, area) = cache.tree.layout_in_grid(key);
-                    place(child, *child_layout, (area.width, area.height))
+                    self.place_laid::<false>(child, *child_layout, (area.width, area.height))
                 })
                 .collect(),
-            false => ids
-                .into_iter()
-                .zip(children)
-                .map(|(child, key)| {
-                    let child_layout = *cache.tree.layout(key).expect("computed child");
-                    place(child, child_layout, (inner_width, inner_height))
-                })
-                .collect(),
+            false => {
+                let inner = (inner_width, inner_height);
+                let placed = ids.into_iter().zip(children);
+                let laid = |key| *cache.tree.layout(key).expect("computed child");
+                match definite_h {
+                    true => placed
+                        .map(|(child, key)| self.place_laid::<false>(child, laid(key), inner))
+                        .collect(),
+                    false => placed
+                        .map(|(child, key)| self.place_laid::<true>(child, laid(key), inner))
+                        .collect(),
+                }
+            }
         };
         let size = (root_layout.size.width, root_layout.size.height);
         self.store_measurement(id, constraints, size, positions);
         self.node_mut(id).advanced_layout = Some(cache);
         size
+    }
+    /// `child`, laid out by taffy (`laid`), measured at the size it was
+    /// given there, its percentages against `percent`: no height where the
+    /// parent's is `INDEFINITE` (a loop of its own), but an absolute child's
+    /// against its containing block. An absolute child of `auto` height, its
+    /// top or bottom `auto` too, is as tall as what it holds: measured at its
+    /// own height again, unforced. Forced, that height would be a basis for
+    /// its children's percentage heights, which Chrome lays them out without
+    /// (a fixed height, indefinite to them: their `min-height: 50%` is none).
+    /// Inlined, as the closure it was: each child's placing is no call.
+    #[inline(always)]
+    fn place_laid<const INDEFINITE: bool>(
+        &mut self,
+        child: NodeId,
+        laid: t::Layout,
+        percent: (f32, f32),
+    ) -> ChildPlacement {
+        let style = &self.node(child).style;
+        let mut child_constraints = Constraints {
+            width: Some(laid.size.width),
+            height: Some(laid.size.height),
+            percent_width: Some(percent.0),
+            percent_height: Some(percent.1),
+            force_width: Some(laid.size.width),
+            force_height: Some(laid.size.height),
+        };
+        if INDEFINITE && !style.absolute {
+            child_constraints.percent_height = None;
+        }
+        // Most boxes have a height: one test for them.
+        if style.height.is_none()
+            && style.absolute
+            && style.height_percent.is_none()
+            && style.layout_options.as_deref().is_none_or(|options| {
+                (options.inset.top.is_none() || options.inset.bottom.is_none())
+                    && options.aspect_ratio.is_none()
+            })
+        {
+            child_constraints.height = None;
+            child_constraints.force_height = None;
+        }
+        let hidden = style
+            .layout_options
+            .as_deref()
+            .is_some_and(|options| options.display == Some(ViewDisplay::None));
+        if hidden {
+            self.measure_hidden(child, child_constraints);
+        } else {
+            self.measure(child, child_constraints);
+        }
+        (
+            child,
+            Rect::new(
+                laid.location.x,
+                laid.location.y,
+                laid.size.width,
+                laid.size.height,
+            ),
+            child_constraints,
+        )
     }
     /// `ids` with each laid out in its place (`set_display_contents`)
     /// replaced by its children, theirs too, in document order.
