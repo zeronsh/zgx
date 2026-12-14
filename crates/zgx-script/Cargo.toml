@@ -107,7 +107,7 @@ sha2 = "0.10"
 # Markdown for `ui.markdown` and `zgx_script::markdown`.
 pulldown-cmark = { version = "0.13", default-features = false }
 unicase = "2"
-smallvec = "1.16"
+smallvec = { version = "1.16", features = ["union"] }
 # Small integer keys (nodes) hashed by a multiply, not SipHash.
 rustc-hash = "2.1"
 # Devtools' snapshots (`inspect`).

@@ -3,6 +3,8 @@
 //! listed here.
 #[path = "../aat_caches_lazy.rs"]
 mod aat_caches_lazy;
+#[path = "../caret_place.rs"]
+mod caret_place;
 #[cfg(target_os = "macos")]
 #[path = "../cjk_cascade.rs"]
 mod cjk_cascade;
@@ -20,6 +22,9 @@ mod direct_write_glyphs;
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
 mod editor_selection;
+#[cfg(target_os = "macos")]
+#[path = "../emoji_face.rs"]
+mod emoji_face;
 #[path = "../emoji_presentation.rs"]
 mod emoji_presentation;
 #[path = "../fallback_baseline.rs"]
@@ -28,6 +33,8 @@ mod fallback_baseline;
 mod fallback_per_character;
 #[path = "../fallback_span_strut.rs"]
 mod fallback_span_strut;
+#[path = "../field_normal_line.rs"]
+mod field_normal_line;
 #[path = "../first_font.rs"]
 mod first_font;
 #[cfg(target_os = "macos")]
@@ -37,7 +44,7 @@ mod flex_wrap_text;
 mod font_replace;
 #[path = "../generic_first_family.rs"]
 mod generic_first_family;
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 #[path = "../glyph_phase.rs"]
 mod glyph_phase;
 #[path = "../gradient_text.rs"]
@@ -55,8 +62,16 @@ mod letter_spacing_fallback;
 mod line_mark_selection;
 #[path = "../low_density_text.rs"]
 mod low_density_text;
+#[path = "../nearest_weight.rs"]
+mod nearest_weight;
+#[path = "../no_area_text.rs"]
+mod no_area_text;
+#[path = "../physical_at.rs"]
+mod physical_at;
 #[path = "../rtl_editors.rs"]
 mod rtl_editors;
+#[path = "../rtl_fallback_runs.rs"]
+mod rtl_fallback_runs;
 #[path = "../span_box.rs"]
 mod span_box;
 #[path = "../span_corners.rs"]
@@ -66,6 +81,8 @@ mod strike_scaled;
 #[cfg(target_os = "macos")]
 #[path = "../synthetic_bold.rs"]
 mod synthetic_bold;
+#[path = "../synthetic_bold_key.rs"]
+mod synthetic_bold_key;
 #[path = "../text_scripts.rs"]
 mod text_scripts;
 #[path = "../text_selection.rs"]

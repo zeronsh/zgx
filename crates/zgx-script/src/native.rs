@@ -10,7 +10,7 @@
 //! `HOOK`, `ROLE`, `LABEL`), for the targeting scripts' contributions and
 //! filters use: none of it is read while nothing is registered.
 use crate::{
-    lower::{apply, apply_all, apply_in, is_corner, is_transform},
+    lower::{apply, apply_all, apply_in, apply_whole, is_corner, is_transform},
     node::{Lit, Prop, Ty},
     points::{Filtering, KidIds, Selectable, filtered, mount_point},
     variants::{Layer, Recipe, covers, over},
@@ -201,8 +201,8 @@ pub struct RawShadow {
 /// A background layer (`tag::LAYERS`): a linear gradient (`stop_count`
 /// [`RawStop`]s at `stops`, two at least, at CSS's `angle`), or else an
 /// image by path (`bg_image`); and its `bg_size`, `bg_position`,
-/// `bg_repeat`, `bg_clip` and `bg_origin` in CSS's syntax, each empty for
-/// the box's own or CSS's default.
+/// `bg_repeat`, `bg_clip`, `bg_origin` and `bg_attachment` in CSS's syntax,
+/// each empty for the box's own or CSS's default.
 #[doc(hidden)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -216,6 +216,7 @@ pub struct RawBackgroundLayer {
     pub bg_repeat: RawStr,
     pub bg_clip: RawStr,
     pub bg_origin: RawStr,
+    pub bg_attachment: RawStr,
 }
 /// The words styles take (`items`, `justify`, `direction`, `overflow`…),
 /// in the order of their indices: a word crosses as its index, and its
@@ -373,7 +374,7 @@ impl RawStr {
         }
         // SAFETY: the caller's.
         let bytes = unsafe { std::slice::from_raw_parts(self.at, self.len) };
-        std::str::from_utf8(bytes).unwrap_or("")
+        utf8(bytes)
     }
 }
 /// An input's submit: its text, UTF-8, `len` long, live for the call.
@@ -884,6 +885,26 @@ impl Plain<'_> {
     /// # Safety
     /// As [`build`]'s.
     unsafe fn made(&self, at: usize) -> View {
+        // SAFETY: the caller's.
+        unsafe { self.node(at) }
+    }
+    /// Node `at`'s view, with its children's, pushed onto `out`: made where
+    /// it is pushed, where a view returned and then pushed would move
+    /// (hundreds of bytes) twice.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    #[inline(never)]
+    unsafe fn made_into(&self, at: usize, out: &mut Vec<View>) {
+        // SAFETY: the caller's.
+        out.push(unsafe { self.node(at) });
+    }
+    /// What [`made`](Self::made) and [`made_into`](Self::made_into) make.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    #[inline(always)]
+    unsafe fn node(&self, at: usize) -> View {
         let (raw, props, kids) = (&self.nodes[at], self.props, self.kids);
         if raw.flags & (flag::AREA | flag::NAMED) != 0 {
             if raw.flags & flag::AREA != 0 {
@@ -913,14 +934,12 @@ impl Plain<'_> {
             // SAFETY: the caller's.
             view = unsafe { styled(view, own) };
         } else {
-            // A transform's parts and single corners combine (`apply_in`);
-            // every other style applies alone, as it is read.
-            let combined = own.iter().any(|p| {
-                Prop::ALL
-                    .get(p.prop as usize)
-                    .is_some_and(|prop| is_transform(*prop) || is_corner(*prop))
-            });
-            let mut lits: smallvec::SmallVec<[(Prop, Lit); 8]> = smallvec::SmallVec::new();
+            // Every style applies as it is read, as `apply_in` applies them,
+            // but a transform's parts, which combine, and what single
+            // corners refine (the radius or corners) are kept for the end
+            // (`apply_whole`).
+            let mut whole: smallvec::SmallVec<[(Prop, Lit); 4]> = smallvec::SmallVec::new();
+            let mut shaped = false;
             for p in own {
                 match p.prop {
                     extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
@@ -935,25 +954,38 @@ impl Plain<'_> {
                     // Texts, lists' settings and what selectors match: read apart.
                     0xF000.. => {}
                     prop => {
-                        if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
-                            if combined {
-                                lits.push((*prop, lit));
-                            } else {
-                                apply(view.styles_mut(), *prop, &lit);
+                        if let (Some(&prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
+                            if is_transform(prop) {
+                                shaped = true;
+                                whole.push((prop, lit));
+                                continue;
+                            }
+                            apply(view.styles_mut(), prop, &lit);
+                            if is_corner(prop) || matches!(prop, Prop::Rounded | Prop::Corners) {
+                                shaped |= is_corner(prop);
+                                whole.push((prop, lit));
                             }
                         }
                     }
                 }
             }
-            if !lits.is_empty() {
-                apply_in(view.styles_mut(), &lits);
+            if shaped {
+                apply_whole(view.styles_mut(), &whole);
             }
         }
         let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
-        for &kid in kids.get(range).unwrap_or(&[]) {
-            if (kid as usize) < at {
-                // SAFETY: the caller's.
-                view = view.child(unsafe { self.made(kid as usize) });
+        let kids = kids.get(range).unwrap_or(&[]);
+        if !kids.is_empty() {
+            // Each child made in place in the view's own children: through
+            // `child`, the view (hundreds of bytes) would move in and out
+            // for each, and a child returned would move again as it's added.
+            let into = view.children_mut();
+            into.reserve_exact(kids.len());
+            for &kid in kids {
+                if (kid as usize) < at {
+                    // SAFETY: the caller's.
+                    unsafe { self.made_into(kid as usize, into) };
+                }
             }
         }
         view
@@ -1134,10 +1166,17 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         true => 0..0,
         false => raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize),
     };
-    for &kid in kids.get(range).unwrap_or(&[]) {
-        if (kid as usize) < at {
-            // SAFETY: the caller's.
-            view = view.child(unsafe { made::<COMPOSED>(tree, kid as usize) });
+    let kids_given = kids.get(range).unwrap_or(&[]);
+    if !kids_given.is_empty() {
+        // Added in place: through `child`, the view would move in and out
+        // for each.
+        let into = view.children_mut();
+        into.reserve_exact(kids_given.len());
+        for &kid in kids_given {
+            if (kid as usize) < at {
+                // SAFETY: the caller's.
+                into.push(unsafe { made::<COMPOSED>(tree, kid as usize) });
+            }
         }
     }
     // After its children: what wraps it (a tooltip) wraps it whole.
@@ -1740,7 +1779,8 @@ fn rgba(word: u32) -> Color {
 unsafe fn layers_lit(p: &RawProp) -> Option<Lit> {
     use crate::node::{LayerLit, LayerSource};
     use zgx::decoration::{
-        BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize, CssBackground,
+        BackgroundAttachment, BackgroundBox, BackgroundPosition, BackgroundRepeat, BackgroundSize,
+        CssBackground,
     };
     if p.a == 0 {
         return None;
@@ -1784,6 +1824,7 @@ unsafe fn layers_lit(p: &RawProp) -> Option<Lit> {
                     size: text(layer.bg_size).and_then(BackgroundSize::parse),
                     position: text(layer.bg_position).and_then(BackgroundPosition::parse),
                     repeat: text(layer.bg_repeat).and_then(BackgroundRepeat::parse),
+                    attachment: text(layer.bg_attachment).and_then(BackgroundAttachment::parse),
                 },
             })
         })
@@ -1855,7 +1896,7 @@ unsafe fn text_of(own: &[RawProp]) -> View {
         && only.tag == tag::STR
     {
         // SAFETY: the caller's.
-        return text(String::from(unsafe { str_of(only) }));
+        return zgx::compose::text_str(unsafe { str_of(only) });
     }
     let mut parts = Vec::new();
     for p in texts.by_ref() {
@@ -1918,7 +1959,46 @@ unsafe fn str_of<'a>(p: &RawProp) -> &'a str {
     }
     // SAFETY: the caller's.
     let bytes = unsafe { std::slice::from_raw_parts(p.a as usize as *const u8, p.b as usize) };
-    std::str::from_utf8(bytes).unwrap_or("")
+    utf8(bytes)
+}
+
+/// `bytes` as text, empty if they are not UTF-8. Checked: a tree's strings
+/// are the caller's bytes (Odin's `string` promises none). ASCII, as most
+/// are, is told by its words' high bits, eight bytes at a time and a
+/// vector's worth when longer: core's check, a byte's work per byte on
+/// these lengths, costs a list's row of texts ~2.5 times as much.
+#[inline]
+pub(crate) fn utf8(bytes: &[u8]) -> &str {
+    if ascii(bytes) {
+        // SAFETY: ASCII is UTF-8.
+        unsafe { std::str::from_utf8_unchecked(bytes) }
+    } else {
+        std::str::from_utf8(bytes).unwrap_or("")
+    }
+}
+
+/// Whether every byte is ASCII: the high bits of all its words, the last
+/// read from its end (overlapping the one before), together.
+#[inline]
+fn ascii(bytes: &[u8]) -> bool {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let n = bytes.len();
+    if n < 8 {
+        let word = |at: usize| {
+            u32::from_ne_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+        };
+        return match n {
+            4.. => (word(0) | word(n - 4)) & HIGH as u32 == 0,
+            _ => bytes.iter().fold(0, |all, b| all | b) < 0x80,
+        };
+    }
+    let (words, _) = bytes.as_chunks::<8>();
+    let last = u64::from_ne_bytes(bytes[n - 8..].try_into().expect("eight bytes"));
+    words
+        .iter()
+        .fold(last, |all, w| all | u64::from_ne_bytes(*w))
+        & HIGH
+        == 0
 }
 
 /// An input's view, from its `INPUT_VALUE`, `PLACEHOLDER`, `MULTILINE`,
@@ -2238,5 +2318,31 @@ impl Rows {
             // Nothing better than `height` for the rows not yet mounted.
             measured_rows(offset, rows, overscan, keys, |_: &[u64], _| f32::NAN, made)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utf8;
+
+    /// Every length a word read handles apart (under four, under eight,
+    /// a vector's worth and its remainder), with a non-ASCII byte at each
+    /// place: valid UTF-8 kept, anything else empty, as core's check says.
+    #[test]
+    fn text_is_checked_as_cores_check_at_every_length_and_place() {
+        for n in 0..70 {
+            let ascii: Vec<u8> = (0..n).map(|i| b'a' + (i % 26) as u8).collect();
+            assert_eq!(utf8(&ascii).as_bytes(), &ascii[..]);
+            for at in 0..n {
+                let mut bad = ascii.clone();
+                bad[at] = 0xff;
+                assert_eq!(utf8(&bad), "", "0xff at {at} of {n}");
+                if at + 1 < n {
+                    let mut good = ascii.clone();
+                    good[at..at + 2].copy_from_slice("é".as_bytes());
+                    assert_eq!(utf8(&good), std::str::from_utf8(&good).unwrap());
+                }
+            }
+        }
     }
 }

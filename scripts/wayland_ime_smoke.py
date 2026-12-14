@@ -28,6 +28,9 @@ def main():
     parser.add_argument('--input-modes', action='store_true',
                         help="native_ime --input-modes: each field's input mode reaches the input method as its "
                              "content purpose (email, then digits)")
+    parser.add_argument('--content-hints', action='store_true',
+                        help="native_ime --content-hints: a field whose spelling is checked tells the input method "
+                             "so (text-input-v3's spellcheck hint), the next field doesn't")
     args = parser.parse_args()
     for name in ('Xvfb', 'openbox', 'sway', 'swaymsg', 'dbus-daemon', 'fcitx5', 'fcitx5-remote', 'xdotool', 'xwininfo', 'grim'):
         if not shutil.which(name):
@@ -92,7 +95,7 @@ def main():
                 if time.monotonic()>deadline or ime.poll() is not None: raise RuntimeError('Fcitx startup failed')
                 time.sleep(.1)
             with (args.output/'protocol.log').open('w') as protocol, (args.output/'application.log').open('w') as log:
-                command = [str(args.binary.resolve())] + (['--input-modes'] if args.input_modes else []) + (['--atom'] if args.atom else [])
+                command = [str(args.binary.resolve())] + (['--input-modes'] if args.input_modes else []) + (['--content-hints'] if args.content_hints else []) + (['--atom'] if args.atom else [])
                 app = subprocess.Popen(command, env=native, stdout=log, stderr=protocol)
                 deadline = time.monotonic()+10
                 while 'MODEL ' not in (args.output/'application.log').read_text():
@@ -141,11 +144,13 @@ def main():
                     snapshots.append(sample)
                     (args.output/'snapshots.json').write_text(json.dumps(snapshots,indent=2)+'\n')
                     subprocess.run(['grim',str((args.output/f'ime-{stage}.png').resolve())],env=env,check=True)
-                if args.input_modes:
+                if args.input_modes or args.content_hints:
                     # text-input-v3's content types, as the app sends them
-                    # with each enable: (hint, purpose), email 6, digits 2.
+                    # with each enable: (hint, purpose), email 6, digits 2;
+                    # the spellcheck hint 2 on a normal (0) field.
                     sent = []
-                    for y, purpose in ((82, 6), (174, 2)):
+                    fields = ((82, 6, 0), (174, 2, 0)) if args.input_modes else ((82, 0, 2), (174, 0, 0))
+                    for y, purpose, hint in fields:
                         offset = len((args.output/'protocol.log').read_text())
                         click(100, y)
                         deadline = time.monotonic()+6
@@ -155,12 +160,15 @@ def main():
                             if found or time.monotonic()>deadline or app.poll() is not None: break
                             time.sleep(.05)
                         sent.append((y, purpose, found))
-                        if not found or int(found[-1][1]) != purpose:
-                            raise AssertionError(f'the field at y={y} sent content types {found}, not purpose {purpose}')
+                        if not found or (int(found[-1][0]), int(found[-1][1])) != (hint, purpose):
+                            raise AssertionError(f'the field at y={y} sent content types {found}, '
+                                                 f'not hint {hint} and purpose {purpose}')
                     subprocess.run(['swaymsg',f'[pid={app.pid}] kill'],env=env,capture_output=True)
                     app.wait(timeout=25)
+                    checks = (['email content purpose','digits content purpose'] if args.input_modes else
+                              ['spellcheck hint on a checked field','no hint on the next'])
                     result=dict(result='pass', backend='native Wayland text-input-v3 / Sway / Fcitx5',
-                                checks=['email content purpose','digits content purpose'], sent=sent)
+                                checks=checks, sent=sent)
                     (args.output/'result.json').write_text(json.dumps(result,indent=2)+'\n')
                     print('PASS: '+', '.join(result['checks']))
                     return
@@ -262,8 +270,13 @@ def main():
             assert trace.count('COMMIT ') == 2, trace
             for token in ('zwp_text_input_v3', '.enable()', '.set_cursor_rectangle(', 'preedit_string("ni hao"', 'commit_string("你好"', 'commit_string("世界"'):
                 assert token in protocol, 'Missing protocol evidence: '+token
+            # The caret none wide, as GTK's GtkEntry and GtkTextView tell
+            # it (`linux_ime_survey.py`; before, a pixel).
+            rectangles=re.findall(r'\.set_cursor_rectangle\((-?\d+), (-?\d+), (-?\d+), (-?\d+)\)', protocol)
+            assert rectangles and all(int(w) == 0 for _, _, w, _ in rectangles), rectangles
             result=dict(result='pass', backend='native Wayland text-input-v3 / Sway / Fcitx5 Pinyin', client_display_unset=True,
-                        checks=['native preedit','Unicode commits','Escape cancellation','focus switch cancellation','separate editor models'], snapshots=snapshots,
+                        checks=['native preedit','Unicode commits','Escape cancellation','focus switch cancellation','separate editor models',
+                                'the caret none wide'], snapshots=snapshots,
                         limitations=['Does not test external model replacement or read-only changes.', 'Does not test rapid-input delivery, delayed stale done serials, or guarantee serial-based cancellation.'])
             (args.output/'result.json').write_text(json.dumps(result,indent=2)+'\n')
             print('PASS: '+', '.join(result['checks']))

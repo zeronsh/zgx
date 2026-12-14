@@ -89,6 +89,37 @@ it shows is the compositor's to choose; sway and Hyprland float a window of
 a fixed size and centre it, over the whole output. `covers_display_smoke.py`
 checks it under sway at 1, 2 and 1.5.
 
+## Fractional scaling
+
+On Wayland a window draws at its output's own scale, fractional ones
+included, and the compositor shows its pixels one for one: winit binds
+`wp_fractional_scale_v1` and `wp_viewporter`, hears the output's scale in
+120ths (`preferred_scale(150)` for 1.25), commits a buffer of that many
+device pixels (1000 by 750 for an 800 by 600 window at 1.25) with a buffer
+scale of 1, and sets the viewport's destination to the window's logical
+size. Moved to an output scaled 1.5 it hears 180 and draws 1200 by 900. A
+line of whole logical pixels has edges on device pixels there, and the
+renderer snaps boxes to them, so it is black and white with no grey across
+it; Chrome and GTK 4 draw at the same scale but leave lines between pixels
+grey. Nothing is drawn at 2 and scaled down.
+
+On X11 the desktop has one scale, taken as Chrome takes it: GTK's window
+scale (`GDK_SCALE`, else XSETTINGS' `Gdk/WindowScalingFactor`, GNOME's
+whole-number scale) times its font DPI over 96, in 64ths. The font DPI is
+XSETTINGS' `Gdk/UnscaledDPI` where the window scale is XSETTINGS' (GNOME
+sets it beside an `Xft/DPI` that already holds the window scale), else
+`Xft/DPI`, else the `Xft.dpi` resource. So `Xft.dpi: 120` is 1.25, 110 is
+73/64, `GDK_SCALE=2` is 2 and 2.5 with `Xft.dpi: 120`, GNOME at 2 is 2 and
+2.5 with Large Text, and `GDK_SCALE=2` over GNOME at 2 is 4, as in Chrome.
+winit took `Xft.dpi` alone, so a session scaled by `GDK_SCALE` or GNOME's
+window scale drew zgx at 1 beside Chrome and GTK at 2. A change of XSETTINGS
+(a scale changed in GNOME's Settings) rescales open windows.
+`WINIT_X11_SCALE_FACTOR` still overrides it. GTK 4 itself scales only by
+whole numbers on X11 and takes the DPI for its fonts alone. The arithmetic
+is `vendor/winit/src/platform_impl/linux/x11/util/desktop_scale.rs`, tested
+on every platform. `fractional_scale_smoke.py` checks both, beside Chrome
+and GTK 4 under the same sway and Xvfb.
+
 ## Launching
 
 A launcher hands a new app a token: `XDG_ACTIVATION_TOKEN` on Wayland,
@@ -345,7 +376,36 @@ extension. Also open: drawing a frame later in the refresh, as macOS does,
 would cut the animating case toward the at-rest one. On Wayland that needs
 the compositor's refresh phase, from `wp_presentation` feedback.
 
-## Input method candidates while scrolling
+## Input methods on X11
+
+zgx picks its input method on X11 as GTK picks its module. `ZGX_IME`
+(`ibus` or `xim`) decides first. Otherwise IBus is used when
+`GTK_IM_MODULE` is `ibus`, or when it is unset and `XMODIFIERS` names IBus
+(`@im=ibus`) or no input method at all, IBus being GTK's default where it
+is installed. Any other input method (Fcitx's `@im=fcitx`) goes through XIM.
+IBus is used only when its daemon is running (`IBUS_ADDRESS`, or the address
+file it wrote for the display); otherwise zgx uses XIM, as before.
+
+With IBus, zgx talks to it over D-Bus as GTK's and Qt's IBus modules do
+(`ibus.rs`), and winit opens no XIM. Each window that has an editor gets an
+input context, served on a thread of its own that sleeps on IBus's socket.
+- **Keys** go to IBus first. Each one is held until IBus says whether it
+  took it, and the answers are applied in the order the keys were sent, so a
+  fast burst keeps its order and a shortcut in it fires once, where it came.
+- **Timeout:** a key IBus never answers goes on as untaken after D-Bus's
+  default 25 s, the timeout GTK's module waits too (it passes -1 to GDBus).
+- **Preedit:** an engine's background (or its selection hint) is drawn as
+  the clause being converted, with the thick underline, and its underlines
+  as thin clauses.
+- **Surrounding text:** an engine that asks is told the text around the
+  caret, and may delete from it (`DeleteSurroundingText`). XIM carries
+  neither.
+- **Forwarded keys:** keys the engine sends back (`ForwardKeyEvent`) reach
+  the app as keys.
+
+`scripts/x11_ibus_smoke.py` checks all of this with an engine of its own;
+`native_ime_smoke.py --xim` keeps XIM, the fallback, checked.
+
 
 zgx gives the input method the caret's rectangle on every frame the caret
 moves, scrolling included, so the candidate window opens at the caret
