@@ -373,7 +373,7 @@ impl Raster {
                         break 'draw;
                     };
                     if item.effects.blur_radius > 0. {
-                        self.blur(visible, item.effects.blur_radius.ceil().min(64.) as usize);
+                        self.backdrop(scene, item, visible);
                     }
                     // Find's marks, under the selection.
                     for mark in scene.text_marks(item.id) {
@@ -726,7 +726,7 @@ impl Raster {
         // Mixed with the pixels under it by its blend mode.
         let mode = scene.blend(item.id);
         if item.effects.blur_radius > 0. {
-            self.blur(visible, item.effects.blur_radius.ceil().min(64.) as usize)
+            self.backdrop(scene, item, visible);
         }
         let (x0, y0, x1, y1) = self.region(visible);
         for py in y0..y1 {
@@ -1829,6 +1829,33 @@ impl Raster {
         }
     }
     // Separable sliding-window box filter: O(area), independent of blur radius.
+    /// What lies behind backdrop filter `item`, within `visible`, filtered:
+    /// blurred (not where it reads the backdrop for its colours alone,
+    /// `BACKDROP_READ`), then through its colour maps, each clamped
+    /// (`Scene::backdrop_color_steps`).
+    fn backdrop(&mut self, scene: &Scene, item: &zgx::scene::PaintItem<'_>, visible: Rect) {
+        let radius = item.effects.blur_radius;
+        if radius > zgx::scene::BACKDROP_READ {
+            self.blur(visible, radius.ceil().min(64.) as usize);
+        }
+        let steps = scene.backdrop_color_steps(item.id);
+        if steps.is_empty() {
+            return;
+        }
+        let (x0, y0, x1, y1) = self.region(visible);
+        for y in y0..y1 {
+            for pixel in &mut self.pixels[y * self.width + x0..y * self.width + x1] {
+                let mut rgb = [16, 8, 0].map(|shift| ((*pixel >> shift) & 255) as f32 / 255.);
+                for step in steps {
+                    rgb = step.map(|row| {
+                        (row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2] + row[3]).clamp(0., 1.)
+                    });
+                }
+                let [r, g, b] = rgb.map(|c| (c * 255.).round() as u32);
+                *pixel = (*pixel & 0xff00_0000) | (r << 16) | (g << 8) | b;
+            }
+        }
+    }
     fn blur(&mut self, bounds: Rect, radius: usize) {
         if radius == 0 {
             return;
@@ -2745,6 +2772,37 @@ mod tests {
                 "incremental image differs from full repaint at step {step}"
             );
         }
+    }
+    #[test]
+    fn backdrop_colors_clamp_between_functions_as_css_does() {
+        use zgx::scene::ColorFunction;
+        let mut s = scene();
+        let ground = rectangle(&mut s, 10., Color(200, 120, 40, 255));
+        s.set_style(
+            ground,
+            Style {
+                width: Some(80.),
+                height: Some(60.),
+                ..Default::default()
+            },
+        );
+        // A clear box filtering what lies behind it: brightness past 1 then
+        // contrast, clamped between as CSS clamps (217, not 234, for red).
+        let pane = rectangle(&mut s, 20., Color(0, 0, 0, 0));
+        s.set_backdrop_colors(
+            pane,
+            &[ColorFunction::Brightness(1.4), ColorFunction::Contrast(0.7)],
+        );
+        let mut r = Raster::new(100, 80);
+        let damage = s.flush().damage;
+        r.render(&s, &damage);
+        assert_eq!(r.pixels[30 * 100 + 30] & 0xff_ffff, 0xd9_9c_4d);
+        // Outside it, the backdrop as it is.
+        assert_eq!(r.pixels[30 * 100 + 15] & 0xff_ffff, 0xc8_78_28);
+        s.set_backdrop_colors(pane, &[]);
+        let damage = s.flush().damage;
+        r.render(&s, &damage);
+        assert_eq!(r.pixels[30 * 100 + 30] & 0xff_ffff, 0xc8_78_28);
     }
     #[test]
     fn blur_and_edge_fade_change_pixels_and_stay_stable() {
