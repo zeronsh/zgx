@@ -1,6 +1,8 @@
-// What the docs' MCP server (functions/api/mcp.ts) serves, from the site just
-// built: the pages `/llms.txt` lists, their Markdown, and the search index.
-// Run after `astro build` (part of `npm run build`).
+// What the docs' MCP server (functions/api/mcp.ts) bundles, from the site just
+// built: `/llms.txt` and the pages it lists, by URL, and the search index.
+// The pages' Markdown isn't bundled: the server reads it from the site's own
+// static `.md` files as `get_page` asks. Run after `astro build` (part of
+// `npm run build`).
 import fs from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -14,20 +16,13 @@ const budget = 2.5 * 1024 * 1024;
 
 const index = fs.readFileSync(path.join(dist, 'llms.txt'), 'utf8');
 const urls = [...index.matchAll(/\]\(https:\/\/zgx\.zeron\.sh(\/[^)\s]*)\.md\)/g)].map((m) => m[1]);
-// The changelog grows with every release and was the largest page by far (a
-// fifth of the budget): the server keeps its latest release and points at the
-// page for the rest, which the site serves in full.
-function latestRelease(url, markdown) {
-  const releases = [...markdown.matchAll(/^## \d/gm)];
-  if (releases.length < 2) return markdown;
-  const earlier = `Earlier releases: https://zgx.zeron.sh${url}.md\n`;
-  return `${markdown.slice(0, releases[1].index)}${earlier}`;
+for (const url of urls) {
+  if (!fs.existsSync(path.join(dist, `${url}.md`))) {
+    console.error(`build-mcp: /llms.txt lists ${url}, which has no ${url}.md`);
+    process.exit(1);
+  }
 }
-const pages = urls.map((url) => {
-  const markdown = fs.readFileSync(path.join(dist, `${url}.md`), 'utf8');
-  return { url, markdown: url.endsWith('/changelog') ? latestRelease(url, markdown) : markdown };
-});
-const pagesText = JSON.stringify({ index, pages });
+const pagesText = JSON.stringify({ index, urls });
 const searchText = fs.readFileSync(path.join(dist, 'api/search.json'), 'utf8');
 
 fs.mkdirSync(out, { recursive: true });
@@ -37,7 +32,7 @@ fs.writeFileSync(path.join(out, 'search.txt'), searchText);
 const compressed = gzipSync(pagesText).length + gzipSync(searchText).length;
 const mib = (n) => `${(n / 1024 / 1024).toFixed(2)} MiB`;
 if (compressed > budget) {
-  console.error(`build-mcp: the docs are ${mib(compressed)} compressed, over the ${mib(budget)} budget for a Function`);
+  console.error(`build-mcp: the search index and page list are ${mib(compressed)} compressed, over the ${mib(budget)} budget for a Function`);
   process.exit(1);
 }
-console.log(`build-mcp: ${pages.length} pages and the search index, ${mib(compressed)} compressed`);
+console.log(`build-mcp: ${urls.length} pages listed and the search index, ${mib(compressed)} compressed`);
