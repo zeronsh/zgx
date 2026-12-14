@@ -1524,6 +1524,14 @@ impl View {
         self.children.push(child.into());
         self
     }
+    /// Its children, to add to in place: what a tree built from data (a C
+    /// app's) pushes each child into, where `child` would move this view
+    /// in and out for each.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn children_mut(&mut self) -> &mut Vec<View> {
+        &mut self.children
+    }
     /// Add `child` before the existing children (what an owner adds as an
     /// element's first child).
     #[doc(hidden)]
@@ -2247,6 +2255,45 @@ impl View {
         self.accessibility_mut().description_when = Some(Box::new(description));
         self
     }
+    /// What this view controls (ARIA's `aria-controls`): the views of these
+    /// ids (`View::id`), as a tab controls its panel. Assistive technology
+    /// can go from it to them, and from them back. An id with no view
+    /// mounted, or none shown, is left out until there is.
+    ///
+    /// Set as the view's children close, with the regions of `child_when`:
+    /// an element's mount, which every view runs, keeps nothing of it.
+    #[doc(hidden)]
+    pub fn controls<I: Into<String>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
+        let ids: Box<[String]> = ids.into_iter().map(Into::into).collect();
+        if ids.is_empty() {
+            return self;
+        }
+        #[cfg(feature = "dom")]
+        {
+            self.accessibility_mut().controls = Some(ids.clone());
+            if __dom::DOM_ONLY {
+                return self;
+            }
+        }
+        self.rare_mut()
+            .conditional
+            .push(Box::new(move |ui: &mut Ui, parent, environment| {
+                // A scroll view's children go in its content, under its
+                // viewport: what controls is the view itself.
+                let scene = ui.scene.borrow();
+                let root = if scene.is_scroll_content(parent) {
+                    scene
+                        .parent(parent)
+                        .and_then(|viewport| scene.parent(viewport))
+                } else {
+                    Some(parent)
+                };
+                if let Some(root) = root {
+                    (ui.semantics.borrow_mut()).set_controls(root, ids, environment.registry);
+                }
+            }));
+        self
+    }
     /// Read after the name, as a hint (`aria-description`).
     pub fn accessible_description(mut self, description: impl Into<String>) -> Self {
         self.accessibility_mut().description = Some(description.into());
@@ -2785,9 +2832,10 @@ impl View {
         self.rare_mut().selectable = Some(selectable);
         self
     }
-    /// The highlight behind this selectable region's selected text, in place
-    /// of the theme's `selection` (and `selection.inactive`), as CSS's
-    /// `::selection { background }` does. For a selectable view.
+    /// The highlight behind this selectable region's or editor's selected
+    /// text, in place of the theme's `selection` (and `selection.inactive`),
+    /// as CSS's `::selection { background }` does. For a selectable view or
+    /// an editor.
     pub fn selection_color(self, color: crate::scene::Color) -> Self {
         self.selection_color_when(move || color)
     }
@@ -2802,7 +2850,7 @@ impl View {
             .background = Some(Box::new(color));
         self
     }
-    /// The colour of this selectable region's selected text, in place of
+    /// The colour of this selectable region's or editor's selected text, in place of
     /// the theme's `selection.text`, as CSS's `::selection { color }` does;
     /// transparent keeps each glyph's own. Glyphs recolour as they are laid
     /// out: nothing is shaped again.
@@ -2817,9 +2865,10 @@ impl View {
         self.rare_mut().selection_style.get_or_insert_default().text = Some(Box::new(color));
         self
     }
-    /// The corner radius of this selectable region's highlight, in place of
-    /// the theme's `selection.radius`, at most half a line; 0 draws its lines
-    /// as plain rectangles. For a selectable view.
+    /// The corner radius of this selectable region's or editor's highlight,
+    /// in place of the theme's `selection.radius`, at most half a line; 0
+    /// draws its lines as plain rectangles. For a selectable view or an
+    /// editor.
     pub fn selection_radius(self, radius: f32) -> Self {
         self.selection_radius_when(move || radius)
     }
@@ -3890,8 +3939,19 @@ fn mount_ancestor_list(
     let root = ui.container(parent, Layout::Overlay, size);
     ui.semantics
         .borrow_mut()
-        .set(root, SemanticNode::new(Role::ScrollView, ""));
+        .set(root, SemanticNode::new(list_role(keyboard_navigation), ""));
     (root, region)
+}
+/// What a virtual list is to assistive technology: with keyboard
+/// navigation its rows are list items (`compose_virtual_keyboard`), so it
+/// is their list, as a GtkListView is (and ARIA's `listitem` needs its
+/// `list`); without, a scroll view of what it holds.
+fn list_role(keyboard_navigation: bool) -> Role {
+    if keyboard_navigation {
+        Role::List
+    } else {
+        Role::ScrollView
+    }
 }
 /// A virtual list's size where nothing sizes it, 320 by 240: unlike a
 /// `scroll`, it is not as tall as what it holds, which would build every row.
@@ -9269,7 +9329,7 @@ fn open_element(
                 let root = ui.container(parent, Layout::Overlay, list_default_size());
                 ui.semantics
                     .borrow_mut()
-                    .set(root, SemanticNode::new(Role::ScrollView, ""));
+                    .set(root, SemanticNode::new(list_role(keyboard_navigation), ""));
                 root
             }
         }
@@ -9299,6 +9359,12 @@ fn open_element(
         ),
         Some(false) => ui.scene.borrow_mut().set_user_select(root, Some(false)),
         None => {}
+    }
+    // An editor's own selection colours (CSS's `::selection` on a field).
+    if let Some(editor) = &editor
+        && let Some(style) = rare.as_deref_mut().and_then(|r| r.selection_style.take())
+    {
+        crate::selection::style_editor(ui, root, editor.clone(), *style);
     }
     let own_focusable = rare.as_deref().and_then(|r| r.focusable);
     let focusable =
@@ -9626,6 +9692,7 @@ fn open_element(
             value,
             environment.typography.clone(),
             environment.services.get::<TaskRunner>(),
+            environment.services.get::<crate::frame::FrameClock>(),
         );
     }
     if let Some((value, range, step)) = slider_state {
@@ -11095,15 +11162,19 @@ pub(crate) fn fitted_image_size(
 /// it covers.
 const SWEEP: std::time::Duration = std::time::Duration::from_millis(1400);
 const SWEEP_WIDTH: f32 = 0.3;
+/// The most frames a second it sweeps at: smooth across a bar, and half a
+/// fast display's.
+const SWEEP_RATE: f64 = 60.;
 /// A progress bar's fill: `value` of its width, or (NaN, "indeterminate")
 /// a stretch of it sweeping across while the work's size is unknown, as
-/// AppKit's and the web's do; still headless (no runner).
+/// AppKit's and the web's do (`sweep_progress`).
 fn mount_progress(
     ui: &mut Ui,
     root: NodeId,
     value: Signal<f32>,
     typography: Signal<Typography>,
     runner: Option<Rc<TaskRunner>>,
+    frames: Option<Rc<crate::frame::FrameClock>>,
 ) {
     use crate::scene::{Style, Transform};
     let size = ui.observe_content_size(root);
@@ -11123,9 +11194,9 @@ fn mount_progress(
     let theme = ui.theme_scope();
     let scene = ui.scene.clone();
     let semantics = ui.semantics.clone();
-    let sweeping: Rc<RefCell<Option<TaskToken>>> = Rc::default();
     // Where the sweep is, 0 to 1 across: a task moves it a frame at a time.
     let phase = ui.signal(0_f32);
+    sweep_progress(ui, root, value.clone(), phase.clone(), runner, frames);
     ui.bind(root, move || {
         let raw = value.get();
         let indeterminate = raw.is_nan();
@@ -11172,21 +11243,7 @@ fn mount_progress(
                     y: 0.,
                 },
             );
-            if sweeping.borrow().is_none()
-                && let Some(runner) = &runner
-            {
-                let (phase, start) = (phase.clone(), crate::clock::now());
-                *sweeping.borrow_mut() = Some(runner.spawn(Box::pin(async move {
-                    loop {
-                        crate::timer::sleep(std::time::Duration::from_millis(16)).await;
-                        let t = (crate::clock::since(start).as_secs_f32() / SWEEP.as_secs_f32())
-                            .fract();
-                        phase.set(t);
-                    }
-                })));
-            }
         } else {
-            sweeping.borrow_mut().take();
             scene.set_style(fill, geometry);
             // A translated full-size fill stays clipped to the content
             // viewport, so value-only updates change no layout. Right to
@@ -11203,6 +11260,53 @@ fn mount_progress(
         semantics.borrow_mut().update(root, |node| {
             node.numeric_value = (!indeterminate).then_some(normalized as f64)
         });
+    });
+}
+/// An indeterminate bar's sweep: `phase` stepped at the window's frames
+/// while the bar shows (on screen, its window presented), and otherwise no
+/// task and no frame asked for, so a window with one scrolled away, hidden
+/// or covered goes idle. Whether it shows is observed from its first
+/// indeterminate value: a bar that only ever knows its value observes
+/// nothing. Time runs from one start, so a bar shown again is where it
+/// would have been. Without a runner or a frame clock (headless) it stays
+/// where it starts.
+fn sweep_progress(
+    ui: &mut Ui,
+    root: NodeId,
+    value: Signal<f32>,
+    phase: Signal<f32>,
+    runner: Option<Rc<TaskRunner>>,
+    frames: Option<Rc<crate::frame::FrameClock>>,
+) {
+    let (Some(runner), Some(frames)) = (runner, frames) else {
+        return;
+    };
+    let weak = ui.downgrade();
+    let shows: RefCell<Option<(Signal<bool>, Signal<bool>)>> = RefCell::default();
+    let start = crate::clock::now();
+    let task: Rc<RefCell<Option<TaskToken>>> = Rc::default();
+    ui.retain(root, task.clone());
+    ui.bind(root, move || {
+        drop(task.borrow_mut().take());
+        if !value.get().is_nan() {
+            return;
+        }
+        let Some(ui) = weak.upgrade() else { return };
+        let (visible, presented) = shows
+            .borrow_mut()
+            .get_or_insert_with(|| (ui.observe_visibility(root), ui.observe_presentation()))
+            .clone();
+        if !(presented.get() && visible.get()) {
+            return;
+        }
+        let (phase, frames) = (phase.clone(), crate::frame::FrameClock::clone(&frames));
+        *task.borrow_mut() = Some(runner.spawn(Box::pin(async move {
+            loop {
+                frames.next().max_rate(SWEEP_RATE).await;
+                let t = crate::clock::since(start).as_secs_f32() / SWEEP.as_secs_f32();
+                phase.set(t.fract());
+            }
+        })));
     });
 }
 /// The value a slider's `event` moves it to from `now`, within `min` and
@@ -11527,6 +11631,10 @@ pub(crate) struct Accessibility {
     /// `View::adjustable`: what moves a custom slider (boxed: few views
     /// have one).
     adjust: Option<Box<Adjust>>,
+    /// `View::controls`'s ids, for the DOM's `aria-controls` (a native
+    /// mount sets them with the view's regions).
+    #[cfg(feature = "dom")]
+    pub(crate) controls: Option<Box<[String]>>,
 }
 impl Accessibility {
     /// `Rare::merge_into`'s part for assistive technology: what the outer
@@ -11583,6 +11691,10 @@ impl Accessibility {
         if outer.adjust.is_some() {
             inner.adjust = outer.adjust;
         }
+        #[cfg(feature = "dom")]
+        if outer.controls.is_some() {
+            inner.controls = outer.controls;
+        }
     }
 }
 /// What moves a custom slider or spin button (`View::adjustable`): its
@@ -11637,6 +11749,8 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
         label,
         label_optional,
         adjust,
+        #[cfg(feature = "dom")]
+            controls: _,
     } = accessibility;
     // Composite widgets keep one Tab stop, as a browser's do.
     let focus_group = focus_group.or(match role {

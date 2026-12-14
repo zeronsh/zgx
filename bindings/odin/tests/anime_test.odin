@@ -93,6 +93,36 @@ the_next_interface_animates_too :: proc(t: ^testing.T) {
 	}
 }
 
+// An interface mounted over another (a stage over an app's, here a second
+// headless one) has an engine of its own: the first's animations go on
+// through it, and the first animates again once it goes.
+@(test)
+the_interface_before_animates_again_after :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.column({ui.id("card"), ui.w(40), ui.h(20), ui.text({"card"})})}))
+	a := ui.animate("#card", {{"width", 200}}, {duration = 300, ease = "linear"})
+	defer ui.release_animation(a)
+	ui.wait(h, 100)
+	over := ui.headless()
+	ui.mount(over, ui.column({ui.column({ui.id("bar"), ui.w(20), ui.h(20), ui.text({"bar"})})}))
+	b := ui.animate("#bar", {{"width", 140}}, {duration = 100, ease = "linear"})
+	testing.expect(t, b != nil)
+	ui.wait(over, 50)
+	ui.release_animation(b)
+	ui.destroy(over)
+	ui.wait(h, 300)
+	r, _ := ui.headless_bounds(h, "card", 1)
+	testing.expect_value(t, r[2], 200)
+	testing.expect(t, ui.animation_completed(a))
+	c := ui.animate("#card", {{"width", 60}}, {duration = 100, ease = "linear"})
+	testing.expect(t, c != nil)
+	ui.wait(h, 150)
+	r, _ = ui.headless_bounds(h, "card", 1)
+	testing.expect_value(t, r[2], 60)
+	ui.release_animation(c)
+}
+
 @(test)
 nothing_animates_before_an_interface_shows :: proc(t: ^testing.T) {
 	testing.expect(t, ui.animate("#card", {{"x", 10}}) == nil)
