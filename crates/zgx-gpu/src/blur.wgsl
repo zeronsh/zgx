@@ -1,10 +1,12 @@
 // Backdrop filters, a batch at a time. A filter's area (its visible pixels:
 // x0, y0, x1, y1) is blurred at one or more levels, each a slot of a shared
-// atlas holding the area, or the part of it the level serves, averaged down
-// by a power of two and blurred separably at that size: each sigma blurs
+// atlas holding the area, or the part of it the level serves, shrunk by
+// about a power of two and blurred separably at that size: each sigma blurs
 // where it spans at most 4 texels, as Skia's does (more past an eighth of
 // the size; `backdrop_factor`), so a wide blur costs about what a narrow
-// one does.
+// one does. A whole area shrinks as Skia shrinks a backdrop (`skia_grid`):
+// to whole texels about its centre, each a bilinear sample of the halving
+// before.
 // With an edge fade, sigma ramps from 0 at the bounds' edges to full `fade`
 // px inside them, quadratically (as `fade_edges` fades content), so the blur
 // sets in gently: levels halve sigma down to 2 px, and each pixel blends
@@ -24,9 +26,10 @@
 // area's original pixels (where mixed over a copy).
 struct Blur { bounds:vec4<f32>, effect:vec4<f32>, area:vec4<f32>, shape:vec4<f32>, slots:vec4<u32>, round0:vec4<f32>, radii0:vec4<f32>, round1:vec4<f32>, radii1:vec4<f32> }
 // `atlas`: the slot's texels (x, y, width, height); `region`: the target
-// pixel its first texel starts at, its factor, and its sigma in texels;
-// `owner.x`: its filter.
-struct Slot { atlas:vec4<f32>, region:vec4<f32>, owner:vec4<u32> }
+// pixel its first texel starts at, and a texel's width and height in px;
+// `owner.x`: its filter; `grid`: where the halvings' texels start (a corner
+// of each), the factor (1, 2, 4 or 8), and sigma in px.
+struct Slot { atlas:vec4<f32>, region:vec4<f32>, owner:vec4<u32>, grid:vec4<f32> }
 @group(0) @binding(0) var source:texture_2d<f32>;
 @group(0) @binding(1) var original:texture_2d<f32>;
 @group(0) @binding(2) var<storage, read> blurs:array<Blur>;
@@ -45,54 +48,68 @@ fn sigma(b:Blur, p:vec2<f32>)->f32{
  let t=clamp(min(d.x,d.y)/b.effect.y,0.,1.);
  return b.effect.z*t*t;
 }
-// Each texel: the mean of the area pixels in its factor-wide square, every
-// area pixel read once; bilinear samples between pixels average four at a
-// time. At factor 1, a copy.
-// A reduce's bilinear sample of the 2x2 texels at `start` + (x, y).
-fn tap(start:vec2<i32>, x:i32, y:i32, size:vec2<f32>)->vec4<f32>{
- return textureSampleLevel(source,linear,(vec2<f32>(start+vec2(x,y))+1.)/size,0.);
-}
-// A slot reaches as far past the area as its taps do; there, and where the
-// area ends inside a square, its pixels are the area's mirrored at its edges
-// (as Chrome mirrors a backdrop), so the blur's edge is the area's, not a
-// texel's.
+// A slot reaches as far past the area as its taps do; there its pixels are
+// the area's mirrored at its edges (as Chrome mirrors a backdrop), so the
+// blur's edge is the area's, not a texel's.
 fn mirrored(x:vec2<i32>, lo:vec2<i32>, hi:vec2<i32>)->vec2<i32>{
  let m=select(x,2*lo-1-x,x<lo);return clamp(select(m,2*hi-1-m,m>=hi),lo,hi-1);
 }
-@fragment fn fs_reduce(v:Vertex)->@location(0) vec4<f32>{
- let s=slots[v.index];let b=blurs[s.owner.x];let f=i32(s.region.z);
- let start=vec2<i32>(s.region.xy)+(vec2<i32>(v.p.xy)-vec2<i32>(s.atlas.xy))*f;
+// The area's bilinear sample at target point `p`, as a texture's: the four
+// pixels around it, mirrored where they leave the area.
+fn sampled(b:Blur, p:vec2<f32>)->vec4<f32>{
  let lo=vec2<i32>(b.area.xy);let hi=vec2<i32>(b.area.zw);
- var sum=vec4(0.);
- if f>1&&all(start>=lo)&&all(start+vec2(f)<=hi){
-  let size=vec2<f32>(textureDimensions(source));
-  // Each factor's taps written out (a loop of a count known only at run
-  // time kept each waiting on the last).
-  switch f {
-   case 2 { sum+=tap(start,0,0,size); }
-   case 4 { sum+=tap(start,0,0,size);sum+=tap(start,2,0,size);sum+=tap(start,0,2,size);sum+=tap(start,2,2,size); }
-   // Its four 4x4 squares' sums, from `fs_reduce4` (in `original`).
-   case 8 { let m=2*vec2<i32>(v.p.xy);sum+=textureLoad(original,m,0);sum+=textureLoad(original,m+vec2(1,0),0);sum+=textureLoad(original,m+vec2(0,1),0);sum+=textureLoad(original,m+vec2(1,1),0); }
-   default { for(var y=0;y<f;y+=2){for(var x=0;x<f;x+=2){sum+=tap(start,x,y,size);}} }
-  }
-  return sum*4./f32(f*f);
+ let q=p-.5;let c=vec2<i32>(floor(q));
+ if all(c>=lo)&&all(c+1<hi){
+  return textureSampleLevel(source,linear,p/vec2<f32>(textureDimensions(source)),0.);
  }
- for(var y=0;y<f;y++){for(var x=0;x<f;x++){sum+=textureLoad(source,mirrored(start+vec2(x,y),lo,hi),0);}}
- return sum/f32(f*f);
+ let t=q-floor(q);
+ let top=mix(textureLoad(source,mirrored(c,lo,hi),0),textureLoad(source,mirrored(c+vec2(1,0),lo,hi),0),t.x);
+ let bottom=mix(textureLoad(source,mirrored(c+vec2(0,1),lo,hi),0),textureLoad(source,mirrored(c+1,lo,hi),0),t.x);
+ return mix(top,bottom,t.y);
+}
+// Texel `k` of the first halving (2 px a texel from the grid's corner):
+// the area's sample at its centre.
+fn half(b:Blur, s:Slot, k:vec2<f32>)->vec4<f32>{return sampled(b,s.grid.xy+2.*k+1.);}
+// The second halving's first texel in a slot's halves: the one its first
+// texel's samples start from.
+fn quarter0(s:Slot)->vec2<f32>{return floor((s.region.xy-s.grid.xy)/4.);}
+// Each texel: one bilinear sample of the step before at its centre, as
+// Skia's draws do, halving to its factor (from the area at factor 2, the
+// first halving's texels at 4, the second's, in the halves, at 8). On a
+// grid of whole pixels from the same corner, the mean of each factor-wide
+// square.
+@fragment fn fs_reduce(v:Vertex)->@location(0) vec4<f32>{
+ let s=slots[v.index];let b=blurs[s.owner.x];
+ let p=s.region.xy+(v.p.xy-s.atlas.xy)*s.region.zw;
+ switch i32(s.grid.z) {
+  case 1 { return textureLoad(source,mirrored(vec2<i32>(floor(p)),vec2<i32>(b.area.xy),vec2<i32>(b.area.zw)),0); }
+  case 2 { return sampled(b,p); }
+  case 4 {
+   let u=(p-s.grid.xy)/2.-.5;let k=floor(u);let t=u-k;
+   return mix(mix(half(b,s,k),half(b,s,k+vec2(1.,0.)),t.x),mix(half(b,s,k+vec2(0.,1.)),half(b,s,k+1.),t.x),t.y);
+  }
+  default {
+   // From `fs_reduce4`'s texels, held to the slot's place in the halves.
+   let u=(p-s.grid.xy)/4.-.5;let k=floor(u);let t=u-k;
+   let o=2*vec2<i32>(s.atlas.xy);let n=2*vec2<i32>(s.atlas.zw);
+   let j=vec2<i32>(k-quarter0(s));
+   let at=o+clamp(j,vec2(0),n-1);let next=o+clamp(j+1,vec2(0),n-1);
+   let top=mix(textureLoad(original,at,0),textureLoad(original,vec2(next.x,at.y),0),t.x);
+   let bottom=mix(textureLoad(original,vec2(at.x,next.y),0),textureLoad(original,next,0),t.x);
+   return mix(top,bottom,t.y);
+  }
+ }
 }
 // A factor-8 reduce's first half, into the halves texture (rgba16f, as the
-// atlas) at twice the slot's place: each texel the sum of a 4x4 square's four
-// taps, for `fs_reduce` to add four of. Sixteen taps in flight in one shader
-// held so many registers that Metal's driver kept 32 MB of scratch while it
-// drew, and half as many threads waited on twice as many samples each. (An
-// rgba32f target, exact sums, opens an 8 MB block of its own on Metal.)
+// atlas) at twice the slot's place: each texel one of the second halving's,
+// the mean of the four first-halving texels it covers. Sixteen samples in
+// flight in one shader held so many registers that Metal's driver kept
+// 32 MB of scratch while it drew, and half as many threads waited on twice
+// as many samples each.
 @fragment fn fs_reduce4(v:Vertex)->@location(0) vec4<f32>{
- let s=slots[v.index];
- let start=vec2<i32>(s.region.xy)+(vec2<i32>(v.p.xy)-2*vec2<i32>(s.atlas.xy))*4;
- let size=vec2<f32>(textureDimensions(source));
- var sum=vec4(0.);
- sum+=tap(start,0,0,size);sum+=tap(start,2,0,size);sum+=tap(start,0,2,size);sum+=tap(start,2,2,size);
- return sum;
+ let s=slots[v.index];let b=blurs[s.owner.x];
+ let k=2.*(quarter0(s)+floor(v.p.xy)-2.*s.atlas.xy);
+ return (half(b,s,k)+half(b,s,k+vec2(1.,0.))+half(b,s,k+vec2(0.,1.))+half(b,s,k+1.))*.25;
 }
 // Texel `x` of `n`, mirrored at the edges (then held there, if the taps
 // reach past a whole mirror image of a tiny slot).
@@ -103,7 +120,7 @@ fn mirror(x:i32, n:i32)->i32{
 // adjacent taps merged into one bilinear sample where both lie inside it.
 fn along(v:Vertex, step:vec2<i32>)->vec4<f32>{
  let s=slots[v.index];let o=vec2<i32>(s.atlas.xy);let n=vec2<i32>(s.atlas.zw);
- let l=vec2<i32>(v.p.xy)-o;let st=s.region.w;
+ let l=vec2<i32>(v.p.xy)-o;let st=s.grid.w/dot(s.region.zw,vec2<f32>(step));
  let r=i32(ceil(3.*st));let q=exp(-.5/(st*st));
  let at=dot(l,step);let extent=dot(n,step);
  let size=vec2<f32>(textureDimensions(source));let axis=vec2<f32>(step);
@@ -148,7 +165,7 @@ fn amount(b:Blur, p:vec2<f32>)->f32{return b.effect.x*coverage(b,p)*kept(b.round
 // Level `k` at `p`, sampled up bilinearly inside its slot.
 fn level(b:Blur, k:u32, p:vec2<f32>)->vec4<f32>{
  let s=slots[b.slots.x+k];
- let t=clamp((p-s.region.xy)/s.region.z-vec2(.5),vec2(0.),s.atlas.zw-vec2(1.));
+ let t=clamp((p-s.region.xy)/s.region.zw-vec2(.5),vec2(0.),s.atlas.zw-vec2(1.));
  return textureSampleLevel(source,linear,(s.atlas.xy+t+.5)/vec2<f32>(textureDimensions(source)),0.);
 }
 // The blur at `p`, and how much of it replaces the backdrop: between levels
