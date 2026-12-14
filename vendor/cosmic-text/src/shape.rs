@@ -331,6 +331,10 @@ fn shape_fallback(
     } else {
         0.0
     };
+    // zgx: and a variable instance's kerning as HarfBuzz gives it at
+    // Chrome's font scale there: its variation's delta not rounded to a
+    // whole unit either (`zgx_delta_fraction`; SF's pairs from 18 px).
+    let deltas = cfg!(target_os = "macos") && !shaper.coords().is_empty();
     let glyph_infos = glyph_buffer.glyph_infos();
     let glyph_positions = glyph_buffer.glyph_positions();
 
@@ -361,6 +365,9 @@ fn shape_fallback(
         }
         if tracking != 0.0 && pos.zgx_tracked() {
             x_advance += tracking;
+        }
+        if deltas {
+            x_advance += pos.zgx_delta_fraction() / font_scale;
         }
         let y_advance = pos.y_advance as f32 / font_scale;
         let x_offset = pos.x_offset as f32 / font_scale;

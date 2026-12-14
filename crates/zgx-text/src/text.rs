@@ -5204,6 +5204,47 @@ mod variable_advance_tests {
             );
         }
     }
+
+    /// A variable instance's kerning keeps its fraction of a unit on macOS,
+    /// as HarfBuzz gives it at Chrome's font scale (16.16 pixels): SF's pairs
+    /// vary with its optical size, 17 to 28 px, so "2" kerns into "4" by
+    /// -46.3633 units at 24 px, rounded to -46, and the glyphs after it sat
+    /// up to 0.02 px right of Chrome's, a stem a quarter pixel over. Below
+    /// 17 px its optical size is the axis' end, its pairs whole units.
+    #[test]
+    fn a_variable_instances_kerning_keeps_its_fraction() {
+        let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") else {
+            return;
+        };
+        let mut fonts = FontSystem::new();
+        let data = crate::text::FontData::new(bytes).unwrap();
+        let family = data.families()[0].clone();
+        data.install(&mut fonts);
+        let style = FontStyle {
+            family: FontFamily::Named(family.into()),
+            ..Default::default()
+        };
+        // HarfBuzz 14.5's at size x 65536, in units.
+        for (text, size, advance) in [
+            ("24", 24., 1132.6367),
+            ("px", 18., 1143.0903),
+            ("px", 20., 1119.2734),
+            ("px", 16., 1160.),
+        ] {
+            let shaped = ShapedText::with_font(&mut fonts, text, size, None, &style);
+            let run = shaped.buffer.layout_runs().next().expect("a line");
+            let units = run.glyphs[0].w * 2048. / size;
+            let advance = if cfg!(target_os = "macos") {
+                advance
+            } else {
+                f32::round(advance)
+            };
+            assert!(
+                (units - advance).abs() < 0.01,
+                "{text} of SF at {size} px: {units} units, HarfBuzz's {advance}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

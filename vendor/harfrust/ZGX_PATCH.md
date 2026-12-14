@@ -66,6 +66,15 @@ kerning pairs and mark anchors work their deltas out again the same way.
    (`GlyphPosition::zgx_tracked`, hidden; zgx-harfrust 0.5.7). HarfBuzz
    scales the interpolated value to the font's scale unrounded, which is
    Chrome's 16.16 pixels: zgx-cosmic-text adds the fraction on macOS.
+10. `src/hb/ot/mod.rs`, `src/hb/ot/gpos/mod.rs`, `src/hb/buffer.rs`: a GPOS
+    variation delta is kept in 16.16 fixed point as read-fonts sums it
+    before rounding (`OtTables::delta_fixed`; `delta` rounds it as
+    before), and what an advance's delta was rounded off by kept in the
+    rest of its position's spare byte, in 128ths of a unit
+    (`GlyphPosition::zgx_delta_fraction`, hidden). HarfBuzz scales the
+    unrounded delta, and at Chrome's scale SF's kerning pairs, which vary
+    with its optical size, keep it (-46.36 units for "24" at 24 px):
+    zgx-cosmic-text adds it on macOS. Every whole unit is as before.
 
 A shaper's instance is fixed for its life, so a glyph's advance and a delta
 set's delta are too, and so is its point size: no cache changes a glyph, offset or advance.
