@@ -5533,7 +5533,10 @@ mod hinted_outline_tests {
     /// (`SkScalerContext::internalGetPath`): an "l" (a slanted stem) keeps
     /// its ink where the slanted regular "l" has it. Grown first, then
     /// slanted, the move back for its growth was slanted too, and the
-    /// glyph sat left of Chrome's.
+    /// glyph sat left of Chrome's. (Its ink within a tenth of a pixel:
+    /// Linux masks are Skia's, its edges at 1/64 pixel, and put either
+    /// outline's ink up to 0.03 pixels from where it is; grown first, the
+    /// ink was 0.2 pixels off.)
     #[test]
     fn a_slanted_bold_glyph_grows_round_its_slant() {
         use cosmic_text::{CacheKeyFlags, Style, Weight};
@@ -5571,7 +5574,7 @@ mod hinted_outline_tests {
                 "{style:?}: synthetic"
             );
             assert!(
-                (bold_x - x).abs() < 0.05 && (bold_y - y).abs() < 0.05,
+                (bold_x - x).abs() < 0.1 && (bold_y - y).abs() < 0.1,
                 "{style:?}: bold's ink at ({bold_x}, {bold_y}), regular's ({x}, {y})"
             );
         }
