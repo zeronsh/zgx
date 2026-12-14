@@ -23,11 +23,11 @@ import ApplicationServices
 
 let arguments = CommandLine.arguments
 guard (2...3).contains(arguments.count), let pid = pid_t(arguments[1]) else {
-    FileHandle.standardError.write("usage: ax_survey <pid> [survey|keys|tabs|list]\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: ax_survey <pid> [survey|keys|tabs|list|controls]\n".data(using: .utf8)!)
     exit(2)
 }
 let mode = arguments.count == 3 ? arguments[2] : "survey"
-guard ["survey", "keys", "tabs", "list"].contains(mode) else { exit(2) }
+guard ["survey", "keys", "tabs", "list", "controls"].contains(mode) else { exit(2) }
 guard AXIsProcessTrusted() else { exit(3) }
 let app = AXUIElementCreateApplication(pid)
 AXUIElementSetMessagingTimeout(app, 5)

@@ -31,6 +31,7 @@ jobs:
           prefix: macos
       - run: cargo build -p zgx-desktop --example atspi_text --locked
       - name: Survey
+        shell: bash -eo pipefail {0}
         run: |
           mkdir -p "$RUNNER_TEMP/survey"
           python3 scripts/macos_ax_survey.py target/debug/examples/atspi_text --output "$RUNNER_TEMP/survey" --on-ci \
