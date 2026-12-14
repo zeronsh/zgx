@@ -3928,6 +3928,9 @@ pub struct Scene {
     overflow_fades: Vec<(NodeId, [f32; 4])>,
     /// Nodes the platform paints (native views): their box is their ink.
     platform_nodes: Vec<NodeId>,
+    /// The boxes holding a canvas's lines (`mark_canvas_lines`), by slot:
+    /// each one's generation and one, 0 for none.
+    canvas_groups: Vec<u32>,
     /// Nodes isolated (`Isolation::Isolated`): layers, with any of which
     /// the invalidation walks mark their ancestors. Groups have their list.
     isolation_count: usize,
@@ -4363,6 +4366,7 @@ impl Scene {
             plain_walks_run: std::cell::Cell::new(0),
             overflow_fades: Vec::new(),
             platform_nodes: Vec::new(),
+            canvas_groups: Vec::new(),
             pending_moves: Vec::new(),
             scroll_exact: Vec::new(),
             moved_between: [(
@@ -4712,6 +4716,35 @@ impl Scene {
     pub fn is_platform_painted(&self, id: NodeId) -> bool {
         self.platform_nodes.contains(&id)
     }
+    /// Mark `group` as the box holding a canvas's lines (`Canvas::text`),
+    /// each in it or in a box of its own there (a line a clip cuts): drawn
+    /// as Chrome's canvas places `fillText`, on their font's own metrics,
+    /// not as lines of a page (`is_canvas_line`). One mark a canvas, kept by
+    /// slot with its generation: a node that takes the slot later isn't one.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn mark_canvas_lines(&mut self, group: NodeId) {
+        let slot = group.index as usize;
+        if self.canvas_groups.len() <= slot {
+            self.canvas_groups.resize(slot + 1, 0);
+        }
+        self.canvas_groups[slot] = group.generation.wrapping_add(1);
+    }
+    /// Whether `id` is a canvas's line (`mark_canvas_lines`): its box, or
+    /// its box's, holds a canvas's lines.
+    #[doc(hidden)]
+    #[inline]
+    pub fn is_canvas_line(&self, id: NodeId) -> bool {
+        if self.canvas_groups.is_empty() {
+            return false;
+        }
+        let holds = |node: NodeId| {
+            self.canvas_groups.get(node.index as usize) == Some(&node.generation.wrapping_add(1))
+        };
+        self.node(id)
+            .parent
+            .is_some_and(|parent| holds(parent) || self.node(parent).parent.is_some_and(holds))
+    }
     /// Whether `id` is still in the scene.
     pub fn contains(&self, id: NodeId) -> bool {
         self.slots
@@ -4805,6 +4838,7 @@ impl Scene {
             + vec_bytes(&self.blur_nodes)
             + vec_bytes(&self.overflow_fades)
             + vec_bytes(&self.platform_nodes)
+            + vec_bytes(&self.canvas_groups)
             + vec_bytes(&self.scratch)
             + vec_bytes(&self.layout_roots)
             + vec_bytes(&self.held_alone)

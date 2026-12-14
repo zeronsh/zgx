@@ -123,6 +123,65 @@ fn a_canvas_moved_after_its_lines_changed_places_the_lines_it_has() {
     }
 }
 
+/// A canvas's lines, plain or wrapped, are marked as a canvas's
+/// (`Scene::is_canvas_line`: placed as Chrome's canvas places `fillText`,
+/// on the font's own metrics), a page's text beside them is not.
+#[test]
+fn a_canvas_line_is_placed_as_a_canvas_places_it_and_a_page_line_is_not() {
+    let mut ui = Ui::new(400., 100.);
+    let line = |text: &str, y: f32, width: f32| CanvasText {
+        text: text.into(),
+        x: 0.,
+        y,
+        size: 12.,
+        color: rgb(0x000000),
+        font: Default::default(),
+        anchor: TextAnchor::Start,
+        baseline: TextBaseline::Top,
+        known_size: KnownSize::NONE,
+        width,
+    };
+    let view = ui.mount(
+        row().w(400.).h(100.).children([
+            text("page").id("page"),
+            canvas(move |_| {
+                let mut canvas = Canvas::new();
+                canvas.text(line("plain", 0., f32::INFINITY));
+                canvas.text(line("wrapped words", 20., 40.));
+                canvas
+            })
+            .id("canvas")
+            .w(200.)
+            .h(80.),
+        ]),
+    );
+    frame(&mut ui);
+    let scene = ui.scene.borrow();
+    let texts = |root| {
+        let mut stack = vec![root];
+        let mut lines = Vec::new();
+        while let Some(id) = stack.pop() {
+            stack.extend(scene.children(id).iter().copied());
+            if let NodeKind::Text { text, .. } = scene.kind(id) {
+                lines.push((text.to_string(), scene.is_canvas_line(id)));
+            }
+        }
+        lines.sort();
+        lines
+    };
+    assert_eq!(
+        texts(view.find("canvas").unwrap()),
+        [
+            ("plain".to_string(), true),
+            ("wrapped words".to_string(), true)
+        ]
+    );
+    assert_eq!(
+        texts(view.find("page").unwrap()),
+        [("page".to_string(), false)]
+    );
+}
+
 fn frame(ui: &mut Ui) -> zgx::scene::FrameReport {
     ui.prepare_frame();
     ui.scene.borrow_mut().flush()
