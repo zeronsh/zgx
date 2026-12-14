@@ -65,6 +65,31 @@ switch_view_makes_what_its_value_chooses :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(h, "other"))
 }
 
+// A switch on a text state (its case given the text) or a boolean state,
+// as Luau's `ui.switch` takes any value.
+@(test)
+switch_view_chooses_by_text_and_by_boolean :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	page, signed_in := ui.state("home"), ui.state(false)
+	ui.mount(h, ui.column({
+		ui.switch_view(page, proc(page: string) -> ui.Node {
+			switch page {
+			case "home":
+				return ui.text({"Home page"})
+			}
+			return ui.text({"Page ", page})
+		}),
+		ui.switch_view(signed_in, proc(on: bool) -> ui.Node {return ui.text({"Signed in" if on else "Signed out"})}),
+	}))
+	testing.expect(t, ui.has_text(h, "Home page"))
+	testing.expect(t, ui.has_text(h, "Signed out"))
+	ui.set(page, "settings")
+	testing.expect(t, ui.has_text(h, "Page settings") && !ui.has_text(h, "Home page"))
+	ui.set(signed_in, true)
+	testing.expect(t, ui.has_text(h, "Signed in"))
+}
+
 // Tests run on threads of their own: each list's first item is its `data`.
 names := [?]string{"ada", "bo", "cy", "di"}
 name_of :: proc(r: ui.Row) -> int {return ((cast(^int)r.data)^ + r.index) % len(names)}

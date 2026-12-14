@@ -194,9 +194,11 @@ pub mod extra {
     pub const SHOW_THEN: u16 = AT + 14;
     /// What shows while false: a [`RowFn`](crate::native::RowFn) (its index 0); nothing if absent.
     pub const SHOW_OTHERWISE: u16 = AT + 15;
-    /// What chooses: a whole-number state.
+    /// What chooses: a whole-number state, a text state or a boolean state.
     pub const SWITCH_VALUE: u16 = AT + 16;
-    /// What its value makes: a [`RowFn`](crate::native::RowFn) given the value as its index.
+    /// What its value makes: a [`RowFn`](crate::native::RowFn) given the
+    /// value as its index: a whole number as it is, a boolean 0 or 1, a
+    /// text a `*const RawStr` lent for the call.
     pub const SWITCH_CASE: u16 = AT + 17;
     /// How many rows: a number, or a whole-number state.
     pub const EACH_COUNT: u16 = AT + 18;
@@ -675,9 +677,15 @@ unsafe fn switch_of(own: &[RawProp]) -> View {
     let (mut value, mut case, mut keep) = (None, None, None);
     for p in own {
         match p.prop {
-            // SAFETY: the caller's.
+            // SAFETY (each): the caller's.
             extra::SWITCH_VALUE if p.tag == tag::STATE_INT => {
-                value = Some(unsafe { held::<i64>(p.a) })
+                value = Some(Chooser::Int(unsafe { held::<i64>(p.a) }))
+            }
+            extra::SWITCH_VALUE if p.tag == tag::STATE_STR => {
+                value = Some(Chooser::Text(unsafe { held::<String>(p.a) }))
+            }
+            extra::SWITCH_VALUE if p.tag == tag::STATE_BOOL => {
+                value = Some(Chooser::Bool(unsafe { held::<bool>(p.a) }))
             }
             extra::SWITCH_CASE => case = row_fn(p),
             extra::SWITCH_KEEP_FOCUS if p.a != 0 => {
@@ -691,14 +699,46 @@ unsafe fn switch_of(own: &[RawProp]) -> View {
     let (Some(value), Some(case)) = (value, case) else {
         return div().hidden();
     };
-    let select = move || value.get();
-    // SAFETY: the caller's: the function lives as long as the view.
-    let build = move |v: i64, cx: &mut Context| unsafe { row_view(cx, case, v as u64) };
+    match value {
+        Chooser::Int(value) => {
+            // SAFETY: the caller's: the function lives as long as the view.
+            let build = move |v: i64, cx: &mut Context| unsafe { row_view(cx, case, v as u64) };
+            switch_by(keep, move || value.get(), build)
+        }
+        Chooser::Bool(value) => {
+            // SAFETY: as above.
+            let build = move |v: bool, cx: &mut Context| unsafe { row_view(cx, case, v as u64) };
+            switch_by(keep, move || value.get(), build)
+        }
+        Chooser::Text(value) => switch_by(
+            keep,
+            move || value.get(),
+            move |v: String, cx| {
+                let text = crate::native::RawStr::of(&v);
+                // SAFETY: as above; `text` lent for the call, `v` outliving it.
+                unsafe { row_view(cx, case, &text as *const _ as u64) }
+            },
+        ),
+    }
+    .contents()
+}
+
+/// What a switch chooses by.
+enum Chooser {
+    Int(Signal<i64>),
+    Text(Signal<String>),
+    Bool(Signal<bool>),
+}
+
+fn switch_by<K: PartialEq + Clone + 'static>(
+    keep: Option<FocusHold>,
+    select: impl FnMut() -> K + 'static,
+    build: impl FnMut(K, &mut Context) -> View + 'static,
+) -> View {
     match keep {
         Some(hold) => switch_keeping_focus_held(hold, select, build),
         None => switch(select, build),
     }
-    .contents()
 }
 
 /// # Safety
