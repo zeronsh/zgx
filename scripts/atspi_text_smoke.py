@@ -61,7 +61,8 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password", "text", "editable", "activate", "drop-down", "combo", "attributes", "rich", "heading", "controls", "states", "orca-keys")
+CHECKS = ("password", "text", "editable", "activate", "drop-down", "combo", "attributes", "rich", "heading", "controls", "states", "list",
+          "orca-keys")
 
 
 class Session:
@@ -77,7 +78,7 @@ class Session:
         self.events = []
         env = os.environ
         with (self.out / "xvfb.log").open("w") as log:
-            xvfb = subprocess.Popen(["Xvfb", "-r", "-noreset", "-displayfd", "1", "-screen", "0", "900x700x24", "-ac"],
+            xvfb = subprocess.Popen(["Xvfb", "-r", "-noreset", "-displayfd", "1", "-screen", "0", "1280x960x24", "-ac"],
                                     stdout=subprocess.PIPE, stderr=log, text=True)
         self.owned.append(xvfb)
         if not select.select([xvfb.stdout], [], [], 30)[0]:
@@ -131,7 +132,7 @@ class Session:
         self.context = GLib.MainContext.default()
         self.listener = Atspi.EventListener.new(self.record)
         for kind in ("object:state-changed", "object:text-changed", "object:text-caret-moved", "object:text-selection-changed",
-                     "window:activate", "window:deactivate"):
+                     "object:selection-changed", "window:activate", "window:deactivate"):
             assert self.listener.register(kind), kind
         self.app_log = self.out / "application.log"
         with self.app_log.open("w") as log:
@@ -561,6 +562,41 @@ def check_states(s, report):
     if [gained for gained, _ in focus[:2]] != [0, 1]:
         failures.append(f"Tab said focus moved as {focus}, not the old node's loss before the new one's gain")
     report.update(states_focus_events=focus)
+    assert not failures, "; ".join(failures)
+
+
+def check_list(s, report):
+    """GTK4: a list view's rows are a list's, which has the Selection
+    interface, says which row is chosen, and tells `selection-changed` as
+    the arrows choose another; a scrolled window is a scroll pane."""
+    Atspi, failures = s.Atspi, []
+    lst, scrolled = s.find("Survey list"), s.find("Survey scrolled")
+    if lst.get_role_name() != "list":
+        failures.append(f"the list is {lst.get_role_name()!r} to AT-SPI, not 'list'")
+    if scrolled.get_role_name() != "scroll pane":
+        failures.append(f"the scrolled area is {scrolled.get_role_name()!r} to AT-SPI, not 'scroll pane'")
+
+    def chosen():
+        if "Selection" not in lst.get_interfaces():
+            return None
+        lst.clear_cache()
+        return [Atspi.Selection.get_selected_child(lst, i).get_name() for i in range(Atspi.Selection.get_n_selected_children(lst))]
+    first = next((lst.get_child_at_index(i) for i in range(lst.get_child_count())
+                  if lst.get_child_at_index(i).get_name() == "Row 1"), None)
+    seen = {}
+    if first is None:
+        failures.append("the list has no Row 1")
+    else:
+        s.click(first)
+        seen["click"] = chosen()
+        events, _ = s.keys("Down")
+        seen["Down"] = chosen()
+        told = [e for e in events if e["type"] == "object:selection-changed" and e["source"] == "list:Survey list"]
+        if seen["click"] != ["Row 1"] or seen["Down"] != ["Row 2"]:
+            failures.append(f"the list's chosen rows are {seen}, not Row 1 on the click and Row 2 after Down")
+        if not told:
+            failures.append(f"Down told no selection-changed from the list: {[e['type'] for e in events]}")
+    report.update(list=seen)
     assert not failures, "; ".join(failures)
 
 

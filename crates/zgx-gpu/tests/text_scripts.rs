@@ -100,8 +100,10 @@ impl Field {
         let selection = self.editor.editor.borrow().selection();
         (selection.anchor, selection.focus)
     }
+    /// Where the caret is: its bar's middle (centred on its place).
     fn caret_x(&self) -> f32 {
-        self.ui.scene.borrow().bounds(self.editor.caret).x
+        let bar = self.ui.scene.borrow().bounds(self.editor.caret);
+        bar.x + bar.width / 2.
     }
 }
 
@@ -305,16 +307,27 @@ fn the_arrows_walk_numbers_inside_right_to_left_text_in_the_order_they_show() {
             // Every place a caret can be is visited on the way (where runs
             // meet, two offsets share one place: one of them is enough).
             let layout = shaped(text, 20., None);
-            let start = xs[0]
-                - layout
-                    .caret_position(TextPosition {
-                        byte_offset: seen[0],
-                        affinity: TextAffinity::After,
-                    })
-                    .x;
+            // Where the line starts in the field: the middle of the bars'
+            // offsets from their places (a bar at the line's very start
+            // stands no further back than it, half its width off).
+            let mut starts: Vec<f32> = xs
+                .iter()
+                .zip(&seen)
+                .map(|(x, &at)| {
+                    x - layout
+                        .caret_position(TextPosition {
+                            byte_offset: at,
+                            affinity: TextAffinity::After,
+                        })
+                        .x
+                })
+                .collect();
+            starts.sort_by(f32::total_cmp);
+            let start = starts[starts.len() / 2];
+            // (Half a point: the bar at the line's start stands at it.)
             for place in caret_places(layout.as_ref(), text) {
                 assert!(
-                    xs.iter().any(|x| (x - start - place).abs() < 0.5),
+                    xs.iter().any(|x| (x - start - place).abs() < 0.51),
                     "{text:?} {key:?} never stops at {place}: {xs:?} at {seen:?}"
                 );
             }

@@ -229,8 +229,28 @@ fn a_windows_scrollbars_arrow_buttons_step_it() {
     assert_eq!(ui.next_interaction_deadline(), None, "nothing scheduled");
 }
 
-/// Windows' arrow buttons held (WinUI's RepeatButton): a step at once, the
-/// next after 500 ms, then one each 50 ms, each a single wake, until let go.
+/// Windows' scrollbar where scrollbars always show, as Chrome draws its
+/// classic Fluent one: a 15 track, a round thumb 9 across centred in it,
+/// below an arrow button 18 long, the view's share of the track between
+/// the buttons.
+#[cfg(windows)]
+#[test]
+fn a_windows_classic_scrollbar_has_chromes_fluent_parts() {
+    let mut ui = Ui::new(300., 200.);
+    mount(&mut ui);
+    let bounds = ui.scene.borrow().bounds(bar(&ui));
+    assert_eq!((bounds.width, bounds.height), (15., 100.));
+    let (width, height, alpha) = thumb(&ui);
+    // 100 of 400 of the 64 between the buttons, at its start.
+    assert_eq!((width, height, alpha), (9., 17., 255));
+    let scene = ui.scene.borrow();
+    let at = scene.bounds(*scene.children(bar(&ui)).last().unwrap());
+    assert_eq!((at.x - bounds.x, at.y - bounds.y), (3., 18.));
+}
+
+/// Windows' arrow buttons held where scrollbars always show (Chrome's
+/// classic scrollbar's autoscroll): a step at once, the next after 250 ms,
+/// then one each 50 ms, each a single wake, until let go.
 #[cfg(windows)]
 #[test]
 fn a_windows_scrollbars_arrow_button_held_repeats() {
@@ -249,8 +269,8 @@ fn a_windows_scrollbars_arrow_button_held_repeats() {
     assert_eq!(offset.get(), 40., "a step at once");
     let first = ui.next_interaction_deadline().expect("it will repeat");
     assert!(
-        first >= pressed + Duration::from_millis(490),
-        "after 500 ms"
+        first >= pressed + Duration::from_millis(240),
+        "after 250 ms"
     );
     ui.advance_interactions(first).unwrap();
     ui.prepare_frame();

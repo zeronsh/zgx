@@ -418,6 +418,11 @@ struct Compact {
     /// when empty.
     lines: smallvec::SmallVec<[(Range<u32>, Option<f32>); 1]>,
 }
+/// A compact's size, in every build: its `SmallVec`s keep their inline
+/// items and heap pointer in one union (smallvec's `union`, which this
+/// crate asks for itself). Without it, a build not linking wgpu (whose
+/// wgpu-hal asks for it) tagged each, and a compact was 72 bytes there.
+const _: () = assert!(std::mem::size_of::<Compact>() == 64);
 impl Compact {
     /// `chunk`'s top bits: whether its words' heights were looked at
     /// (`HEIGHTS_FOUND`), and found one (`ONE_HEIGHT`) or differing.
@@ -3412,12 +3417,13 @@ mod tests {
         assert_eq!(cache.shaped, texts.len() as u64);
     }
 
-    /// A compact's size: an entry holds one, and the cache moves entries,
-    /// inline up to a size and by a call to `memcpy` past it. A field added
-    /// changes this only where it must: say so, measured.
+    /// A compact's size (asserted beside `Compact` too, which every build
+    /// checks as it compiles): an entry holds one, and the cache moves
+    /// entries, inline up to a size and by a call to `memcpy` past it. A
+    /// field added changes this only where it must: say so, measured.
     #[test]
     fn a_compact_is_no_larger() {
-        assert_eq!(size_of::<Compact>(), 72);
+        assert_eq!(size_of::<Compact>(), 64);
     }
     /// Where every word of a text sets one line height, its broken lines
     /// take that one without looking at their words: the size looking at
