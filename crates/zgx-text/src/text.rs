@@ -1153,7 +1153,8 @@ impl ShapedText {
         rich: &zgx::rich_text::RichText,
         width: Option<f32>,
     ) -> Self {
-        let (mut buffer, has_ellipsis) = rich_buffer_with_ellipsis(fonts, rich, width, None);
+        let (mut buffer, has_ellipsis, clamp_size) =
+            rich_buffer_with_ellipsis(fonts, rich, width, None);
         let line_height = rich
             .runs()
             .first()
@@ -1196,7 +1197,7 @@ impl ShapedText {
                 start
             })
             .collect();
-        let size = runs_size(&buffer);
+        let size = clamp_size.unwrap_or_else(|| runs_size(&buffer));
         let size = match rich.options() == Default::default() {
             true => (layout_width(size.0, buffer.size().0), size.1),
             false => (clamped_width(size.0, width), size.1),
@@ -3083,24 +3084,43 @@ pub fn rich_buffer(
 ) -> Buffer {
     rich_buffer_with_ellipsis(fonts, rich, width, height).0
 }
+/// `rich` shaped for display (`rich_buffer`), whether its cut ends in an
+/// ellipsis, and, clamped or ellipsized, its size (`clamped_size`).
 fn rich_buffer_with_ellipsis(
     fonts: &mut FontSystem,
     rich: &zgx::rich_text::RichText,
     width: Option<f32>,
     height: Option<f32>,
-) -> (Buffer, bool) {
+) -> (Buffer, bool, Option<(f32, f32)>) {
     let Some(limit) = clamp(rich) else {
-        return (rich_buffer_raw(fonts, rich, width, height, false), false);
+        return (
+            rich_buffer_raw(fonts, rich, width, height, false),
+            false,
+            None,
+        );
     };
     let original = rich_buffer_raw(fonts, rich, width, None, false);
+    let size = clamped_size(original.layout_runs(), limit);
     let rows = Rows::of(original.layout_runs(), &original.lines, limit);
     match truncated(fonts, rich, width, limit, &rows) {
         Some(buffer) => (
             buffer,
             rich.options().overflow == zgx::text_layout::TextOverflow::Ellipsis,
+            Some(size),
         ),
-        None => (original, false),
+        None => (original, false, Some(size)),
     }
+}
+/// A clamped or ellipsized text's size from its lines uncut (`runs`): the
+/// clamp cuts lines, never their width, and an ellipsis changes no size, as
+/// CSS sizes one. As wide and as tall as the `limit` lines it keeps.
+pub(crate) fn clamped_size<'a>(
+    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
+    limit: usize,
+) -> (f32, f32) {
+    runs.take(limit).fold((0_f32, 0_f32), |(w, h), run| {
+        (w.max(run.line_w), h.max(run.line_top + run.line_height))
+    })
 }
 /// The lines a clamped or ellipsized text keeps at most (`rich_buffer`),
 /// or None for one that is neither.
