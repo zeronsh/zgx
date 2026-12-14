@@ -1660,7 +1660,7 @@ pub enum NodeKind {
     /// Plain text.
     Text {
         /// The text.
-        text: Arc<str>,
+        text: crate::TextStr,
         /// Its colour.
         color: Color,
         /// Its font size, in logical points.
@@ -3815,7 +3815,7 @@ impl PaintItem<'_> {
     }
 }
 type FontMeasurer =
-    dyn Fn(&std::sync::Arc<str>, f32, Option<f32>, &crate::text_layout::FontStyle) -> (f32, f32);
+    dyn Fn(&crate::TextStr, f32, Option<f32>, &crate::text_layout::FontStyle) -> (f32, f32);
 /// Text services installed on a scene that has none of its host's
 /// (`Scene::set_default_text_services`): false, installing nothing, once
 /// they are gone.
@@ -3831,14 +3831,9 @@ thread_local! {
 }
 /// A plain text's size, and the width up to which its lines break as they
 /// do at the limit given (`Scene::set_font_text_reach_measurer`).
-type FontReach = dyn Fn(
-    &std::sync::Arc<str>,
-    f32,
-    Option<f32>,
-    &crate::text_layout::FontStyle,
-) -> ((f32, f32), f32);
-type FontMinContent =
-    dyn Fn(&std::sync::Arc<str>, f32, &crate::text_layout::FontStyle) -> (f32, f32);
+type FontReach =
+    dyn Fn(&crate::TextStr, f32, Option<f32>, &crate::text_layout::FontStyle) -> ((f32, f32), f32);
+type FontMinContent = dyn Fn(&crate::TextStr, f32, &crate::text_layout::FontStyle) -> (f32, f32);
 type RichMinContent = dyn Fn(&crate::rich_text::RichText) -> (f32, f32);
 /// A node `Scene::walk` visits.
 #[derive(Clone, Copy, Debug)]
@@ -4151,6 +4146,9 @@ pub struct Scene {
     /// Tests: inks asked for (`ink`), cached or worked out.
     #[cfg(test)]
     pub(crate) inks_asked: std::cell::Cell<u64>,
+    /// Tests: nodes the plain damage walk looked at (`damage_subtree_in`).
+    #[cfg(test)]
+    pub(crate) damage_visits: u64,
     /// The last point hit tested, the revisions it was hit at and what it
     /// hit (`hit_test_all`): a pointer move's dispatch and its cursor ask the
     /// same, and most moves between frames ask where nothing changed.
@@ -4478,6 +4476,8 @@ impl Scene {
             grown_inks: Default::default(),
             #[cfg(test)]
             inks_asked: Default::default(),
+            #[cfg(test)]
+            damage_visits: 0,
             #[cfg(any(test, debug_assertions))]
             hit_walks: Default::default(),
             hit_memo: Default::default(),
@@ -8447,7 +8447,7 @@ impl Scene {
     pub fn set_font_text_reach_measurer(
         &mut self,
         measure: impl Fn(
-            &std::sync::Arc<str>,
+            &crate::TextStr,
             f32,
             Option<f32>,
             &crate::text_layout::FontStyle,
@@ -8471,7 +8471,7 @@ impl Scene {
     pub fn set_font_text_measurer(
         &mut self,
         measure: impl Fn(
-            &std::sync::Arc<str>,
+            &crate::TextStr,
             f32,
             Option<f32>,
             &crate::text_layout::FontStyle,
@@ -8497,8 +8497,7 @@ impl Scene {
     /// opportunity to break one), worked out without that copy.
     pub fn set_font_min_content_measurer(
         &mut self,
-        measure: impl Fn(&std::sync::Arc<str>, f32, &crate::text_layout::FontStyle) -> (f32, f32)
-        + 'static,
+        measure: impl Fn(&crate::TextStr, f32, &crate::text_layout::FontStyle) -> (f32, f32) + 'static,
     ) {
         self.font_min_content = Some(Box::new(measure));
         self.text_shaper_revision = self.text_shaper_revision.wrapping_add(1);
@@ -8632,9 +8631,9 @@ impl Scene {
         use crate::text_layout::{TextAffinity, TextPosition};
         use unicode_segmentation::UnicodeSegmentation;
         let bounds = self.bounds(id);
-        let text: Arc<str> = match self.kind(id) {
+        let text: crate::TextStr = match self.kind(id) {
             NodeKind::Text { text, .. } if masked || !self.font(id).masked => text.clone(),
-            NodeKind::RichText { text } => text.text_arc(),
+            NodeKind::RichText { text } => text.text_arc().into(),
             _ => return None,
         };
         let layout = self.shape_node_text(id, bounds.width)?;
@@ -8735,7 +8734,7 @@ impl Scene {
                     .find(|run| run.range.contains(&at))
                     .or(text.runs().first())
                     .map_or(16., |run| run.font_size);
-                (text.text_arc(), size)
+                (text.text_arc().into(), size)
             }
             _ => return None,
         };
@@ -8776,9 +8775,9 @@ impl Scene {
         if !self.contains(id) {
             return Vec::new();
         }
-        let text = match self.kind(id) {
+        let text: crate::TextStr = match self.kind(id) {
             NodeKind::Text { text, .. } => text.clone(),
-            NodeKind::RichText { text } => text.text_arc(),
+            NodeKind::RichText { text } => text.text_arc().into(),
             _ => return Vec::new(),
         };
         let floor = |at: usize| {
@@ -9121,6 +9120,9 @@ impl Scene {
         if self.node(id).kind == kind {
             return;
         }
+        if let (NodeKind::Text { .. }, NodeKind::Text { .. }) = (&self.node(id).kind, &kind) {
+            return self.set_text_over_text(id, kind);
+        }
         // Renderer caches are keyed by node and kind; only a different kind or
         // a replaced texture-backed resource can leave one stale. Text and
         // colour changes, which animate every frame, do not.
@@ -9197,6 +9199,38 @@ impl Scene {
             self.invalidate_layout(id);
         }
     }
+    /// `set_node_kind` of a text for another (an unequal one): what it does
+    /// for them, its text compared once for the layout and the colour it
+    /// asks, where each asked it again.
+    #[inline(never)]
+    fn set_text_over_text(&mut self, id: NodeId, kind: NodeKind) {
+        let (
+            NodeKind::Text {
+                text: a,
+                font_size: x,
+                ..
+            },
+            NodeKind::Text {
+                text: b,
+                font_size: y,
+                ..
+            },
+        ) = (&self.node(id).kind, &kind)
+        else {
+            unreachable!("a text for a text");
+        };
+        // The same text at its size: its colour alone changed, its layout
+        // not (`paints_only`).
+        let same = x == y && a == b;
+        self.damage_subtree(id);
+        let node = self.node_mut(id);
+        node.kind = kind;
+        node.boxed &= !HIT_INSIDE;
+        self.invalidate(id, if same { PAINT | PAINT_ONLY } else { PAINT });
+        if !same {
+            self.invalidate_layout(id);
+        }
+    }
     /// `set_node_kind` for a text (`set_text_kind`): while a renderer reads
     /// them (`text_recolors`), its colour change is noted
     /// (`set_node_kind_noting`). Until one does, a flag's test.
@@ -9254,7 +9288,7 @@ impl Scene {
     pub(crate) fn set_text_kind_sharing(
         &mut self,
         id: NodeId,
-        text: Arc<str>,
+        text: crate::TextStr,
         color: Color,
         font_size: f32,
         context: &mut Option<DamageContext>,
@@ -9971,7 +10005,12 @@ impl Scene {
     }
     /// Change a text node's text. Panics if `id` isn't a text node.
     pub fn set_text(&mut self, id: NodeId, value: impl Into<Arc<str>>) {
-        let value = value.into();
+        self.set_text_str(id, value.into().into());
+    }
+    /// [`Scene::set_text`] of text as a node holds it.
+    #[doc(hidden)]
+    #[inline]
+    pub fn set_text_str(&mut self, id: NodeId, value: crate::TextStr) {
         let node = self.node(id);
         let NodeKind::Text { text, .. } = &node.kind else {
             panic!("set_text requires a text node")
@@ -10003,7 +10042,7 @@ impl Scene {
     /// lays out again, its new size kept for layout to find.
     #[cold]
     #[inline(never)]
-    fn set_text_same_length(&mut self, id: NodeId, value: Arc<str>) {
+    fn set_text_same_length(&mut self, id: NodeId, value: crate::TextStr) {
         let measured = self.unwrapped_resize(id, &value);
         self.damage_subtree(id);
         let node = self.node_mut(id);
@@ -10030,7 +10069,7 @@ impl Scene {
     /// relayout. `None`: it wraps, or was never measured.
     #[cold]
     #[inline(never)]
-    fn unwrapped_resize(&self, id: NodeId, text: &Arc<str>) -> Option<(bool, (f32, f32))> {
+    fn unwrapped_resize(&self, id: NodeId, text: &crate::TextStr) -> Option<(bool, (f32, f32))> {
         let node = self.node(id);
         let style = &node.style;
         if style.text_wrap || style.text_options != Default::default() {
@@ -11503,10 +11542,21 @@ impl Scene {
             && self.children_raw(self.node(id)).is_empty();
         #[cfg(test)]
         let leaf = leaf && !self.leaf_moves_off;
-        match leaf {
-            true => self.damage_moved_leaf(id, from, to, &mut context),
-            false => self.damage_subtree_with(id, &mut context),
-        }
+        // A long list of children (a column moving behind a clip) has its
+        // rows in view walked (`damage_column_with`): looked for off a
+        // leaf's path, which most moves take.
+        let column = match leaf {
+            true => {
+                self.damage_moved_leaf(id, from, to, &mut context);
+                false
+            }
+            false => {
+                // `id`, looked up above: `tree_node`.
+                let column = self.children_raw(self.tree_node(id)).len() >= SEARCHED_CHILDREN;
+                self.damage_moved_subtree(id, column, &mut context);
+                column
+            }
+        };
         self.move_context = None;
         self.node_mut(id).transform = to;
         if leaf {
@@ -11515,7 +11565,7 @@ impl Scene {
             self.unmoved = self.unmoved.wrapping_add(1);
         } else {
             self.geometry_revision = self.geometry_revision.wrapping_add(1);
-            self.damage_subtree_with(id, &mut context);
+            self.damage_moved_subtree(id, column, &mut context);
         }
         self.invalidate(id, COMPOSITE);
         // Moving a child (and marking it and its ancestors to repaint)
@@ -13623,6 +13673,41 @@ impl Scene {
             self.damage_subtree_in::<false>(id, transform, clip, 0);
         }
     }
+    /// A moved node's walk (`move_damaged`): `column`, it holds a long list
+    /// of children.
+    #[inline(always)]
+    fn damage_moved_subtree(
+        &mut self,
+        id: NodeId,
+        column: bool,
+        context: &mut Option<DamageContext>,
+    ) {
+        match column {
+            true => self.damage_column_with(id, context),
+            false => self.damage_subtree_with(id, context),
+        }
+    }
+    /// `damage_subtree_with` for a node moved with a long list of children
+    /// (`move_damaged`): its rows in view walked (`damage_subtree_in_view`)
+    /// where nothing is transformed or filtered.
+    #[cold]
+    #[inline(never)]
+    fn damage_column_with(&mut self, id: NodeId, context: &mut Option<DamageContext>) {
+        if self.transformed + self.filtered.get() > 0 {
+            return self.damage_subtree_with(id, context);
+        }
+        // As `damage_subtree_with`.
+        let node = self.node(id);
+        let unplaced = node.measurement.is_none() && node.bounds == Rect::default();
+        if !own_visible(&node.style) || unplaced || self.damage_is_full() {
+            return;
+        }
+        let parent = node.parent;
+        let context = *context.get_or_insert_with(|| self.damage_context(parent));
+        if let Some((transform, clip)) = context {
+            self.damage_subtree_in_view(id, transform, clip);
+        }
+    }
     #[cold]
     #[inline(never)]
     fn damage_pending_subtree(&mut self, id: NodeId, context: &mut Option<DamageContext>) {
@@ -13684,6 +13769,10 @@ impl Scene {
         if self.reference_walks {
             return self.damage_subtree_in_reference::<CHECK>(id, parent, parent_clip);
         }
+        #[cfg(test)]
+        {
+            self.damage_visits += 1;
+        }
         let node = match CHECK {
             true => self.tree_node(id),
             false => self.node(id),
@@ -13720,6 +13809,85 @@ impl Scene {
                 self.damage_subtree_in::<true>(child, transform, clip, level + 1)
             });
         }
+    }
+    /// `damage_subtree_in::<false>` for a walk's first node holding a long
+    /// list of children (`SEARCHED_CHILDREN`; a column moved behind a
+    /// clip): what a child paints lies in its ink (`Node::ink`), so one
+    /// whose ink misses its clip damages nothing, nor anything it holds,
+    /// as the paint walks skip it: the rows in view walked, not all of
+    /// them. Every other node's walk is `damage_subtree_in`'s.
+    #[cold]
+    #[inline(never)]
+    fn damage_subtree_in_view(&mut self, id: NodeId, parent: Transform, parent_clip: Option<Rect>) {
+        #[cfg(test)]
+        if self.reference_walks {
+            return self.damage_subtree_in_reference::<false>(id, parent, parent_clip);
+        }
+        #[cfg(test)]
+        {
+            self.damage_visits += 1;
+        }
+        // As `damage_subtree_in` damages its first node.
+        let node = self.node(id);
+        let transform = Transform {
+            x: parent.x + node.transform.x,
+            y: parent.y + node.transform.y,
+        };
+        let bounds = node.bounds.translated(transform);
+        let clip = if clip_axes(&node.style) != (false, false) {
+            clipped_bounds(parent_clip, bounds, &node.style)
+        } else {
+            parent_clip
+        };
+        let own = match paints_past_clip_of(node) {
+            true => parent_clip,
+            false => clip,
+        };
+        let painted = self.painted_of(id, node, bounds, node.effects.blur_radius);
+        self.damage_within(painted, own);
+        let children = match clip {
+            Some(reach) => self.damaged_children(id, transform, reach),
+            None => 0..self.children_raw(self.node(id)).len(),
+        };
+        for index in children {
+            // `id`, looked up above: in the scene.
+            let child = self.children_raw(self.node(id))[index];
+            if clip.is_some_and(|reach| self.ink_kept_misses(child, transform, reach)) {
+                continue;
+            }
+            crate::deep(1, || {
+                self.damage_subtree_in::<true>(child, transform, clip, 1)
+            });
+        }
+    }
+    /// Whether `child`'s ink, kept from the paint walks, misses `reach` at
+    /// `transform` (its parent's). Read, never worked out: a damage walk
+    /// runs in the middle of a change, and a kept ink says nothing under
+    /// it changed since (`watched_unchanged`). Not kept: it may meet it.
+    #[inline(always)]
+    fn ink_kept_misses(&self, child: NodeId, transform: Transform, reach: Rect) -> bool {
+        // A child the tree led to: `tree_node`.
+        let held = self.tree_node(child);
+        held.bounds_valid.get() & INK_VALID != 0
+            && !(held.ink.get()).is_some_and(|ink| ink.translated(transform).intersects(reach))
+    }
+    /// Of `id`'s children (`SEARCHED_CHILDREN` or more), as positions in
+    /// its list, those a damage walk at `transform` (its ancestors'
+    /// translation and its own) looks at within `reach`: where they run
+    /// down in order, those `searched` finds; all of them otherwise.
+    #[inline(always)]
+    fn damaged_children(
+        &self,
+        id: NodeId,
+        transform: Transform,
+        reach: Rect,
+    ) -> std::ops::Range<usize> {
+        let node = self.tree_node(id);
+        let all = self.children_raw(node);
+        let found = self.searched(id, node, all, transform, reach);
+        // A run of `all`: where it starts in it.
+        let first = (found.as_ptr() as usize - all.as_ptr() as usize) / size_of::<NodeId>();
+        first..first + found.len()
     }
     /// `damage_subtree_in` where local transforms exist (see `descend`).
     #[inline(never)]
@@ -14419,11 +14587,12 @@ impl Scene {
         // ASCII holds none: a reply streaming in is checked a word at a
         // time, not a character at a time.
         #[inline(always)]
-        fn rtl(text: &str, flags: &std::cell::Cell<u8>) -> bool {
+        fn rtl<T: AsRef<str> + ?Sized>(text: &T, flags: &std::cell::Cell<u8>) -> bool {
             let validity = flags.get();
             if validity & NON_RTL != 0 {
                 return false;
             }
+            let text = text.as_ref();
             let rtl = !text.is_ascii()
                 && text.chars().any(|c| {
                 matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
@@ -17008,7 +17177,7 @@ impl Scene {
         &self,
         reach: &FontReach,
         id: NodeId,
-        text: &Arc<str>,
+        text: &crate::TextStr,
         font_size: f32,
         limit: Option<f32>,
         revision: u32,
@@ -23671,6 +23840,117 @@ mod tests {
         let (walked, before) = (run(false), run(true));
         assert!(walked.iter().filter(|f| !f.is_empty()).count() > 20);
         assert_eq!(walked, before);
+    }
+    /// A long column moving behind a clip damages, frame to the bit, what
+    /// the walk over every row did (`reference_walks`): rows meeting the
+    /// clip's edges, a shadow reaching into it from a row outside, a row
+    /// hidden, one moved on its own and one widened. It walks the rows in
+    /// view, by the inks the paint walks kept, not all of them.
+    #[test]
+    fn a_long_column_moving_behind_a_clip_damages_the_rows_in_view() {
+        let sized = |w: f32, h: f32, clip: bool| Style {
+            width: Some(w),
+            height: Some(h),
+            clip,
+            ..Style::default()
+        };
+        let run = |reference: bool| {
+            let mut scene = Scene::new(400., 300.);
+            scene.reference_walks = reference;
+            let root = scene.root();
+            scene.set_kind(root, NodeKind::Container(Layout::Overlay));
+            let viewport = scene.append(
+                root,
+                NodeKind::Container(Layout::Overlay),
+                sized(300., 200., true),
+            );
+            scene.set_transform(viewport, Transform { x: 20., y: 30. });
+            let column = scene.append(
+                viewport,
+                NodeKind::Container(Layout::Column),
+                Style::default(),
+            );
+            let rows: Vec<NodeId> = (0..200u8)
+                .map(|n| {
+                    let row = scene.append(
+                        column,
+                        NodeKind::Panel {
+                            layout: Layout::Row,
+                            quad: QuadStyle {
+                                fill: Color(n, 90, 90, 255),
+                                // Every 7th casts a shadow well past its box.
+                                shadow: (n % 7 == 0).then_some(BoxShadow {
+                                    color: Color(0, 0, 0, 128),
+                                    offset: Transform { x: 0., y: 12. },
+                                    blur_radius: 9.,
+                                    spread: 2.,
+                                }),
+                                ..Default::default()
+                            },
+                        },
+                        sized(260., 20., false),
+                    );
+                    scene.append(
+                        row,
+                        NodeKind::Rect(Color(9, 9, n, 255)),
+                        sized(30., 10., false),
+                    );
+                    row
+                })
+                .collect();
+            // Painted, as each frame is: the paint walks keep the inks.
+            let whole = [Rect::new(0., 0., 400., 300.)];
+            scene.flush();
+            scene.layer_items_within(None, Some(&whole));
+            let mut frames = Vec::new();
+            // Nodes each frame's change and its flush walked for damage.
+            let mut asked = Vec::new();
+            let mut last = scene.damage_visits;
+            let mut frame = |scene: &mut Scene| {
+                frames.push(
+                    scene
+                        .flush()
+                        .damage
+                        .iter()
+                        .map(|r| [r.x, r.y, r.width, r.height].map(f32::to_bits))
+                        .collect::<Vec<_>>(),
+                );
+                scene.layer_items_within(None, Some(&whole));
+                asked.push(scene.damage_visits - last);
+                last = scene.damage_visits;
+            };
+            // Whole rows (edges meet the clip's), then parts of one.
+            for y in [-20., -40., -400., -401.5, -2033.25, -3780., -3800.] {
+                scene.set_transform(column, Transform { x: 0., y });
+                frame(&mut scene);
+            }
+            scene.set_transform(column, Transform { x: 0., y: -400. });
+            frame(&mut scene);
+            let hidden = Style {
+                layout_options: Some(Arc::new(crate::layout::LayoutOptions {
+                    visible: Some(false),
+                    ..Default::default()
+                })),
+                ..sized(260., 20., false)
+            };
+            scene.set_style(rows[24], hidden);
+            frame(&mut scene);
+            scene.set_transform(rows[26], Transform { x: 5., y: -3. });
+            frame(&mut scene);
+            scene.set_style(rows[27], sized(290., 20., false));
+            frame(&mut scene);
+            for y in [-390., -2000., -380.5] {
+                scene.set_transform(column, Transform { x: 0., y });
+                frame(&mut scene);
+            }
+            (frames, asked)
+        };
+        let ((walked, asked), (before, _)) = (run(false), run(true));
+        assert!(walked.iter().all(|f| !f.is_empty()), "{walked:?}");
+        assert_eq!(walked, before);
+        // A column moved: the dozen rows in view at each place walked, and
+        // what they hold (some 45 nodes), not all 200 (some 800).
+        assert!(asked[2] < 100, "{asked:?}");
     }
     /// Damage covering the viewport reads as full, and a part of it doesn't,
     /// at each size the viewport takes (its edges are kept for the check).

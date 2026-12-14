@@ -1897,7 +1897,7 @@ unsafe fn text_of(own: &[RawProp]) -> View {
         && only.tag == tag::STR
     {
         // SAFETY: the caller's.
-        return text(String::from(unsafe { str_of(only) }));
+        return zgx::compose::text_str(unsafe { str_of(only) });
     }
     let mut parts = Vec::new();
     for p in texts.by_ref() {

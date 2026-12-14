@@ -572,6 +572,7 @@ untracked_presence_change :: proc(s: ^Presence_State, v: int) {
 		}
 		e.leaving, leaving = true, true
 		a := animate(fmt.tprintf("#%s", presence_id(e.key)), s.p.exit, s.p.opts)
+		on_heap(&presence_leaving)
 		presence_leaving[a] = s
 		animation_then(a, proc(a: Animation) {
 			s, ok := presence_leaving[a]
