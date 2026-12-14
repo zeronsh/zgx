@@ -173,12 +173,15 @@ What's the same:
   are.
 - **Records.** A list of the app's own structs, as a Luau state holding a
   list of tables: `mails := ui.records(Mail)`, `ui.add_record(mails, m)`,
-  `ui.remove_record`, `ui.move_record`. A row reads its record with
+  `ui.remove_record`, `ui.move_record` (its `ids` are written by these
+  alone: the records are kept in their order beside them, what a filter's
+  pass reads with no lookup an id). A row reads its record with
   `ui.read_record(ui.record(mails, row.key))` in what follows it, and
   `m := ui.edit_record(rec); m.unread = false` (Luau's `set_key` and
   `patch`) updates only what read that record, as the scope ends. Rows by
   record: `ui.each({items = mails.ids, …})`, or a virtual list's
-  `{count = mails.count, key = ui.record_key, data = mails}`.
+  `{count = mails.count, key = ui.record_key, data = mails}` (its keys
+  read in one copy of the ids, not one call a row).
   `ui.sorted_records` keeps them in order (Luau's `ui.sorted`: a record
   written is re-placed alone, by a binary search), or filtered alone in
   the list's order with no `less` (a mailbox's mails, a search's); its

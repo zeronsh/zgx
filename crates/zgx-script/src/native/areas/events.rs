@@ -626,7 +626,14 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     }
     let handlers = Rc::new(handlers);
     let handle: Rc<OnceCell<NodeHandle>> = Rc::default();
-    view = mounted(view, &handlers, handle.clone());
+    // Its node, kept as it mounts: where a pointer is on it, whether it
+    // edits text for a key, what mounts or resizes it. Focus and blur alone
+    // (a list's rows, focused by the arrows) ask none of it.
+    let placed = (handlers.0.iter().enumerate())
+        .any(|(e, h)| h.is_some() && !matches!(e as u32, event::FOCUS | event::BLUR));
+    if placed {
+        view = mounted(view, &handlers, handle.clone());
+    }
     let input = (event::KEY..=event::AUX_CLICK).any(|e| handlers.0[e as usize].is_some());
     if input {
         view = listened(view, handlers, handle);

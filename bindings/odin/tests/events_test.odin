@@ -1,6 +1,7 @@
 // The events area: handlers given an `Event`, and input flags.
 package zgx_test
 
+import "core:fmt"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -228,6 +229,43 @@ a_focus_group_is_one_tab_stop_its_arrows_moving_inside :: proc(t: ^testing.T) {
 	testing.expect(t, ui.press_key(h, "Tab", {.Shift}))
 	testing.expect_value(t, focused_label, "Italic")
 	testing.expect(t, !ui.press_key(h, "NoSuchKey"))
+}
+
+// What focus and blur told, in order: this test's alone.
+@(private = "file")
+heard_focus: [dynamic]string
+
+// Focus and blur alone need nothing of the element's node (where a pointer
+// is on it): each is told as Tab moves on, the blur first.
+@(test)
+focus_and_blur_alone_are_told_as_focus_moves :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	defer delete(heard_focus)
+	first := ui.ref()
+	defer ui.release_ref(first)
+	names := [?]string{"First", "Second"}
+	focus :: proc(e: ui.Event, data: rawptr) -> bool {
+		append(&heard_focus, fmt.aprintf("focus %s", (cast(^string)data)^, allocator = context.temp_allocator))
+		return false
+	}
+	blur :: proc(e: ui.Event, data: rawptr) -> bool {
+		append(&heard_focus, fmt.aprintf("blur %s", (cast(^string)data)^, allocator = context.temp_allocator))
+		return false
+	}
+	ui.mount(h, ui.column({
+		ui.button({ui.ref(first), ui.on_focus(focus, &names[0]), ui.on_blur(blur, &names[0]), names[0]}),
+		ui.button({ui.on_focus(focus, &names[1]), ui.on_blur(blur, &names[1]), names[1]}),
+	}))
+	testing.expect(t, ui.focus(first))
+	ui.wait(h, 0)
+	testing.expect(t, ui.press_key(h, "Tab"))
+	testing.expect_value(t, len(heard_focus), 3)
+	if len(heard_focus) == 3 {
+		testing.expect_value(t, heard_focus[0], "focus First")
+		testing.expect_value(t, heard_focus[1], "blur First")
+		testing.expect_value(t, heard_focus[2], "focus Second")
+	}
 }
 
 @(test)

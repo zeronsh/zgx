@@ -734,6 +734,7 @@ fn rust(bench: &str, count: usize, reps: usize) {
             "a click opens a message"
         );
     }
+    let start = instructions();
     for k in 0..reps + 2 {
         match bench {
             "open" => click_row(&mut ui, k % 2 + 1),
@@ -750,9 +751,10 @@ fn rust(bench: &str, count: usize, reps: usize) {
         }
         ui.prepare_frame();
     }
+    let each = (instructions() - start) / (reps as u64 + 2);
     drop(filter);
     eprintln!(
-        "mail rust {bench}: {} interactions, {} messages shown",
+        "mail rust {bench}: {} interactions, {} messages shown, {each} instructions each",
         reps + 2,
         mail.shown.with_untracked(|s| s.len())
     );
@@ -771,6 +773,7 @@ fn luau(bench: &str, reps: usize) {
         app.click_row("messages", 1);
         app.frame();
     }
+    let start = instructions();
     for k in 0..reps + 2 {
         match bench {
             "open" => app.click_row("messages", k % 2 + 1),
@@ -782,8 +785,28 @@ fn luau(bench: &str, reps: usize) {
         }
         app.frame();
     }
+    let each = (instructions() - start) / (reps as u64 + 2);
     assert_eq!(app.error(), None);
-    eprintln!("mail luau {bench}: {} interactions", reps + 2);
+    eprintln!(
+        "mail luau {bench}: {} interactions, {each} instructions each",
+        reps + 2
+    );
+}
+
+/// Instructions this process has retired (macOS; 0 elsewhere): what the
+/// interactions cost, apart from starting up.
+fn instructions() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: an `rusage_info_v4` to write, of this process.
+        let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+        let at = (&raw mut info).cast();
+        // SAFETY: as above.
+        if unsafe { libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, at) } == 0 {
+            return info.ri_instructions;
+        }
+    }
+    0
 }
 
 fn main() {

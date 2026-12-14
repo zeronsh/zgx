@@ -367,6 +367,29 @@ main :: proc() {
 		ui.wait(h, 16)
 	}
 	reps := env("REPS", 20)
+	start := instructions()
 	for k in 0 ..< reps + 2 {interact(h, bench, k)}
-	fmt.eprintf("mail %s: %d interactions, %d messages shown\n", bench, reps + 2, ui.get(shown.count))
+	spent := instructions() - start
+	fmt.eprintf("mail %s: %d interactions, %d messages shown", bench, reps + 2, ui.get(shown.count))
+	if spent > 0 {fmt.eprintf(", %d instructions each", spent / u64(reps + 2))}
+	fmt.eprintln()
+}
+
+// Instructions this process has retired (macOS; 0 elsewhere): what the
+// interactions cost, apart from starting up.
+when ODIN_OS == .Darwin {
+	foreign import system "system:System"
+	@(default_calling_convention = "c")
+	foreign system {
+		proc_pid_rusage :: proc(pid: i32, flavor: i32, buffer: rawptr) -> i32 ---
+		getpid :: proc() -> i32 ---
+	}
+	instructions :: proc() -> u64 {
+		// `rusage_info_v4` (flavor 4): `ri_instructions` is its 32nd word.
+		info: [37]u64
+		if proc_pid_rusage(getpid(), 4, &info) != 0 {return 0}
+		return info[31]
+	}
+} else {
+	instructions :: proc() -> u64 {return 0}
 }
