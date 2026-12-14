@@ -2305,6 +2305,20 @@ fn align(align: Align) -> &'static str {
     }
 }
 
+/// `align`'s keywords for a grid item along its row (`justify-items`,
+/// `justify-self`): a grid's own `start` and `end`, which browsers keep as
+/// written, where the flex ones are flexbox's (Chrome 159 computes a grid
+/// item's `flex-end` as `flow-end`).
+fn self_align(align: Align) -> &'static str {
+    match align {
+        Align::Baseline => "baseline",
+        Align::Start => "start",
+        Align::Center => "center",
+        Align::End => "end",
+        Align::Stretch => "stretch",
+    }
+}
+
 fn justify(justify: Justify) -> &'static str {
     match justify {
         Justify::Start => "flex-start",
@@ -2411,7 +2425,7 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     }
     if let Some(wrap) = s.text_wrap {
         css.push_str(if wrap {
-            "white-space:pre-wrap;overflow-wrap:anywhere;"
+            "white-space:pre-wrap;overflow-wrap:break-word;"
         } else {
             "white-space:pre;"
         });
@@ -2670,6 +2684,12 @@ fn layout_css(o: &crate::layout::LayoutOptions, css: &mut String) {
     if let Some(a) = o.align_self {
         let _ = write!(css, "align-self:{};", align(a));
     }
+    if let Some(a) = o.justify_items {
+        let _ = write!(css, "justify-items:{};", self_align(a));
+    }
+    if let Some(a) = o.justify_self {
+        let _ = write!(css, "justify-self:{};", self_align(a));
+    }
     if let Some(a) = o.align_content {
         css.push_str(match a {
             ContentAlign::Start => "align-content:flex-start;",
@@ -2851,6 +2871,13 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
     }
     if r.underline == Some(true) {
         css.push_str("text-decoration:underline;");
+    }
+    if let Some(wrap) = r.overflow_wrap {
+        css.push_str(match wrap {
+            crate::text_layout::OverflowWrap::Normal => "overflow-wrap:normal;",
+            crate::text_layout::OverflowWrap::BreakWord => "overflow-wrap:break-word;",
+            crate::text_layout::OverflowWrap::Anywhere => "overflow-wrap:anywhere;",
+        });
     }
     if r.text_overflow == Some(crate::text_layout::TextOverflow::Ellipsis) {
         css.push_str("overflow:hidden;text-overflow:ellipsis;");

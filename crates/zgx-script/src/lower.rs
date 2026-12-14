@@ -11105,6 +11105,8 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             _ => s.justify_start(),
         },
         (AlignSelf, Lit::Str(v)) => s.align_self(align(v)),
+        (JustifyItems, Lit::Str(v)) => s.justify_items(align(v)),
+        (JustifySelf, Lit::Str(v)) => s.justify_self(align(v)),
         (AlignContent, Lit::Str(v)) => s.align_content(match &**v {
             "center" => ContentAlign::Center,
             "end" => ContentAlign::End,
@@ -11375,6 +11377,11 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (LetterSpacing, Lit::Num(v)) => s.letter_spacing(*v),
         (Underline, Lit::Bool(v)) => s.text_underline(*v),
         (UnderlineOffset, Lit::Num(v)) => s.underline_offset(*v),
+        (OverflowWrap, Lit::Str(v)) => s.overflow_wrap(match &**v {
+            "normal" => zgx::text_layout::OverflowWrap::Normal,
+            "anywhere" => zgx::text_layout::OverflowWrap::Anywhere,
+            _ => zgx::text_layout::OverflowWrap::BreakWord,
+        }),
         // Every digit one width, so changing numbers hold still.
         (Tabular, Lit::Bool(true)) => {
             s.font_features(zgx::text_layout::FontFeatures::new([(*b"tnum", 1)]))
@@ -11507,6 +11514,7 @@ const BOX: &[Prop] = &[
     Prop::Shrink,
     Prop::Basis,
     Prop::AlignSelf,
+    Prop::JustifySelf,
     Prop::ColStart,
     Prop::RowStart,
     Prop::ColSpan,

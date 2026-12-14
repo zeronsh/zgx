@@ -97,6 +97,8 @@ style.isolation         isolation
 style.italic            italic
 style.items             items
 style.justify           justify
+style.justify_items     justify_items
+style.justify_self      justify_self
 style.lang              lang
 style.layer             style
 style.left              left
@@ -129,6 +131,7 @@ style.outline_inner_color outline_inner_color
 style.outline_offset    outline_offset
 style.outline_style     outline_style
 style.overflow          overflow
+style.overflow_wrap     overflow_wrap
 style.overflow_x        overflow_x
 style.overflow_y        overflow_y
 style.p                 p

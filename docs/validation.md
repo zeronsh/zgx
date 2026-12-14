@@ -316,7 +316,7 @@ A third table compares geometry: where zgx's layout puts things against where Ch
 - lines: each text line's baseline (`Scene::text_baseline` at the line's start against the line's characters' top plus the font's ascent, which an empty inline-block measures).
 - glyphs: each character's left edge (the line's carets against a `Range` over the character).
 
-Each gives the largest offset, the mean offset, and how many are more than half a pixel off out of how many were measured. A line missing on one side counts as off without bound. `report.json` holds all three tables by scene and category for each scale.
+Each gives the largest offset, the mean offset, and how many are more than half a pixel off out of how many were measured. The layout scenes (`geo_*`, in [`chrome_parity/layout.rs`](../crates/zgx-gpu/examples/chrome_parity/layout.rs)) give every box an id and a fill, for flex, grid, percentages and fractional sizes, padding and borders, absolute insets, text-sized items and scroll views, so the geometry table compares each edge and the pictures how each snaps. A line missing on one side counts as off without bound. `report.json` holds all three tables by scene and category for each scale.
 
 A scene can act on its views once they are mounted and laid out, before anything is drawn or measured (`Scene::after_mount`): in zgx, a function given the `Ui` and the views' handle, which finds them by id; in Chrome, a script at the end of the page's body. This is how a field is focused or its text selected. `field_caret` focuses a field with its caret after its text, `field_caret_start` with it before.
 

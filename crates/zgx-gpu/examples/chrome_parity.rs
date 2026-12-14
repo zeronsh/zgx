@@ -54,6 +54,8 @@ mod clips;
 mod filters;
 #[path = "chrome_parity/groups.rs"]
 mod groups;
+#[path = "chrome_parity/layout.rs"]
+mod layout;
 #[path = "chrome_parity/scaled.rs"]
 mod scaled;
 #[path = "chrome_parity/text_breadth.rs"]
@@ -1518,6 +1520,8 @@ fn scenes() -> Vec<Scene> {
     .chain(apps::scenes())
     .chain(motion::scenes())
     .chain(scaled::scenes())
+    .chain(layout::scenes())
+    .chain(layout::layout2::scenes())
     .collect()
 }
 
@@ -1753,7 +1757,13 @@ fn render(dir: &std::path::Path, scale: f32) {
         // As a window's host does: boxes on whole device pixels.
         ui.scene.borrow_mut().set_pixel_scale(scale);
         gpu.install_text(&mut ui.scene.borrow_mut());
-        let handle = ui.mount(scene.view);
+        // A word too wide for its line overflows it, as CSS's default
+        // `overflow-wrap: normal` has it (zgx's own breaks it): no page
+        // sets one.
+        let view = scene
+            .view
+            .overflow_wrap(zgx::text_layout::OverflowWrap::Normal);
+        let handle = ui.mount(view);
         ui.prepare_frame();
         if let Some((after_mount, _)) = scene.after_mount {
             after_mount(&mut ui, &handle);

@@ -152,6 +152,14 @@ pub struct LayoutOptions {
     /// Its alignment across its parent's axis, overriding the parent's
     /// (CSS `align-self`).
     pub align_self: Option<Align>,
+    /// How a grid places each child in its area along a line, unless the
+    /// child sets its own (CSS `justify-items`).
+    #[doc(hidden)]
+    pub justify_items: Option<Align>,
+    /// How it is placed in its grid area along a line, overriding its
+    /// grid's `justify_items` (CSS `justify-self`).
+    #[doc(hidden)]
+    pub justify_self: Option<Align>,
     /// How it spaces its lines across its axis (CSS `align-content`).
     pub align_content: Option<ContentAlign>,
     /// The room between columns (CSS `column-gap`); unset, the style's
@@ -340,6 +348,8 @@ impl LayoutOptions {
             clip_y,
             basis,
             align_self,
+            justify_items,
+            justify_self,
             align_content,
             gap_x,
             gap_y,

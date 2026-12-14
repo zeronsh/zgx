@@ -370,6 +370,8 @@ fn style_with(
         flex_basis: options.basis.map_or(t::Dimension::auto(), dim),
         align_items: Some(align(style.align)),
         align_self: options.align_self.map(align),
+        justify_items: options.justify_items.map(align),
+        justify_self: options.justify_self.map(align),
         align_content: options.align_content.map(content),
         justify_content: Some(match style.justify {
             // In a grid `stretch` is CSS's own: free width goes to the `auto`
