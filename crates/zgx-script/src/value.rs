@@ -1973,20 +1973,18 @@ fn count_items(n: usize) {
 /// only the rows that are new.
 const CACHED_FROM: usize = 16;
 fn large(value: &Value) -> bool {
-    // Counts down from CACHED_FROM, stopping as soon as it gets there.
+    // Counts down from CACHED_FROM, stopping as soon as it gets there. A
+    // row's fields are mostly numbers and strings: counted, not walked into.
     fn count(value: &Value, left: &mut usize) -> bool {
-        let children: &mut dyn Iterator<Item = &Value> = match value {
-            Value::List(items) => &mut items.iter(),
-            Value::Map(fields) => &mut fields.iter().map(|Field(_, v)| v),
-            _ => return false,
-        };
-        for child in children {
+        fn child(value: &Value, left: &mut usize) -> bool {
             *left -= 1;
-            if *left == 0 || count(child, left) {
-                return true;
-            }
+            *left == 0 || (matches!(value, Value::List(_) | Value::Map(_)) && count(value, left))
         }
-        false
+        match value {
+            Value::List(items) => items.iter().any(|item| child(item, left)),
+            Value::Map(fields) => fields.iter().any(|Field(_, v)| child(v, left)),
+            _ => false,
+        }
     }
     matches!(value, Value::List(_) | Value::Map(_)) && count(value, &mut CACHED_FROM.clone())
 }
@@ -4301,6 +4299,33 @@ mod tests {
             .set_path(&[key("tabs"), PathKey::Index(2), key("title")], "b".into())
             .unwrap();
         assert_eq!(ptr(&same), ptr(&doc));
+    }
+
+    /// A value is large from `CACHED_FROM` items and fields, counted all the
+    /// way down: a row of plain fields, a list of rows, rows within rows.
+    #[test]
+    fn large_counts_every_item_and_field_down() {
+        let row = |n: usize| {
+            let fields: Vec<(String, Value)> = (0..n)
+                .map(|i| (format!("f{i}"), Value::from(i as f64)))
+                .collect();
+            Value::record(fields.iter().map(|(k, v)| (k.as_str(), v.clone())))
+        };
+        let list = |items: Vec<Value>| Value::List(items.into());
+        assert!(!large(&Value::from(1.)) && !large(&Value::from("text")));
+        assert!(!large(&row(CACHED_FROM - 1)));
+        assert!(large(&row(CACHED_FROM)));
+        assert!(!large(&list(vec![Value::Nil; CACHED_FROM - 1])));
+        assert!(large(&list(vec![Value::Nil; CACHED_FROM])));
+        // Three rows of four fields: 3 + 12 = 15, then one more item.
+        assert!(!large(&list(vec![row(4), row(4), row(4)])));
+        assert!(large(&list(vec![row(4), row(4), row(4), Value::Nil])));
+        // Nested: a row holding a row and a list.
+        let nested = map(&[("a", row(6)), ("b", list(vec![row(3), Value::Nil]))]);
+        // 2 + 6 + 2 + 3 = 13.
+        assert!(!large(&nested));
+        assert!(large(&map(&[("a", nested.clone()), ("b", row(2))])));
+        assert!(!large(&map(&[("a", nested), ("b", Value::Nil)])));
     }
 
     #[test]
