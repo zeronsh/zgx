@@ -758,8 +758,8 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
 
 thread_local! {
     /// While a kept tree's first build goes for the one in its place: the
-    /// tree's own `on_cleanup` calls, which that build makes again and calls
-    /// as it goes (`carried`).
+    /// tree's own `on_cleanup` calls and its components' frees, which that
+    /// build makes again and calls as it goes (`carried`).
     static CARRIED: std::cell::Cell<Vec<(u64, u64, u64)>> = const { std::cell::Cell::new(Vec::new()) };
 }
 /// Whether cleanup `call` (function, data, user) goes with a kept tree's
@@ -820,11 +820,13 @@ impl Copied {
             _text: text,
         }
     }
-    /// Its `on_cleanup` calls (function, data, user).
+    /// Its `on_cleanup` calls and what its components free (function,
+    /// data, user).
     fn cleanups(&self) -> Vec<(u64, u64, u64)> {
+        use areas::reactive::extra::{BUILD_FREE, ON_CLEANUP};
         self.props
             .iter()
-            .filter(|p| p.prop == areas::reactive::extra::ON_CLEANUP && p.tag == tag::FN)
+            .filter(|p| matches!(p.prop, ON_CLEANUP | BUILD_FREE) && p.tag == tag::FN)
             .map(|p| (p.a, p.b, p.c))
             .collect()
     }

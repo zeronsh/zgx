@@ -2,6 +2,7 @@
 // `ZGX_BLESS=1 cargo test -p zgx-c --test odin_generated` writes it. Don't edit.
 package zgx
 KIND_COMPONENT :: u16(320)
+KIND_CHILDREN :: u16(321)
 EXTRA_REF :: u16(0xf500)
 EXTRA_ON_CLEANUP :: u16(0xf501)
 EXTRA_PROVIDE :: u16(0xf502)
@@ -9,3 +10,4 @@ EXTRA_BUILD_FN :: u16(0xf503)
 EXTRA_LABEL_FOLLOWED :: u16(0xf504)
 EXTRA_MAP :: u16(0xf505)
 EXTRA_MAP_TO :: u16(0xf506)
+EXTRA_BUILD_FREE :: u16(0xf507)

@@ -117,11 +117,59 @@ use_context :: proc(name: string) -> (value: rawptr, ok: bool) {
 	ok = zgx_use_context(raw_data(name), uint(len(name)), &v)
 	return rawptr(uintptr(v)), ok
 }
-// A component: `build` makes its tree as it mounts (given `data`), where
-// `use_context` reads what is provided above it.
-component :: proc(build: proc(data: rawptr) -> Node, data: rawptr = nil) -> Node {
+// A component, as Luau's `ui.component`: an instance of `build`, which
+// makes its tree as the instance mounts, given its own copy of `props`
+// (what Luau's constructor is called with: `Card { title = "…" }`).
+// `use_state`, `use_effect`, `use_computed` and `use_new` in it are the
+// instance's and go as it does; `use_context` reads what is provided above
+// it. `args` are the instance's: an `id` or `class` names it for selectors,
+// and its nodes are its children (Luau's `props.children`), shown where its
+// tree puts `children()`. The copy is freed as the instance goes (or as its
+// tree does, if it never mounts); what it points to (a string's bytes) must
+// live as long.
+//
+//	Card :: struct {title: string}
+//	card :: proc(c: ^Card) -> ui.Node {
+//		open := ui.use_state(false)
+//		return ui.column({ui.button({ui.on_click(ui.toggle, open), c.title}), ui.children()})
+//	}
+//	ui.component(card, Card{title = "Disk"}, {ui.id("disk"), ui.text({"3 GB free"})})
+component_props :: proc(build: proc(props: ^$P) -> Node, props: P, args: []Arg = nil) -> Node {
+	held := new_clone(props, runtime.heap_allocator())
+	own := [2]Raw_Prop {
+		{prop = EXTRA_BUILD_FN, tag = TAG_FN, a = u64(uintptr(rawptr(call_component))), b = u64(uintptr(rawptr(build))), c = u64(uintptr(held))},
+		{prop = EXTRA_BUILD_FREE, tag = TAG_FN, a = u64(uintptr(rawptr(free_props))), b = u64(uintptr(held))},
+	}
+	return node(KIND_COMPONENT, args, own[:])
+}
+// A component with no props (Luau's `ui.component(build)` given none):
+// `component_props`'s instance, `args` the instance's.
+component_plain :: proc(build: proc() -> Node, args: []Arg = nil) -> Node {
+	own := [1]Raw_Prop{{prop = EXTRA_BUILD_FN, tag = TAG_FN, a = u64(uintptr(rawptr(call_component))), b = u64(uintptr(rawptr(build_plain))), c = u64(uintptr(rawptr(build)))}}
+	return node(KIND_COMPONENT, args, own[:])
+}
+// A component given `data` itself, not a copy: what it points to lives as
+// long as the instance does.
+component_data :: proc(build: proc(data: rawptr) -> Node, data: rawptr = nil, args: []Arg = nil) -> Node {
 	own := [1]Raw_Prop{{prop = EXTRA_BUILD_FN, tag = TAG_FN, a = u64(uintptr(rawptr(call_component))), b = u64(uintptr(rawptr(build))), c = u64(uintptr(data))}}
-	return node(KIND_COMPONENT, nil, own[:])
+	return node(KIND_COMPONENT, args, own[:])
+}
+component :: proc {
+	component_props,
+	component_plain,
+	component_data,
+}
+// In a component's build: where the children its instance was given show
+// (Luau's `props.children`), in the tree the build returns (not in what
+// that tree builds later: a `show`'s branch, a list's rows). Elsewhere,
+// nothing.
+children :: proc() -> Node {return node(KIND_CHILDREN, nil)}
+@(private)
+build_plain :: proc(data: rawptr) -> Node {return (cast(proc() -> Node)data)()}
+@(private)
+free_props :: proc "c" (data, _: rawptr) {
+	context = runtime.default_context()
+	free(data, runtime.heap_allocator())
 }
 @(private)
 call_component :: proc "c" (data, user: rawptr, _: u64, out: ^Raw_Tree) {
