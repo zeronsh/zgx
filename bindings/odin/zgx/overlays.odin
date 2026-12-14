@@ -125,9 +125,13 @@ shortcut :: proc(keys: string) -> Prop {return Prop(string_prop(in_overlays(EXTR
 // Text shown as the pointer rests on it (any element).
 tooltip :: proc(text: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_TOOLTIP), text))}
 // The menu a secondary click on it opens (any element): `items` returns an
-// element whose children are the menu's items, made as it opens.
-context_menu :: proc(items: proc() -> Node) -> Prop {
-	return {prop = in_overlays(EXTRA_CONTEXT_MENU), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(items)))}
+// element whose children are the menu's items, made as it opens, with
+// `context.user_ptr` set to `data` if given (which row, of many sharing
+// one proc). Given a `Menu_Event`, `items` is told where it was asked for,
+// as `context_menu_span`.
+context_menu :: proc {context_menu_items, context_menu_span}
+context_menu_items :: proc(items: proc() -> Node, data: rawptr = nil) -> Prop {
+	return {prop = in_overlays(EXTRA_CONTEXT_MENU), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(items))), c = u64(uintptr(data))}
 }
 // Its context menu opens below it, as a button's would.
 context_menu_below :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_CONTEXT_MENU_BELOW), on)}
@@ -142,14 +146,15 @@ Menu_Event :: struct {
 // `context_menu`, told where and on which run it was asked for. A link run
 // with no menu of its own asks it too: nothing back shows its Open Link and
 // Copy Link.
-context_menu_span :: proc(items: proc(e: Menu_Event) -> Node) -> Prop {
-	return {prop = in_overlays(EXTRA_CONTEXT_MENU_SPAN), tag = TAG_FN, a = u64(uintptr(rawptr(call_span_menu))), b = u64(uintptr(rawptr(items)))}
+context_menu_span :: proc(items: proc(e: Menu_Event) -> Node, data: rawptr = nil) -> Prop {
+	return {prop = in_overlays(EXTRA_CONTEXT_MENU_SPAN), tag = TAG_FN, a = u64(uintptr(rawptr(call_span_menu))), b = u64(uintptr(rawptr(items))), c = u64(uintptr(data))}
 }
 @(private, thread_local)
 menu_asked: Menu_Event
 @(private)
-call_span_menu :: proc "c" (data, _: rawptr, at: ^[4]f32, span: i64, href: [^]u8, href_len: uint, text: [^]u8, text_len: uint, out: ^Raw_Tree) {
+call_span_menu :: proc "c" (data, user: rawptr, at: ^[4]f32, span: i64, href: [^]u8, href_len: uint, text: [^]u8, text_len: uint, out: ^Raw_Tree) {
 	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
 	menu_asked = {at[0], at[1], at[2], at[3], int(span), string(href[:href_len]), string(text[:text_len])}
 	row_tree(proc(r: Row) -> Node {return (cast(proc(e: Menu_Event) -> Node)r.data)(menu_asked)}, {data = data}, out)
 }
