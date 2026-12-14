@@ -921,10 +921,11 @@ pub(crate) fn alignment(font: &zgx::text_layout::FontStyle) -> Option<cosmic_tex
         zgx::text_layout::TextAlign::Start => return None,
         zgx::text_layout::TextAlign::Left => cosmic_text::Align::Left,
         zgx::text_layout::TextAlign::Center => cosmic_text::Align::Center,
-        // The scene makes `End` its side for the line's direction.
-        zgx::text_layout::TextAlign::Right | zgx::text_layout::TextAlign::End => {
-            cosmic_text::Align::Right
-        }
+        zgx::text_layout::TextAlign::Right => cosmic_text::Align::Right,
+        // The scene makes a plain text's `End` its side for its direction;
+        // a paragraph's runs keep it, their line's end (its left, right to
+        // left), as cosmic-text's `End` is.
+        zgx::text_layout::TextAlign::End => cosmic_text::Align::End,
         zgx::text_layout::TextAlign::Justify => cosmic_text::Align::Justified,
     })
 }
@@ -1030,6 +1031,38 @@ pub fn set_buffer_text(
     font: &zgx::text_layout::FontStyle,
     size: f32,
 ) {
+    // A buffer wraps as cosmic-text's default (`wrap`'s for text breaking
+    // its words) and takes the text as written until any text keeps its
+    // words whole or its white space otherwise.
+    if zgx::text_layout::FontFeatures::wrap_made_anywhere() {
+        return set_buffer_text_kept(fonts, buffer, text, font, size);
+    }
+    set_buffer_text_as_is(fonts, buffer, text, font, size);
+}
+/// `set_buffer_text` once any text keeps its words whole or its white space
+/// otherwise: the text as it keeps its white space (`collapsible`), wrapping as
+/// it does.
+#[cold]
+#[inline(never)]
+fn set_buffer_text_kept(
+    fonts: &mut FontSystem,
+    buffer: &mut Buffer,
+    text: &str,
+    font: &zgx::text_layout::FontStyle,
+    size: f32,
+) {
+    let spaced = collapsible(text, font.features.white_space());
+    set_buffer_text_as_is(fonts, buffer, spaced.as_deref().unwrap_or(text), font, size);
+    buffer.set_wrap(wrap(font));
+}
+#[inline(always)]
+fn set_buffer_text_as_is(
+    fonts: &mut FontSystem,
+    buffer: &mut Buffer,
+    text: &str,
+    font: &zgx::text_layout::FontStyle,
+    size: f32,
+) {
     let base = attrs(font, size);
     if font.fallbacks.is_empty() {
         buffer.set_text(text, &base, Shaping::Advanced, alignment(font));
@@ -1037,6 +1070,57 @@ pub fn set_buffer_text(
         let spans = fallback_spans(fonts, text, font, base.clone());
         buffer.set_rich_text(spans, &base, Shaping::Advanced, alignment(font));
     }
+}
+/// `text` as cosmic-text takes it where its white space collapses
+/// (`WhiteSpace::Collapse`, `PreserveBreaks`): each tab a space, and each
+/// line break one too where they collapse, byte for byte, so carets and
+/// selections keep their offsets. Shaping draws a space no wider than
+/// nothing where it collapses (`ShapeLine::collapse_spaces`). `None` where
+/// the text is taken as written.
+#[cold]
+#[inline(never)]
+pub(crate) fn collapsible(text: &str, white_space: zgx::text_layout::WhiteSpace) -> Option<String> {
+    use zgx::text_layout::WhiteSpace;
+    let breaks = match white_space {
+        WhiteSpace::Collapse => true,
+        WhiteSpace::PreserveBreaks => false,
+        WhiteSpace::Preserve | WhiteSpace::BreakSpaces => return None,
+    };
+    let spaced = |byte: u8| byte == b'\t' || (breaks && matches!(byte, b'\n' | b'\r'));
+    if !text.bytes().any(spaced) {
+        return None;
+    }
+    let bytes = text
+        .bytes()
+        .map(|b| if spaced(b) { b' ' } else { b })
+        .collect();
+    // ASCII for ASCII: still UTF-8.
+    Some(String::from_utf8(bytes).expect("ASCII replaced by ASCII"))
+}
+/// How `font`'s lines wrap: between words, and a word too wide for any
+/// line between its graphemes, unless it keeps its words whole (CSS's
+/// `overflow-wrap: normal`, `FontFeatures::keep_words`).
+pub(crate) fn wrap(font: &zgx::text_layout::FontStyle) -> cosmic_text::Wrap {
+    match font.features.keep_words() {
+        true => cosmic_text::Wrap::Word,
+        false => cosmic_text::Wrap::WordOrGlyph,
+    }
+}
+/// Glyphs' clusters (start, end, x, width, right to left) by start, a
+/// cluster drawn in several glyphs (`ß` in capitals, `SS`; a mark apart
+/// from its letter) one, from its first glyph's side to its last's: a
+/// caret inside it, or at its end, is past all of them.
+fn clusters_by_start(clusters: &mut Vec<(usize, usize, f32, f32, bool)>) {
+    clusters.sort_by_key(|c| c.0);
+    clusters.dedup_by(|next, kept| {
+        let same = next.0 == kept.0 && next.1 == kept.1;
+        if same {
+            let left = kept.2.min(next.2);
+            let right = (kept.2 + kept.3).max(next.2 + next.3);
+            (kept.2, kept.3) = (left, right - left);
+        }
+        same
+    });
 }
 /// A caret position in shaped text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1153,7 +1237,9 @@ impl ShapedText {
         rich: &zgx::rich_text::RichText,
         width: Option<f32>,
     ) -> Self {
-        let (mut buffer, has_ellipsis) = rich_buffer_with_ellipsis(fonts, rich, width, None);
+        // A last line cut at its start (`truncated`) begins where it says.
+        let (mut buffer, has_ellipsis, cut_start) =
+            rich_buffer_with_ellipsis(fonts, rich, width, None);
         let line_height = rich
             .runs()
             .first()
@@ -1187,7 +1273,7 @@ impl ShapedText {
             buffer.shape_until_scroll(fonts, false);
         }
         let mut offset = 0;
-        let line_offsets = buffer
+        let mut line_offsets: Box<[usize]> = buffer
             .lines
             .iter()
             .map(|line| {
@@ -1196,6 +1282,9 @@ impl ShapedText {
                 start
             })
             .collect();
+        if let (Some(start), Some(last)) = (cut_start, line_offsets.last_mut()) {
+            *last = start;
+        }
         let size = runs_size(&buffer);
         let size = match rich.options() == Default::default() {
             true => (layout_width(size.0, buffer.size().0), size.1),
@@ -1553,7 +1642,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
                 .collect();
             #[cfg(test)]
             GLYPH_STEPS.with(|steps| steps.set(steps.get() + clusters.len()));
-            clusters.sort_by_key(|c| c.0);
+            clusters_by_start(&mut clusters);
             let Some(start) = clusters.first().map(|c| c.0) else {
                 // An empty or ellipsis-only line: its caret at its start.
                 let at = if self.has_ellipsis {
@@ -1645,7 +1734,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
         }
         #[cfg(test)]
         GLYPH_STEPS.with(|steps| steps.set(steps.get() + clusters.len()));
-        clusters.sort_by_key(|c| c.0);
+        clusters_by_start(&mut clusters);
         offsets
             .iter()
             .map(|&at| {
@@ -2353,6 +2442,85 @@ mod visual_line_tests {
         }
     }
     use zgx::text_layout::{TextAffinity, TextLayout, TextPosition};
+
+    /// Text in another case (CSS's `text-transform`) draws that case's
+    /// glyphs, as Chrome does, each keeping its own character's place in
+    /// the text: carets and selections are the text's.
+    #[test]
+    fn a_text_in_another_case_draws_its_glyphs_and_keeps_its_characters() {
+        use zgx::text_layout::{FontFeatures, FontStyle, TextTransform};
+        let mut fonts = crate::font_cache::system_fonts();
+        let cased = |transform| FontStyle {
+            features: FontFeatures::default().with_text_transform(transform),
+            ..FontStyle::default()
+        };
+        let glyphs = |text: &str, font: &FontStyle, fonts: &mut FontSystem| {
+            let shaped = ShapedText::with_font(fonts, text, 18., None, font);
+            let runs = shaped.buffer.layout_runs();
+            (runs.flat_map(|run| run.glyphs.iter().map(|g| (g.glyph_id, g.start, g.end))))
+                .collect::<Vec<_>>()
+        };
+        let ids = |g: &[(u16, usize, usize)]| g.iter().map(|g| g.0).collect::<Vec<_>>();
+        let plain = FontStyle::default();
+        for (transform, text, drawn) in [
+            (TextTransform::Uppercase, "hello, world", "HELLO, WORLD"),
+            (TextTransform::Lowercase, "Hello, WORLD", "hello, world"),
+            (
+                TextTransform::Capitalize,
+                "it's a foo-bar (test) 3rd \u{e9}t\u{e9} a.b x_y \u{df}a \u{1c9}ubav",
+                "It's A Foo-Bar (Test) 3rd \u{c9}t\u{e9} A.B X_y \u{df}a \u{1c8}ubav",
+            ),
+        ] {
+            let cased = glyphs(text, &cased(transform), &mut fonts);
+            assert_eq!(
+                ids(&cased),
+                ids(&glyphs(drawn, &plain, &mut fonts)),
+                "{transform:?}"
+            );
+            // Its own characters, not the case's.
+            assert_eq!(cased.last().map(|g| g.2), Some(text.len()), "{transform:?}");
+        }
+        // A capital of two letters (`ß`, `SS`): both at its byte.
+        let upper = glyphs("stra\u{df}e", &cased(TextTransform::Uppercase), &mut fonts);
+        assert_eq!(ids(&upper), ids(&glyphs("STRASSE", &plain, &mut fonts)));
+        let at: Vec<_> = upper.iter().map(|g| (g.1, g.2)).collect();
+        assert_eq!(at, [(0, 1), (1, 2), (2, 3), (3, 4), (4, 6), (4, 6), (6, 7)]);
+        // Its carets are the character's: `ß` from its first `S` to past
+        // its second, the next letter after both.
+        let text = "stra\u{df}e";
+        let shaped = ShapedText::with_font(
+            &mut fonts,
+            text,
+            18.,
+            None,
+            &cased(TextTransform::Uppercase),
+        );
+        let lines = shaped.line_carets(text).expect("its text");
+        let x: Vec<f32> = (shaped.buffer.layout_runs())
+            .flat_map(|run| run.glyphs.iter().map(|g| g.x).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(
+            &lines[0].carets[4..6],
+            &[x[4], x[6]],
+            "{:?} {x:?}",
+            lines[0].carets
+        );
+        // A word's last sigma, small, is final.
+        let lower = glyphs(
+            "\u{39f}\u{394}\u{39f}\u{3a3} \u{3a3}\u{39f}",
+            &cased(TextTransform::Lowercase),
+            &mut fonts,
+        );
+        let drawn = glyphs(
+            "\u{3bf}\u{3b4}\u{3bf}\u{3c2} \u{3c3}\u{3bf}",
+            &plain,
+            &mut fonts,
+        );
+        assert_eq!(ids(&lower), ids(&drawn));
+        // Plain text is as it was.
+        let none = glyphs("hello", &cased(TextTransform::None), &mut fonts);
+        assert_eq!(ids(&none), ids(&glyphs("hello", &plain, &mut fonts)));
+    }
 
     /// With hyphenation, words break inside at their points, a hyphen
     /// (holding no text) ending the line; without, at their ends.
@@ -3088,18 +3256,23 @@ fn rich_buffer_with_ellipsis(
     rich: &zgx::rich_text::RichText,
     width: Option<f32>,
     height: Option<f32>,
-) -> (Buffer, bool) {
+) -> (Buffer, bool, Option<usize>) {
     let Some(limit) = clamp(rich) else {
-        return (rich_buffer_raw(fonts, rich, width, height, false), false);
+        return (
+            rich_buffer_raw(fonts, rich, width, height, false),
+            false,
+            None,
+        );
     };
     let original = rich_buffer_raw(fonts, rich, width, None, false);
     let rows = Rows::of(original.layout_runs(), &original.lines, limit);
     match truncated(fonts, rich, width, limit, &rows) {
-        Some(buffer) => (
+        Some((buffer, start)) => (
             buffer,
             rich.options().overflow == zgx::text_layout::TextOverflow::Ellipsis,
+            start,
         ),
-        None => (original, false),
+        None => (original, false, None),
     }
 }
 /// The lines a clamped or ellipsized text keeps at most (`rich_buffer`),
@@ -3119,6 +3292,9 @@ pub(crate) struct Rows {
     rows: Vec<(usize, usize, usize, f32)>,
     starts: Vec<usize>,
     kept: Vec<(usize, f32, f32, bool)>,
+    /// The last row kept has its glyphs all running against its paragraph:
+    /// left to right in a right-to-left box.
+    against: bool,
 }
 impl Rows {
     /// From `runs`, the layout of `lines`, keeping at most `limit` rows.
@@ -3127,8 +3303,12 @@ impl Rows {
         lines: &[cosmic_text::BufferLine],
         limit: usize,
     ) -> Self {
-        let (mut rows, mut kept) = (Vec::new(), Vec::new());
+        let (mut rows, mut kept, mut against) = (Vec::new(), Vec::new(), false);
         for run in runs {
+            if rows.len() < limit {
+                against = !run.glyphs.is_empty()
+                    && run.glyphs.iter().all(|g| g.level.is_rtl() != run.rtl);
+            }
             rows.push((
                 run.line_i,
                 run.glyphs.iter().map(|g| g.start).min().unwrap_or(0),
@@ -3152,12 +3332,169 @@ impl Rows {
                 at
             })
             .collect();
-        Self { rows, starts, kept }
+        Self {
+            rows,
+            starts,
+            kept,
+            against,
+        }
     }
 }
 /// `rich` cut to `limit` lines at `width` with an ellipsis, from its
 /// layout uncut there (`rows`); None where it fits uncut.
+///
+/// A single line too long for its box is set from its start whatever its
+/// alignment, as CSS sets a line whose content overflows, and is then cut
+/// at its end: a centred or right-aligned label cut by an ellipsis starts
+/// where a left-aligned one does.
+///
+/// The last row kept, where it runs against a box that runs right to left
+/// (English there), has its end at the box's start edge: it keeps its end
+/// and is cut at its start, as Chrome does, on a line of its own. Where
+/// that line starts in `rich`'s text is given with it (None: where its
+/// lines say).
 pub(crate) fn truncated(
+    fonts: &mut FontSystem,
+    rich: &zgx::rich_text::RichText,
+    width: Option<f32>,
+    limit: usize,
+    rows: &Rows,
+) -> Option<(Buffer, Option<usize>)> {
+    use zgx::text_layout::TextOverflow;
+    // Its one line goes on past its width: wider than it uncut, or wrapped
+    // onto a row of the same line (a new line's row is cut below it, not
+    // across it).
+    let overflows = limit == 1
+        && rows.rows.first().is_some_and(|row| {
+            width.is_some_and(|w| row.3 > w + 0.001)
+                || rows.rows.get(1).is_some_and(|next| next.0 == row.0)
+        });
+    let cut_off = rows.rows.len() > limit
+        || width.is_some_and(|w| rows.rows.iter().take(limit).any(|r| r.3 > w));
+    let (mut buffer, start) = match width {
+        Some(width)
+            if cut_off
+                && rows.against
+                && rich.rtl()
+                && rich.options().overflow == TextOverflow::Ellipsis =>
+        {
+            let (buffer, start) = cut_start(fonts, rich, width, limit, rows);
+            (buffer, Some(start))
+        }
+        _ => (cut(fonts, rich, width, limit, rows)?, None),
+    };
+    if overflows
+        && let [line] = &mut buffer.lines[..]
+        && line.align().is_some()
+    {
+        line.set_align(None);
+        buffer.shape_until_scroll(fonts, false);
+    }
+    Some((buffer, start))
+}
+/// `rich` cut to `limit` rows, its last kept from as late a grapheme as
+/// lets it and an ellipsis after it fit on one row of `width`, on a line
+/// of its own (`truncated`, for a row running against its paragraph), and
+/// where in `rich`'s text that line starts.
+#[cold]
+fn cut_start(
+    fonts: &mut FontSystem,
+    rich: &zgx::rich_text::RichText,
+    width: f32,
+    limit: usize,
+    rows: &Rows,
+) -> (Buffer, usize) {
+    let text = rich.text();
+    let row = rows.rows[limit.min(rows.rows.len()) - 1];
+    let offset = rows.starts.get(row.0).copied().unwrap_or(0);
+    // One line keeps up to its end, a clamp up to its row's.
+    let end = match limit {
+        1 => (rows.rows.iter())
+            .filter(|r| r.0 == row.0)
+            .map(|r| offset + r.2)
+            .max()
+            .unwrap_or(offset),
+        _ => offset + row.2,
+    }
+    .min(text.len());
+    let start = (offset + row.1).min(end);
+    // The rows before it as they were; a break before it where it doesn't
+    // start a line.
+    let before = match start > offset {
+        true => format!("{}\n", &text[..start]),
+        false => text[..offset].to_owned(),
+    };
+    let make = |fonts: &mut FontSystem, from: usize| {
+        // Where a kept byte lands: after the rows before it.
+        let shift = |at: usize| before.len() + at - from;
+        let mut content = before.clone();
+        content.push_str(&text[from..end]);
+        let mut runs: Vec<_> = (rich.runs().iter())
+            .filter(|r| r.range.start < end && (r.range.start < start || r.range.end > from))
+            .cloned()
+            .flat_map(|r| {
+                // A run across the cut: its part before, its part kept.
+                let head = (r.range.start < start).then(|| {
+                    let mut head = r.clone();
+                    head.range = r.range.start..r.range.end.min(start);
+                    head
+                });
+                let tail = (r.range.start.max(from) < r.range.end.min(end)).then(|| {
+                    let mut tail = r.clone();
+                    tail.range = shift(r.range.start.max(from))..shift(r.range.end.min(end));
+                    tail
+                });
+                head.into_iter().chain(tail)
+            })
+            .collect();
+        // The break joins the run before it.
+        if start > offset
+            && let Some(run) = runs.iter_mut().find(|r| r.range.end == start)
+        {
+            run.range.end += 1;
+        }
+        let mut run = (runs.last())
+            .or(rich.runs().last())
+            .cloned()
+            .unwrap_or_default();
+        let at = content.len();
+        content.push('…');
+        run.range = at..content.len();
+        run.background = None;
+        run.underline = None;
+        run.strikethrough = None;
+        if run.font.features.is_inline_box() {
+            run.font.features = run.font.features.without_inline_box();
+            run.padding = [0.; 2];
+        }
+        runs.push(run);
+        let cut = rich.remade(content, runs).unwrap();
+        rich_buffer_raw(fonts, &cut, Some(width), None, true)
+    };
+    // The last line fits on one row: the rows before it are as they were.
+    let fits = |probe: &Buffer| {
+        probe.layout_runs().count() <= limit
+            && (probe.layout_runs().last()).is_some_and(|r| r.line_w <= width + 0.001)
+    };
+    // The first boundary whose rest fits: a later one keeps less.
+    let boundaries: Vec<usize> = (text[start..end].grapheme_indices(true))
+        .map(|(i, _)| start + i)
+        .chain(std::iter::once(end))
+        .collect();
+    let (mut low, mut high) = (0, boundaries.len() - 1);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if fits(&make(fonts, boundaries[mid])) {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let from = boundaries[low];
+    (make(fonts, from), from)
+}
+/// `truncated`'s cut, aligned as `rich` says.
+fn cut(
     fonts: &mut FontSystem,
     rich: &zgx::rich_text::RichText,
     width: Option<f32>,
@@ -3507,6 +3844,13 @@ fn rich_buffer_built<const BOX_SPANS: bool>(
     buffer.lines = recycled;
     let default_font = zgx::text_layout::FontStyle::default();
     let default_attrs = attrs(base.map_or(&default_font, |run| &run.font), size);
+    // The paragraph's white space, its first run's (as its lines wrap).
+    let white_space = base.map_or(Default::default(), |run| run.font.features.white_space());
+    let spaced = match white_space {
+        zgx::text_layout::WhiteSpace::Preserve => None,
+        white_space => collapsible(rich.text(), white_space),
+    };
+    let text = spaced.as_deref().unwrap_or(rich.text());
     let mut spans = Vec::new();
     // Shape only what changes shapes. cosmic-text's shaping cache keys on
     // every attribute of every span in a word, so colours (a streaming
@@ -3575,7 +3919,7 @@ fn rich_buffer_built<const BOX_SPANS: bool>(
             });
         spans.extend(fallback_spans(
             fonts,
-            &rich.text()[run.range.start..runs[end - 1].range.end],
+            &text[run.range.start..runs[end - 1].range.end],
             &run.font,
             attributes,
         ));
@@ -3587,6 +3931,7 @@ fn rich_buffer_built<const BOX_SPANS: bool>(
         Shaping::Advanced,
         alignment(base.map_or(&default_font, |run| &run.font)),
     );
+    buffer.set_wrap(wrap(base.map_or(&default_font, |run| &run.font)));
     if boxes.is_some() {
         buffer.find_inline_boxes();
     }
@@ -3774,6 +4119,205 @@ mod rich_tests {
             shown.ends_with("b…"),
             "cut inside the long word, not after `aa`: {shown:?}"
         );
+    }
+    #[test]
+    fn a_line_cut_by_its_ellipsis_starts_at_its_start_whatever_its_alignment() {
+        use zgx::text_layout::{FontStyle, TextAlign, TextLayout, TextOptions, TextOverflow};
+        let mut fonts = FontSystem::new();
+        let set = |fonts: &mut FontSystem, text: &str, align: TextAlign| {
+            let rich = RichText::new(
+                text,
+                vec![TextRun {
+                    range: 0..text.len(),
+                    font_size: 14.,
+                    font: FontStyle {
+                        align,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }],
+            )
+            .unwrap()
+            .with_options(TextOptions {
+                overflow: TextOverflow::Ellipsis,
+                line_clamp: std::num::NonZeroU32::new(1),
+            });
+            let layout = ShapedText::with_runs(fonts, &rich, Some(120.));
+            (TextLayout::caret(&layout, 0).x, layout.has_ellipsis)
+        };
+        let long = "Retained views lay out once and repaint only what changed";
+        let (left, cut) = set(&mut fonts, long, TextAlign::Left);
+        assert!(cut);
+        // CSS sets a line whose content overflows from its start, then cuts
+        // it at its end: the cut line doesn't move with its alignment.
+        for align in [TextAlign::Center, TextAlign::Right] {
+            let (x, cut) = set(&mut fonts, long, align);
+            assert!(cut);
+            assert!((x - left).abs() < 0.01, "{align:?}: {x} against {left}");
+        }
+        // A line that fits keeps its alignment.
+        let (short, cut) = set(&mut fonts, "Short", TextAlign::Center);
+        assert!(!cut);
+        assert!(short > left + 20., "{short}");
+    }
+    #[test]
+    fn english_cut_by_an_ellipsis_in_a_right_to_left_box_keeps_its_end() {
+        use zgx::text_layout::{TextOptions, TextOverflow};
+        let mut fonts = FontSystem::new();
+        let text = "Retained views lay out once and repaint only what changed";
+        let set = |fonts: &mut FontSystem, rtl: bool| {
+            let rich = RichText::new(
+                text,
+                vec![TextRun {
+                    range: 0..text.len(),
+                    font_size: 14.,
+                    ..Default::default()
+                }],
+            )
+            .unwrap()
+            .with_options(TextOptions {
+                overflow: TextOverflow::Ellipsis,
+                line_clamp: std::num::NonZeroU32::new(1),
+            })
+            .with_rtl(rtl);
+            ShapedText::with_runs(fonts, &rich, Some(120.))
+        };
+        let shown = |layout: &ShapedText| layout.buffer.lines[0].text().to_owned();
+        // Left to right, its start is kept, as before.
+        let ltr = set(&mut fonts, false);
+        assert!(shown(&ltr).starts_with("Retained"), "{:?}", shown(&ltr));
+        // In a right-to-left box its start edge is its right, where English
+        // ends: Chrome keeps its end, the ellipsis at the left.
+        let rtl = set(&mut fonts, true);
+        assert!(rtl.has_ellipsis);
+        let kept = shown(&rtl);
+        let kept = kept
+            .strip_suffix('…')
+            .expect("an ellipsis after what it keeps");
+        assert!(
+            text.ends_with(kept) && kept.len() < text.len() && kept.len() > 5,
+            "{kept:?}"
+        );
+        let from = text.len() - kept.len();
+        // Its rows fit, set from the right; the ellipsis is the left glyph.
+        let run = rtl.buffer.layout_runs().next().unwrap();
+        assert!(run.line_w <= 120.001, "{}", run.line_w);
+        let left = run
+            .glyphs
+            .iter()
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap();
+        assert_eq!(left.metadata, usize::MAX, "the ellipsis at the left");
+        // Carets, hits and selections speak of the source text it keeps.
+        let caret = |at: usize| {
+            rtl.caret(TextCursor {
+                byte_index: at,
+                affinity: Affinity::After,
+            })
+        };
+        let end = caret(text.len()).expect("a caret at the text's end");
+        assert!(end.x > 110., "the end at the right: {}", end.x);
+        // Its first word's caret is just right of the ellipsis (a space
+        // before it, at the paragraph's level, sits at the right).
+        let word = text.len() - kept.trim_start().len();
+        let first = caret(word).expect("a caret where its first word starts");
+        assert!(
+            first.x > left.x + left.w - 0.5 && first.x < 60.,
+            "{}",
+            first.x
+        );
+        let mid = rtl.hit_test(90., 5.).expect("a hit on its text");
+        assert!(
+            (from..=text.len()).contains(&mid.byte_index),
+            "{} not in {from}..",
+            mid.byte_index
+        );
+        let selected = rtl.selection(from..text.len());
+        assert!(!selected.is_empty());
+        for rect in selected {
+            assert!(
+                rect.x >= left.x + left.w - 0.5 && rect.x + rect.width <= 120.5,
+                "{rect:?}"
+            );
+        }
+    }
+    #[test]
+    fn a_clamp_in_a_right_to_left_box_keeps_its_last_rows_end() {
+        use zgx::text_layout::{TextOptions, TextOverflow};
+        let mut fonts = FontSystem::new();
+        let text = "Retained views lay out once and repaint only what changed, so an idle window does no work at all while it waits.";
+        let rich = |options| {
+            RichText::new(
+                text,
+                vec![TextRun {
+                    range: 0..text.len(),
+                    font_size: 14.,
+                    ..Default::default()
+                }],
+            )
+            .unwrap()
+            .with_options(options)
+            .with_rtl(true)
+        };
+        let rows = |layout: &ShapedText| -> Vec<String> {
+            let mut out = Vec::new();
+            for run in layout.buffer.layout_runs() {
+                let offset = layout.line_offsets[run.line_i];
+                let (a, b) = (run.glyphs.iter())
+                    .filter(|g| g.metadata != usize::MAX)
+                    .fold((usize::MAX, 0), |(a, b), g| (a.min(g.start), b.max(g.end)));
+                out.push(text[offset + a..offset + b].trim().to_owned());
+            }
+            out
+        };
+        let mut cut_short = 0;
+        for width in (130..=200).step_by(7).map(|w| w as f32) {
+            let uncut =
+                ShapedText::with_runs(&mut fonts, &rich(TextOptions::default()), Some(width));
+            let clamped = ShapedText::with_runs(
+                &mut fonts,
+                &rich(TextOptions {
+                    overflow: TextOverflow::Ellipsis,
+                    line_clamp: std::num::NonZeroU32::new(3),
+                }),
+                Some(width),
+            );
+            let (whole, cut) = (rows(&uncut), rows(&clamped));
+            assert!(clamped.has_ellipsis, "{width}");
+            assert_eq!(cut.len(), 3, "{width}: {cut:?}");
+            // The rows before the last are as they were.
+            assert_eq!(cut[..2], whole[..2], "{width}");
+            // The last keeps its row's end, cut at its start where the
+            // ellipsis needs the room.
+            assert!(
+                whole[2].ends_with(&cut[2]),
+                "{width}: {:?} against {:?}",
+                cut[2],
+                whole[2]
+            );
+            cut_short += usize::from(cut[2].len() < whole[2].len());
+            let run = clamped.buffer.layout_runs().last().unwrap();
+            assert!(run.line_w <= width + 0.001, "{width}: {}", run.line_w);
+            let left = run
+                .glyphs
+                .iter()
+                .min_by(|a, b| a.x.total_cmp(&b.x))
+                .unwrap();
+            assert_eq!(
+                left.metadata,
+                usize::MAX,
+                "{width}: the ellipsis at the left"
+            );
+            // A hit on the last row speaks of the source text it keeps.
+            let at = text.find(cut[2].as_str()).unwrap();
+            let hit = clamped.hit_test(width - 10., run.line_top + 2.).unwrap();
+            assert!(
+                (at..=at + cut[2].len()).contains(&hit.byte_index),
+                "{width}: {} not in {at}..",
+                hit.byte_index
+            );
+        }
+        assert!(cut_short > 0, "some width cuts the last row");
     }
     #[test]
     fn a_clamp_of_several_lines_ends_its_ellipsis_at_a_word() {
@@ -5811,6 +6355,135 @@ fn runs_size(buffer: &Buffer) -> (f32, f32) {
     buffer.layout_runs().fold((0_f32, 0_f32), |(w, h), run| {
         (w.max(run.line_w), h.max(run.line_top + run.line_height))
     })
+}
+
+#[cfg(test)]
+mod white_space_tests {
+    use super::*;
+    use zgx::text_layout::{FontFeatures, FontStyle, WhiteSpace};
+    fn fonts() -> FontSystem {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
+        FontSystem::new_with_locale_and_db("en-US".into(), db)
+    }
+    fn kept(white_space: WhiteSpace) -> FontStyle {
+        FontStyle {
+            features: FontFeatures::default().with_white_space(white_space),
+            ..FontStyle::default()
+        }
+    }
+    /// Each line's text and width.
+    fn lines(text: &str, font: &FontStyle, width: Option<f32>) -> Vec<(String, f32)> {
+        let mut fonts = fonts();
+        let shaped = ShapedText::with_font(&mut fonts, text, 13., width, font);
+        shaped
+            .buffer
+            .layout_runs()
+            .map(|run| {
+                let (start, end) = (
+                    run.glyphs.first().map_or(0, |g| g.start),
+                    run.glyphs.last().map_or(0, |g| g.end),
+                );
+                (run.text[start..end].to_string(), run.line_w)
+            })
+            .collect()
+    }
+    fn width(text: &str, font: &FontStyle) -> f32 {
+        lines(text, font, None)
+            .iter()
+            .map(|(_, w)| *w)
+            .fold(0., f32::max)
+    }
+    /// CSS's `white-space: normal` (`collapse`): a run of spaces, tabs and
+    /// line breaks takes one space's room, and none at the text's start or
+    /// end; the text stays one line. On main each is drawn as written.
+    #[test]
+    fn collapsed_white_space_takes_one_spaces_room() {
+        let collapse = kept(WhiteSpace::Collapse);
+        let one = width("one two", &FontStyle::default());
+        for text in [
+            "one   two",
+            "one\ttwo",
+            "one \n\t two",
+            "  one two  ",
+            "\none two\n",
+        ] {
+            let laid = lines(text, &collapse, None);
+            assert_eq!(laid.len(), 1, "{text:?}: {laid:?}");
+            assert!(
+                (laid[0].1 - one).abs() < 0.01,
+                "{text:?}: {laid:?}, not {one}"
+            );
+        }
+        // Drawn as written without it.
+        assert!(width("one   two", &FontStyle::default()) > one + 1.);
+    }
+    /// CSS's `pre-line` (`preserve-breaks`): its line breaks part its lines,
+    /// and spaces collapse around them.
+    #[test]
+    fn preserved_breaks_keep_lines_and_collapse_spaces() {
+        let laid = lines(
+            "one   two  \n  three",
+            &kept(WhiteSpace::PreserveBreaks),
+            None,
+        );
+        let plain = FontStyle::default();
+        assert_eq!(laid.len(), 2, "{laid:?}");
+        assert!(
+            (laid[0].1 - width("one two", &plain)).abs() < 0.01,
+            "{laid:?}"
+        );
+        assert!(
+            (laid[1].1 - width("three", &plain)).abs() < 0.01,
+            "{laid:?}"
+        );
+    }
+    /// CSS's `break-spaces`: spaces take room at a line's end and wrap to the
+    /// next line's start, where zgx's own hang past the end. A run's first
+    /// space stays with the word before it.
+    #[test]
+    fn broken_spaces_take_room_and_wrap() {
+        let text = "aaaa     bbbb      cccc";
+        let plain = FontStyle::default();
+        let bbbb = width("aaaa     bbbb", &plain);
+        // Room for "aaaa     bbbb" and its first space, not the rest.
+        let room = width("aaaa     bbbb  ", &plain) - 0.5;
+        let hanging = lines(text, &plain, Some(room));
+        let broken = lines(text, &kept(WhiteSpace::BreakSpaces), Some(room));
+        assert_eq!(hanging[0].0, "aaaa     bbbb ", "{hanging:?}");
+        assert_eq!(broken[0].0, "aaaa     bbbb ", "{broken:?}");
+        assert!(broken[0].1 > bbbb + 1., "its space takes room: {broken:?}");
+        assert_eq!(broken[1].0, "     cccc", "the rest wrap: {broken:?}");
+        let cccc = width("cccc", &plain);
+        assert!(
+            broken[1].1 > cccc + 4. * (width("a a", &plain) - width("aa", &plain)),
+            "{broken:?}"
+        );
+    }
+    /// Collapsed text keeps its own characters: a caret after the spaces of
+    /// a run that collapses stands where one after the first does.
+    #[test]
+    fn carets_in_collapsed_white_space_keep_their_offsets() {
+        let mut fonts = fonts();
+        let text = "one   two";
+        let shaped =
+            ShapedText::with_font(&mut fonts, text, 13., None, &kept(WhiteSpace::Collapse));
+        let x = |byte_index| {
+            let cursor = TextCursor {
+                byte_index,
+                affinity: Affinity::Before,
+            };
+            shaped.caret(cursor).expect("a caret").x
+        };
+        assert!(x(4) > x(3) + 1., "the first space takes room");
+        assert!(
+            (x(6) - x(4)).abs() < 0.01,
+            "the rest take none: {} {}",
+            x(4),
+            x(6)
+        );
+        assert!(x(7) > x(6) + 1., "{}", x(7));
+    }
 }
 
 #[cfg(test)]
