@@ -1524,6 +1524,14 @@ impl View {
         self.children.push(child.into());
         self
     }
+    /// Its children, to add to in place: what a tree built from data (a C
+    /// app's) pushes each child into, where `child` would move this view
+    /// in and out for each.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn children_mut(&mut self) -> &mut Vec<View> {
+        &mut self.children
+    }
     /// Add `child` before the existing children (what an owner adds as an
     /// element's first child).
     #[doc(hidden)]
@@ -2824,9 +2832,10 @@ impl View {
         self.rare_mut().selectable = Some(selectable);
         self
     }
-    /// The highlight behind this selectable region's selected text, in place
-    /// of the theme's `selection` (and `selection.inactive`), as CSS's
-    /// `::selection { background }` does. For a selectable view.
+    /// The highlight behind this selectable region's or editor's selected
+    /// text, in place of the theme's `selection` (and `selection.inactive`),
+    /// as CSS's `::selection { background }` does. For a selectable view or
+    /// an editor.
     pub fn selection_color(self, color: crate::scene::Color) -> Self {
         self.selection_color_when(move || color)
     }
@@ -2841,7 +2850,7 @@ impl View {
             .background = Some(Box::new(color));
         self
     }
-    /// The colour of this selectable region's selected text, in place of
+    /// The colour of this selectable region's or editor's selected text, in place of
     /// the theme's `selection.text`, as CSS's `::selection { color }` does;
     /// transparent keeps each glyph's own. Glyphs recolour as they are laid
     /// out: nothing is shaped again.
@@ -2856,9 +2865,10 @@ impl View {
         self.rare_mut().selection_style.get_or_insert_default().text = Some(Box::new(color));
         self
     }
-    /// The corner radius of this selectable region's highlight, in place of
-    /// the theme's `selection.radius`, at most half a line; 0 draws its lines
-    /// as plain rectangles. For a selectable view.
+    /// The corner radius of this selectable region's or editor's highlight,
+    /// in place of the theme's `selection.radius`, at most half a line; 0
+    /// draws its lines as plain rectangles. For a selectable view or an
+    /// editor.
     pub fn selection_radius(self, radius: f32) -> Self {
         self.selection_radius_when(move || radius)
     }
@@ -3929,8 +3939,19 @@ fn mount_ancestor_list(
     let root = ui.container(parent, Layout::Overlay, size);
     ui.semantics
         .borrow_mut()
-        .set(root, SemanticNode::new(Role::ScrollView, ""));
+        .set(root, SemanticNode::new(list_role(keyboard_navigation), ""));
     (root, region)
+}
+/// What a virtual list is to assistive technology: with keyboard
+/// navigation its rows are list items (`compose_virtual_keyboard`), so it
+/// is their list, as a GtkListView is (and ARIA's `listitem` needs its
+/// `list`); without, a scroll view of what it holds.
+fn list_role(keyboard_navigation: bool) -> Role {
+    if keyboard_navigation {
+        Role::List
+    } else {
+        Role::ScrollView
+    }
 }
 /// A virtual list's size where nothing sizes it, 320 by 240: unlike a
 /// `scroll`, it is not as tall as what it holds, which would build every row.
@@ -9315,7 +9336,7 @@ fn open_element(
                 let root = ui.container(parent, Layout::Overlay, list_default_size());
                 ui.semantics
                     .borrow_mut()
-                    .set(root, SemanticNode::new(Role::ScrollView, ""));
+                    .set(root, SemanticNode::new(list_role(keyboard_navigation), ""));
                 root
             }
         }
@@ -9345,6 +9366,12 @@ fn open_element(
         ),
         Some(false) => ui.scene.borrow_mut().set_user_select(root, Some(false)),
         None => {}
+    }
+    // An editor's own selection colours (CSS's `::selection` on a field).
+    if let Some(editor) = &editor
+        && let Some(style) = rare.as_deref_mut().and_then(|r| r.selection_style.take())
+    {
+        crate::selection::style_editor(ui, root, editor.clone(), *style);
     }
     let own_focusable = rare.as_deref().and_then(|r| r.focusable);
     let focusable =
@@ -11411,6 +11438,12 @@ fn mount_slider(
         NodeKind::Rect(typography.with_untracked(|t| t.color_in(None))),
         Style::default(),
     );
+    // Their translations place them, as a range input lays its parts out:
+    // each edge on its nearest device pixel, as Chrome's (and moving one
+    // needs no layout).
+    for part in [rail, fill, thumb] {
+        ui.scene.borrow_mut().set_placed_by_translation(part, true);
+    }
     let thumb_theme = theme.clone();
     // The rail and fill follow the theme: the effect reads their tokens.
     {
