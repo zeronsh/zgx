@@ -28,7 +28,7 @@ fn a_fallback_familys_text_keeps_the_first_familys_baseline() {
     };
     for scale in [1., 2.] {
         let mut baseline = |text: &str| {
-            let text: Arc<str> = text.into();
+            let text: zgx::TextStr = text.into();
             let (places, ..) = zgx_gpu::plain_glyph_places(
                 &mut fonts, &mut cache, &text, 32., &font, 1_000., 100., scale, 0.,
             )
