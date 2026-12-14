@@ -70,7 +70,7 @@ fn a_horizontal_view_starts_at_its_right() {
         pending.extend(scene.children(id).iter().copied());
     }
     // In the right half: where a track ends depends on the platform's
-    // arrow buttons (Windows' are 12 long), its thumb's side does not.
+    // arrow buttons (Windows' are 18 long), its thumb's side does not.
     assert!(
         deepest
             .iter()
