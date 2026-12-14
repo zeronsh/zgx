@@ -5630,6 +5630,61 @@ mod hinted_outline_tests {
             "slanted, unhinted"
         );
     }
+
+    /// Synthetic bold grows a glyph by as much all round, slanted or not,
+    /// as Skia strokes it in the glyph's local space, its skew in it
+    /// (`SkScalerContext::internalGetPath`): an "l" (a slanted stem) keeps
+    /// its ink where the slanted regular "l" has it. Grown first, then
+    /// slanted, the move back for its growth was slanted too, and the
+    /// glyph sat left of Chrome's. (Its ink within a tenth of a pixel:
+    /// Linux masks are Skia's, its edges at 1/64 pixel, and put either
+    /// outline's ink up to 0.03 pixels from where it is; grown first, the
+    /// ink was 0.2 pixels off.)
+    #[test]
+    fn a_slanted_bold_glyph_grows_round_its_slant() {
+        use cosmic_text::{CacheKeyFlags, Style, Weight};
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut cache = SwashCache::new();
+        let mut ink = |style, weight| {
+            let mut buffer = Buffer::new_empty(Metrics::new(48., 60.));
+            let attrs = Attrs::new()
+                .family(Family::Name("DejaVu Sans"))
+                .style(style)
+                .weight(weight);
+            buffer.set_text("l", &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(&mut fonts, false);
+            let run = buffer.layout_runs().next().expect("a line");
+            // Both unhinted: on macOS synthetic bold is drawn unhinted at
+            // 1x and the regular "l" hinted, as Chrome draws them.
+            let mut key = run.glyphs[0].physical((0., 0.), 1.).cache_key;
+            key.flags |= CacheKeyFlags::DISABLE_HINTING;
+            let image = cache.get_image_uncached(&mut fonts, key).expect("l");
+            let place = image.placement;
+            let (mut sum, mut x, mut y) = (0., 0., 0.);
+            for (i, &alpha) in image.data.iter().enumerate() {
+                let alpha = f32::from(alpha);
+                let (column, row) = (i as u32 % place.width, i as u32 / place.width);
+                sum += alpha;
+                x += alpha * (place.left as f32 + column as f32 + 0.5);
+                y += alpha * (row as f32 + 0.5 - place.top as f32);
+            }
+            (key.flags, x / sum, y / sum)
+        };
+        for style in [Style::Normal, Style::Italic] {
+            let (_, x, y) = ink(style, Weight::NORMAL);
+            let (flags, bold_x, bold_y) = ink(style, Weight::BOLD);
+            assert!(
+                flags.contains(CacheKeyFlags::FAKE_BOLD),
+                "{style:?}: synthetic"
+            );
+            assert!(
+                (bold_x - x).abs() < 0.1 && (bold_y - y).abs() < 0.1,
+                "{style:?}: bold's ink at ({bold_x}, {bold_y}), regular's ({x}, {y})"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
