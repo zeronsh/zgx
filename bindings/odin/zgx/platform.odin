@@ -150,10 +150,17 @@ call_notified :: proc "c" (data: rawptr, user: rawptr, outcome: u32, why: [^]u8,
 	context = handler_context
 	(cast(proc(_: Notified, _: string))data)(Notified(outcome), string(why[:why_len]))
 }
+@(private)
+call_notified_data :: proc "c" (data: rawptr, user: rawptr, outcome: u32, why: [^]u8, why_len: uint) {
+	context = handler_context
+	(cast(proc(_: Notified, _: string, _: rawptr))data)(Notified(outcome), string(why[:why_len]), user)
+}
 // Shows a system notification: `title` in bold, `body` under it; one with
 // the same `tag` replaces it. `done` (if any) hears how it went once the
-// system has it, and why not (the text lent for the call).
-notify :: proc(title: string, body := "", tag := "", done: proc(outcome: Notified, why: string) = nil) {
+// system has it, and why not (the text lent for the call); with `data`,
+// handed it back.
+notify :: proc {notify_plain, notify_data}
+notify_plain :: proc(title: string, body := "", tag := "", done: proc(outcome: Notified, why: string) = nil) {
 	zgx_notify(
 		raw_data(title),
 		uint(len(title)),
@@ -164,6 +171,19 @@ notify :: proc(title: string, body := "", tag := "", done: proc(outcome: Notifie
 		call_notified if done != nil else nil,
 		rawptr(done),
 		nil,
+	)
+}
+notify_data :: proc(title: string, done: proc(outcome: Notified, why: string, data: ^$T), data: ^T, body := "", tag := "") {
+	zgx_notify(
+		raw_data(title),
+		uint(len(title)),
+		raw_data(body),
+		uint(len(body)),
+		raw_data(tag),
+		uint(len(tag)),
+		call_notified_data if done != nil else nil,
+		rawptr(done),
+		data,
 	)
 }
 
@@ -216,13 +236,14 @@ ask :: proc(
 	dialog: proc "c" (picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr),
 	done: Raw_Paths_Fn,
 	f: rawptr,
+	user: rawptr = nil,
 ) {
 	filters := make([]Raw_Filter, len(p.filters), context.temp_allocator)
 	for filter, i in p.filters {
 		filters[i] = {raw_str(filter.name), raw_str(strings.join(filter.extensions, ",", context.temp_allocator))}
 	}
 	raw := Raw_Picker{raw_str(p.title), raw_str(p.directory), raw_str(p.file_name), raw_data(filters), uint(len(filters)), p.multiple}
-	dialog(&raw, done, f, nil)
+	dialog(&raw, done, f, user)
 }
 
 @(private)
@@ -240,21 +261,49 @@ call_path :: proc "c" (data: rawptr, _: rawptr, paths: [^]Raw_Str, count: uint, 
 	path := string(paths[0].at[:paths[0].len]) if count > 0 else ""
 	(cast(proc(_: string, _: string))data)(path, string(error[:error_len]))
 }
+@(private)
+call_paths_data :: proc "c" (data: rawptr, user: rawptr, paths: [^]Raw_Str, count: uint, error: [^]u8, error_len: uint) {
+	context = handler_context
+	picked := make([]string, count, context.temp_allocator)
+	for i in 0 ..< int(count) {
+		picked[i] = string(paths[i].at[:paths[i].len])
+	}
+	(cast(proc(_: []string, _: string, _: rawptr))data)(picked, string(error[:error_len]), user)
+}
+@(private)
+call_path_data :: proc "c" (data: rawptr, user: rawptr, paths: [^]Raw_Str, count: uint, error: [^]u8, error_len: uint) {
+	context = handler_context
+	path := string(paths[0].at[:paths[0].len]) if count > 0 else ""
+	(cast(proc(_: string, _: string, _: rawptr))data)(path, string(error[:error_len]), user)
+}
 
 // Asks the person for files to open: `done` hears the paths they picked
 // (none if they cancelled), or why it couldn't ask; each lent for the call.
-open_files :: proc(p: Picker, done: proc(paths: []string, err: string)) {
+// With `data`, each hands it back.
+open_files :: proc {open_files_plain, open_files_data}
+open_files_plain :: proc(p: Picker, done: proc(paths: []string, err: string)) {
 	ask(p, zgx_open_files, call_paths, rawptr(done))
+}
+open_files_data :: proc(p: Picker, done: proc(paths: []string, err: string, data: ^$T), data: ^T) {
+	ask(p, zgx_open_files, call_paths_data, rawptr(done), data)
 }
 // Asks the person where to save: `done` hears the path ("" if they
 // cancelled), or why it couldn't ask.
-save_file :: proc(p: Picker, done: proc(path: string, err: string)) {
+save_file :: proc {save_file_plain, save_file_data}
+save_file_plain :: proc(p: Picker, done: proc(path: string, err: string)) {
 	ask(p, zgx_save_file, call_path, rawptr(done))
+}
+save_file_data :: proc(p: Picker, done: proc(path: string, err: string, data: ^$T), data: ^T) {
+	ask(p, zgx_save_file, call_path_data, rawptr(done), data)
 }
 // Asks the person for a folder: `done` hears its path ("" if they
 // cancelled), or why it couldn't ask.
-open_folder :: proc(p: Picker, done: proc(path: string, err: string)) {
+open_folder :: proc {open_folder_plain, open_folder_data}
+open_folder_plain :: proc(p: Picker, done: proc(path: string, err: string)) {
 	ask(p, zgx_open_folder, call_path, rawptr(done))
+}
+open_folder_data :: proc(p: Picker, done: proc(path: string, err: string, data: ^$T), data: ^T) {
+	ask(p, zgx_open_folder, call_path_data, rawptr(done), data)
 }
 
 // How serious a prompt is: its icon.
@@ -293,13 +342,23 @@ Prompt_Options :: struct {
 //	ui.prompt({title = "Discard changes?", buttons = .Yes_No, level = .Warning}, proc(r: ui.Prompt_Response, _: string) {
 //		if r == .Yes {discard()}
 //	})
-prompt :: proc(o: Prompt_Options, done: proc(answer: Prompt_Response, text: string), window: Window_Id = 0) {
+prompt :: proc {prompt_plain, prompt_data}
+prompt_plain :: proc(o: Prompt_Options, done: proc(answer: Prompt_Response, text: string), window: Window_Id = 0) {
 	zgx_prompt(win_of(window), raw_str(o.title), raw_str(o.description), u32(o.level), u32(o.buttons), call_prompt, rawptr(done), nil)
+}
+// With `data`, handed back to `done`.
+prompt_data :: proc(o: Prompt_Options, done: proc(answer: Prompt_Response, text: string, data: ^$T), data: ^T, window: Window_Id = 0) {
+	zgx_prompt(win_of(window), raw_str(o.title), raw_str(o.description), u32(o.level), u32(o.buttons), call_prompt_data, rawptr(done), data)
 }
 @(private)
 call_prompt :: proc "c" (data, _: rawptr, answer: u32, at: [^]u8, len: uint) {
 	context = handler_context
 	(cast(proc(_: Prompt_Response, _: string))data)(Prompt_Response(answer), string(at[:len]))
+}
+@(private)
+call_prompt_data :: proc "c" (data, user: rawptr, answer: u32, at: [^]u8, len: uint) {
+	context = handler_context
+	(cast(proc(_: Prompt_Response, _: string, _: rawptr))data)(Prompt_Response(answer), string(at[:len]), user)
 }
 
 // HTTP requests (Luau's `ui.fetch`), over HTTP and HTTPS: each on a thread
