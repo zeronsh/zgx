@@ -5907,7 +5907,7 @@ mod skia_advance_tests {
         };
         let shaped = ShapedText::with_font(&mut fonts, "Sphinx", 15., None, &style);
         let run = shaped.buffer.layout_runs().next().expect("a line");
-        let text: Arc<str> = "Sphinx".into();
+        let text: zgx::TextStr = "Sphinx".into();
         let mut cache = crate::prepared::TextCache::default();
         let laid = cache.layout_plain(&mut fonts, &text, 15., &style, None);
         let prepared = laid.runs(None).next().expect("a line");
