@@ -480,6 +480,7 @@ foreign lib {
 	zgx_term_terminal :: proc(term: rawptr) -> rawptr ---
 	zgx_term_id :: proc(term: rawptr) -> u64 ---
 	zgx_term_on_event :: proc(term: rawptr, f: proc "c" (data, user: rawptr, e: ^Raw_Term_Event), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_term_tell :: proc(term: rawptr, e: ^Raw_Term_Event) ---
 	zgx_term_on_clipboard_read :: proc(term: rawptr, f: proc "c" (data, user: rawptr, request: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
 	zgx_term_clipboard_answer :: proc(request: rawptr, allow: bool) ---
 	zgx_term_text :: proc(term: rawptr, which: u32, f: Raw_Text_Fn, data, user: rawptr) ---
@@ -498,6 +499,7 @@ foreign lib {
 	zgx_web_view :: proc(web: rawptr) -> rawptr ---
 	zgx_web_id :: proc(web: rawptr) -> u64 ---
 	zgx_web_on_event :: proc(web: rawptr, f: proc "c" (data, user: rawptr, e: ^Raw_Web_Event), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_tell :: proc(web: rawptr, e: ^Raw_Web_Event) ---
 	zgx_web_text :: proc(web: rawptr, which: u32, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_web_num :: proc(web: rawptr, which: u32) -> f64 ---
 	zgx_web_pointer :: proc(web: rawptr, out: ^[2]f32) -> bool ---
