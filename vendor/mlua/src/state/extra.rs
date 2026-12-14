@@ -57,8 +57,8 @@ pub(crate) struct ExtraData {
     // Used in module mode
     pub(super) skip_memory_check: bool,
 
-    // Auxiliary thread to store references
-    pub(super) ref_thread: *mut ffi::lua_State,
+    // Auxiliary thread to store references (zgx patch: read by `push_kept_protected_cfunctions`)
+    pub(crate) ref_thread: *mut ffi::lua_State,
     pub(super) ref_stack_size: c_int,
     pub(super) ref_stack_top: c_int,
     pub(super) ref_free: Vec<c_int>,
@@ -96,6 +96,10 @@ pub(crate) struct ExtraData {
 
     #[cfg(feature = "luau")]
     pub(crate) running_gc: bool,
+    // zgx patch: set as the state closes, when the ref thread may be collected before a
+    // destructor's protected call (which then makes its own C functions)
+    #[cfg(feature = "luau")]
+    pub(crate) closing: bool,
     #[cfg(feature = "luau")]
     pub(crate) sandboxed: bool,
     #[cfg(feature = "luau")]
@@ -131,7 +135,11 @@ impl TypeKey for XRc<UnsafeCell<ExtraData>> {
 impl ExtraData {
     // Index of `error_traceback` function in auxiliary thread stack
     #[cfg(any(feature = "lua51", feature = "luajit", feature = "luau"))]
-    pub(super) const ERROR_TRACEBACK_IDX: c_int = 1;
+    pub(crate) const ERROR_TRACEBACK_IDX: c_int = 1;
+    // zgx patch: index of the C function every protected call runs (`protected_call`), kept as
+    // `error_traceback` is
+    #[cfg(feature = "luau")]
+    pub(crate) const PROTECTED_CALL_IDX: c_int = 2;
 
     pub(super) unsafe fn init(state: *mut ffi::lua_State, owned: bool) -> XRc<UnsafeCell<Self>> {
         // Create ref stack thread and place it in the registry to prevent it
@@ -161,6 +169,11 @@ impl ExtraData {
         {
             ffi::lua_pushcfunction(ref_thread, crate::util::error_traceback);
             assert_eq!(ffi::lua_gettop(ref_thread), Self::ERROR_TRACEBACK_IDX);
+        }
+        #[cfg(feature = "luau")]
+        {
+            ffi::lua_pushcfunction(ref_thread, crate::util::protected_call);
+            assert_eq!(ffi::lua_gettop(ref_thread), Self::PROTECTED_CALL_IDX);
         }
 
         #[allow(clippy::arc_with_non_send_sync)]
@@ -217,6 +230,8 @@ impl ExtraData {
             enable_jit: true,
             #[cfg(feature = "luau")]
             running_gc: false,
+            #[cfg(feature = "luau")]
+            closing: false,
             #[cfg(feature = "luau")]
             mem_categories: vec![std::ffi::CString::new("main").unwrap()],
         }));
