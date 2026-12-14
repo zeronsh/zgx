@@ -1842,23 +1842,21 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
             ),
     );
     let mut previous_extent = 0.;
-    // The platform's thumb at rest, in a track at the padding box's edge
-    // (128), its padding scrolling with its content as CSS's: zgx's 7
-    // across an 11 track, 2 short of each end and at least 22 long
-    // (Chrome's on macOS), drawn whole; GNOME's 8 across a 12 track and at
-    // least 40, its ends drawn 2 in; Windows' (scrollbars always shown:
-    // Chrome's classic Fluent one) 9 across a 15 track and at least 17,
+    // The platform's thumb at rest where scrollbars always show (a `Ui`'s
+    // default), in a track at the padding box's edge (128), its padding
+    // scrolling with its content as CSS's: Chrome's classic one, 15 across.
+    // On Windows and Linux its Fluent one: 9 across, centred, at least 17,
     // between arrow buttons 18 long at each end, in Chrome's dark grey (the
-    // built-in theme is dark). Each rounded. (track, across, least, arrows,
-    // ends, inset)
-    let (track, across, least, arrows, ends, inset) = if cfg!(target_os = "linux") {
-        (12, 8, 40, 0, 0, 2)
-    } else if cfg!(windows) {
-        (15, 9, 17, 18, 0, 0)
+    // built-in theme is dark). On macOS its legacy one: 8 across, 4 from the
+    // track's inner border, at least 20 long, drawn 3 in from either end
+    // unless that leaves it under 18 (here 1), in its dark grey. (track,
+    // across, its left in the track, least, arrows, inset, colour)
+    let (track, across, side, least, arrows, inset, color) = if cfg!(target_os = "macos") {
+        (15, 8, 4, 20, 0, 1, [0x6b, 0x6b, 0x6b, 255])
     } else {
-        (11, 7, 22, 0, 2, 0)
+        (15, 9, 3, 17, 18, 0, [0x9f, 0x9f, 0x9f, 255])
     };
-    let left = 128 - track + (track - across) / 2;
+    let left = 128 - track + side;
     for (position, height, shown) in [
         (0., 400., true),
         (168., 400., true),
@@ -1879,26 +1877,21 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
         gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., 128., 96.)])
             .unwrap();
         assert_eq!(partial, gpu.readback().unwrap());
-        let accent = if cfg!(windows) {
-            [0x9f, 0x9f, 0x9f, 255]
-        } else {
-            [94, 165, 255, 255]
-        };
         // (Its arrows' carets, in the thumb's colour too, left out.)
         let visible: Vec<_> = partial
             .as_chunks::<4>()
             .0
             .iter()
             .enumerate()
-            .filter(|(_, p)| **p == accent)
+            .filter(|(_, p)| **p == color)
             .map(|(i, _)| (i % 128, i / 128))
             .filter(|(_, row)| *row >= arrows && *row < 80 - arrows)
             .collect();
         if shown {
-            // Along its 80 (less its arrows or ends), over the 336 it
-            // scrolls (its 400 and its padding's 16, less its 80).
-            let along = 80 - 2 * (arrows + ends);
-            let y = arrows + ends + ((along - least) as f32 * position / 336.) as usize;
+            // Along its 80 (less its arrows), over the 336 it scrolls (its
+            // 400 and its padding's 16, less its 80).
+            let along = 80 - 2 * arrows;
+            let y = arrows + ((along - least) as f32 * position / 336.) as usize;
             assert!(
                 visible.contains(&(left + across / 2, y + least / 2)),
                 "thumb at {y}: {visible:?}"

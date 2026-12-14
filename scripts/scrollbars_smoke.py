@@ -66,25 +66,24 @@ def main():
             key("r")
             screenshot=ImageGrab.grab(xdisplay=display)
             screenshot.save(args.output / f"scrollbars-{stage}.png")
-            # GNOME's thumb: its slider the text at 20% over the content
-            # (a row, or the view's padding, where the bars now sit), or
-            # scrollbar.thumb.active (the text) while it has focus.
-            thumb_colors=((100,115,131),(72,85,100),(229,237,247))
-            vertical=[y for y in range(68,228) if screenshot.getpixel((origin_x+218,origin_y+y))[:3] in thumb_colors]
-            horizontal=[x for x in range(240,480) if screenshot.getpixel((origin_x+x,origin_y+142))[:3] in thumb_colors]
+            # Chrome's classic Fluent thumb, as zgx draws it on Linux where
+            # scrollbars always show (dark: #9f9f9f, #d1d1d1 under the
+            # pointer), down the bars' middles (x 217, y 140: the bars sit at
+            # the views' padding box edges, their padding scrolling with what
+            # they hold, as CSS's) and within their tracks, between the
+            # 15 px arrow buttons.
+            thumb_colors=((159,159,159),(209,209,209))
+            vertical=[y for y in range(83,213) if screenshot.getpixel((origin_x+217,origin_y+y))[:3] in thumb_colors]
+            horizontal=[x for x in range(255,465) if screenshot.getpixel((origin_x+x,origin_y+140))[:3] in thumb_colors]
             samples.append({"stage":stage,"vertical_thumb_pixels":len(vertical),"horizontal_thumb_pixels":len(horizontal)})
             if stage==8:
                 empty_pixels = [screenshot.getpixel((origin_x+x,origin_y+y))[:3] for x,y in ((218,200),(460,142))]
                 if vertical or horizontal or any(pixel != (32,48,64) for pixel in empty_pixels):
                     raise AssertionError("scrollbar remained visible without overflow")
-            # Bars sit at the views' padding box edges (their padding
-            # scrolls with what they hold, as CSS's). Thumbs span the track
-            # (the view less GNOME's 4 at each end) times view/content
-            # (rows and padding), less a 2px inset at each end:
-            # 152*160/336-4 and 232*240/656-4 (the focused vertical one
-            # draws about 2 longer: 71 measured). Rounded ends blend one
-            # pixel each.
-            elif not (68<=len(vertical)<=73 and 79<=len(horizontal)<=84):
+            # Thumbs span their track (the view less its two buttons: 130
+            # and 210 long) times view/content (rows and padding), a pixel
+            # in from each end: 130*160/336-2 and 210*240/656-2.
+            elif not (55<=len(vertical)<=59 and 73<=len(horizontal)<=77):
                 raise AssertionError(f"missing native scrollbar thumbs: {samples[-1]}")
         def drag(x,y,end_x,end_y):
             xdo("mousemove","--window",window,x,y,"mousedown",1)
@@ -93,9 +92,9 @@ def main():
             xdo("mouseup",1)
             time.sleep(.15)
 
-        click(218,205)  # Track click pages down by the 160px view.
+        click(217,205)  # Track click pages down by the 160px view.
         report(1)
-        drag(218,170,218,300)  # Captured pointer travels outside viewport.
+        drag(217,170,217,300)  # Captured pointer travels outside viewport.
         report(2)
         key("Home")
         report(3)
@@ -105,7 +104,7 @@ def main():
         report(5)
         key("Next")
         report(6)
-        drag(270,142,530,142)
+        drag(270,140,530,140)
         report(7)
         click(100,262)
         report(8)
