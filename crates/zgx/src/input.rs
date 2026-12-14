@@ -885,6 +885,16 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// How far the pointer moves from a press before it is a drag, until the
 /// host gives the system's: Windows' default (`SM_CXDRAG`).
 const DRAG_THRESHOLD: f32 = 4.;
+
+/// Whether the pointer, moved `dx` and `dy` points from a press, is past
+/// the drag `threshold`: farther than it along either axis, as Windows'
+/// `DragDetect` measures (`SM_CXDRAG` on either side of the press, a box),
+/// and GTK's and Chrome's drags do. Measured round, a move of 3 by 3 went
+/// past a threshold of 4 that none of them leaves.
+#[doc(hidden)]
+pub fn past_drag_threshold(dx: f32, dy: f32, threshold: f32) -> bool {
+    dx.abs() > threshold || dy.abs() > threshold
+}
 impl Default for ClickTracker {
     fn default() -> Self {
         Self(None, DOUBLE_CLICK, None)
@@ -1056,6 +1066,11 @@ struct State {
     /// The last interaction was the pointer (a press), not the keyboard:
     /// what it focuses shows no focus ring (`focus_visible_now`).
     pointer_modality: bool,
+    /// Focus is moving by Tab or an assistive technology
+    /// (`navigate_focus`), not a press or a program.
+    navigating: bool,
+    /// Tab stops at text fields and lists alone (`set_tab_reaches_text_only`).
+    tab_text_only: bool,
     /// The node the pointer is locked to (`lock_pointer`): every pointer
     /// event goes to it, the mouse's own motion as `PointerMotion`.
     pointer_lock: Option<NodeId>,
@@ -2735,6 +2750,62 @@ impl InputDispatcher {
             }
         }
     }
+    /// Focus `target` as Tab or an assistive technology moves focus, not a
+    /// press or a program: a single-line text field it reaches selects its
+    /// text, as AppKit's, GTK's, a Win32 dialog's and a browser's do
+    /// (`focus_by_navigation`). Otherwise `focus`.
+    #[doc(hidden)]
+    pub fn navigate_focus(&self, scene: &Rc<RefCell<Scene>>, target: Option<NodeId>) -> bool {
+        struct Navigating<'a>(&'a RefCell<State>);
+        impl Drop for Navigating<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().navigating = false;
+            }
+        }
+        self.state.borrow_mut().navigating = true;
+        let _navigating = Navigating(&self.state);
+        self.focus(scene, target)
+    }
+    /// Tab and Shift-Tab stop at text fields and lists alone (what takes
+    /// text, a list box, tree or grid), as AppKit's do with macOS's keyboard
+    /// navigation off, its default; else at every control. A host on macOS
+    /// sets it from the system's setting.
+    #[doc(hidden)]
+    pub fn set_tab_reaches_text_only(&self, on: bool) {
+        self.state.borrow_mut().tab_text_only = on;
+    }
+    /// Whether Tab stops at `id` with keyboard navigation off: it takes
+    /// text (an entry, a password, an editable combo box, a spin field), or
+    /// is a list box, tree or grid, or one of their items. Without
+    /// semantics to tell, it does.
+    fn text_or_list(&self, id: NodeId) -> bool {
+        use crate::semantics::Role;
+        let Some(semantics) = self.state.borrow().semantics.upgrade() else {
+            return true;
+        };
+        let semantics = semantics.borrow();
+        semantics.get(id).is_none_or(|node| {
+            node.text_selection.is_some()
+                || matches!(
+                    node.role,
+                    Role::TextInput
+                        | Role::MultilineTextInput
+                        | Role::ListBox
+                        | Role::ListBoxOption
+                        | Role::Tree
+                        | Role::TreeItem
+                        | Role::Grid
+                        | Role::Row
+                        | Role::Cell
+                )
+        })
+    }
+    /// Whether the focus moving now came by Tab or an assistive technology
+    /// (`navigate_focus`): read by what takes it, in its `Focus` event.
+    #[doc(hidden)]
+    pub fn focus_by_navigation(&self) -> bool {
+        self.state.borrow().navigating
+    }
     /// Focus `target`, or clear focus with `None`. Returns false, changing
     /// nothing, if `target` can't take focus.
     pub fn focus(&self, scene: &Rc<RefCell<Scene>>, target: Option<NodeId>) -> bool {
@@ -3126,6 +3197,13 @@ impl InputDispatcher {
             ordered = stops;
         }
         ordered.sort_by_key(|(_, i)| if *i == 0 { i32::MAX } else { *i });
+        // With keyboard navigation off, text fields and lists alone, and
+        // what has focus (a pressed button): Tab goes on from it to the
+        // next of them, as AppKit's key view loop does.
+        if self.state.borrow().tab_text_only {
+            let focused = self.focused();
+            ordered.retain(|(id, _)| Some(*id) == focused || self.text_or_list(*id));
+        }
         if ordered.is_empty() {
             return None;
         }
@@ -3736,7 +3814,7 @@ impl InputDispatcher {
                         _ => false,
                     };
                     if !taken {
-                        self.focus(scene, next);
+                        self.navigate_focus(scene, next);
                     }
                     prevented = true;
                 }
@@ -4757,6 +4835,18 @@ mod tests {
         );
         d.dispatch(&scene, release);
         assert_eq!(*hits.borrow(), 1);
+    }
+
+    /// A drag begins past the threshold along either axis, as Windows'
+    /// `DragDetect` box and GTK's and Chrome's drags measure it: 3 by 3
+    /// from the press is still a click at 4, though 4.2 points away.
+    #[test]
+    fn a_drag_begins_past_the_threshold_along_either_axis() {
+        assert!(!past_drag_threshold(3., 3., 4.));
+        assert!(!past_drag_threshold(-4., 4., 4.), "on its edge");
+        assert!(past_drag_threshold(4.5, 0., 4.));
+        assert!(past_drag_threshold(0., -4.5, 4.));
+        assert!(past_drag_threshold(5., 5., 4.));
     }
 }
 

@@ -22,6 +22,9 @@ mod direct_write_glyphs;
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
 mod editor_selection;
+#[cfg(target_os = "macos")]
+#[path = "../emoji_face.rs"]
+mod emoji_face;
 #[path = "../emoji_presentation.rs"]
 mod emoji_presentation;
 #[path = "../fallback_baseline.rs"]
@@ -69,12 +72,21 @@ mod physical_at;
 mod rtl_editors;
 #[path = "../rtl_fallback_runs.rs"]
 mod rtl_fallback_runs;
+#[path = "../rtl_word_runs.rs"]
+mod rtl_word_runs;
 #[path = "../span_box.rs"]
 mod span_box;
 #[path = "../span_corners.rs"]
 mod span_corners;
 #[path = "../strike_scaled.rs"]
 mod strike_scaled;
+#[cfg(target_os = "macos")]
+#[path = "../synthetic_bold.rs"]
+mod synthetic_bold;
+#[path = "../synthetic_bold_key.rs"]
+mod synthetic_bold_key;
+#[path = "../tab_stops.rs"]
+mod tab_stops;
 #[path = "../text_scripts.rs"]
 mod text_scripts;
 #[path = "../text_selection.rs"]
