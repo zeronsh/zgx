@@ -5553,7 +5553,10 @@ mod hinted_outline_tests {
             buffer.set_text("l", &attrs, Shaping::Advanced, None);
             buffer.shape_until_scroll(&mut fonts, false);
             let run = buffer.layout_runs().next().expect("a line");
-            let key = run.glyphs[0].physical((0., 0.), 1.).cache_key;
+            // Both unhinted: on macOS synthetic bold is drawn unhinted at
+            // 1x and the regular "l" hinted, as Chrome draws them.
+            let mut key = run.glyphs[0].physical((0., 0.), 1.).cache_key;
+            key.flags |= CacheKeyFlags::DISABLE_HINTING;
             let image = cache.get_image_uncached(&mut fonts, key).expect("l");
             let place = image.placement;
             let (mut sum, mut x, mut y) = (0., 0., 0.);
