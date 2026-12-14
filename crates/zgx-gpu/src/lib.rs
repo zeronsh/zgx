@@ -2095,7 +2095,8 @@ fn styled_glyphs<'a, const FINE: bool>(
                     y_bin: cosmic_text::SubpixelBin::Zero,
                     font_weight: glyph.font_weight,
                     font_optical: glyph.font_optical,
-                    flags: glyph.cache_key_flags,
+                    // Synthetic bold's stroke as cosmic-text's own keys have it.
+                    flags: glyph.key_flags(scale),
                 },
                 ((glyph.y - glyph.font_size * glyph.y_offset) * scale) as i32,
             );

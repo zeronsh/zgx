@@ -6,9 +6,9 @@ MenuItemProps.keep_open                keep_open
 MenuItemProps.label                    menu_item
 MenuItemProps.radio                    menu_radio
 MenuItemProps.shortcut                 shortcut
-ModalPlacement.inset                   modal_placement.inset
-ModalPlacement.x                       modal_placement.x
-ModalPlacement.y                       modal_placement.y
+ModalPlacement.inset                   modal_placement_inset.inset
+ModalPlacement.x                       modal_placement_inset.x
+ModalPlacement.y                       modal_placement_inset.y
 ModalProps.autofocus                   autofocus
 ModalProps.build                       build
 ModalProps.dismiss_on_backdrop         dismiss_on_backdrop
