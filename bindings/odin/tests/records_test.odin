@@ -3,6 +3,7 @@
 package zgx_test
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import ui "lib:zgx"
@@ -218,4 +219,113 @@ sorted_records_follow_what_they_are_sorted_by :: proc(t: ^testing.T) {
 	ui.wait(h, 0)
 	testing.expect_value(t, ui.peek(by_date.count), 4)
 	testing.expect(t, y_of(h, "Sunday") < y_of(h, "Tuesday"))
+}
+
+@(private = "file")
+placed: ^ui.Records(Mail)
+@(private = "file")
+asked_less: int
+@(private = "file")
+date_less :: proc(a, b: ^Mail) -> bool {
+	asked_less += 1
+	return a.date < b.date
+}
+@(private = "file")
+read_only :: proc(m: ^Mail) -> bool {return !m.unread}
+
+// What a sorted view holds, worked out from scratch: the list's records
+// `keep` is true for, stably sorted (equal ones in the list's order).
+@(private = "file")
+sorted_from_scratch :: proc(r: ^ui.Records(Mail), keep: proc(m: ^Mail) -> bool, descending: bool) -> []u64 {
+	out := make([dynamic]u64, context.temp_allocator)
+	for rec in ui.record_list(r) {
+		if keep == nil || keep(&rec.value) {append(&out, rec.id)}
+	}
+	// Insertion sort: stable, and asks no `less` of the view's.
+	for i in 1 ..< len(out) {
+		for j := i; j > 0; j -= 1 {
+			a, b := ui.record(r, out[j - 1]).value.date, ui.record(r, out[j]).value.date
+			if !(b > a if descending else b < a) {break}
+			out[j - 1], out[j] = out[j], out[j - 1]
+		}
+	}
+	return out[:]
+}
+
+@(test)
+a_record_written_is_re_placed_alone_in_its_sorted_views :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	placed = ui.records(Mail)
+	defer ui.release_records(placed)
+	for i in 0 ..< 1000 {ui.add_record(placed, Mail{date = (i * 7919) % 1000})}
+	by_date := ui.sorted_records(placed, date_less)
+	defer ui.release_sorted_records(by_date)
+	// Sorted once as it is made.
+	testing.expect(t, asked_less > 1000)
+	// A write: re-placed by a binary search, not all sorted again (some
+	// twenty asks, not the thousands a sort of all takes).
+	asked_less = 0
+	{
+		m := ui.edit_record(ui.record_at(placed, 500))
+		m.date = 333
+	}
+	testing.expect(t, asked_less > 0 && asked_less <= 24)
+	testing.expect(t, slice.equal(ui.read_items(by_date.items, context.temp_allocator), sorted_from_scratch(placed, nil, false)))
+	// So is a record added and one taken out.
+	asked_less = 0
+	ui.add_record(placed, Mail{date = 10})
+	ui.remove_record(placed, ui.record_at(placed, 3).id)
+	testing.expect(t, asked_less <= 48)
+	testing.expect(t, slice.equal(ui.read_items(by_date.items, context.temp_allocator), sorted_from_scratch(placed, nil, false)))
+	testing.expect_value(t, ui.peek(by_date.count), 1000)
+}
+
+@(private = "file")
+churned: ^ui.Records(Mail)
+
+@(test)
+sorted_records_hold_what_a_sort_from_scratch_would_through_every_change :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	churned = ui.records(Mail)
+	defer ui.release_records(churned)
+	for i in 0 ..< 40 {ui.add_record(churned, Mail{date = i % 7, unread = i % 5 == 0})}
+	up := ui.sorted_records(churned, proc(a, b: ^Mail) -> bool {return a.date < b.date}, read_only)
+	defer ui.release_sorted_records(up)
+	down := ui.sorted_records(churned, proc(a, b: ^Mail) -> bool {return a.date < b.date}, descending = true)
+	defer ui.release_sorted_records(down)
+	seed: u64 = 0x2545F4914F6CDD1D
+	next :: proc(seed: ^u64, n: int) -> int {
+		seed^ = seed^ * 6364136223846793005 + 1442695040888963407
+		return int((seed^ >> 33) % u64(n))
+	}
+	for step in 0 ..< 400 {
+		n := ui.count_records(churned)
+		switch next(&seed, 6) {
+		case 0:
+			// Dates in few values: many ties.
+			m := ui.edit_record(ui.record_at(churned, next(&seed, n)))
+			m.date = next(&seed, 7)
+		case 1:
+			m := ui.edit_record(ui.record_at(churned, next(&seed, n)))
+			m.unread = !m.unread
+		case 2:
+			ui.add_record(churned, Mail{date = next(&seed, 7)})
+		case 3:
+			ui.insert_record(churned, next(&seed, n + 1), Mail{date = next(&seed, 7), unread = next(&seed, 3) == 0})
+		case 4:
+			if n > 1 {ui.remove_record(churned, ui.record_at(churned, next(&seed, n)).id)}
+		case 5:
+			ui.move_record(churned, next(&seed, n), next(&seed, n))
+		}
+		want_up := sorted_from_scratch(churned, read_only, false)
+		want_down := sorted_from_scratch(churned, nil, true)
+		if !slice.equal(ui.read_items(up.items, context.temp_allocator), want_up) || !slice.equal(ui.read_items(down.items, context.temp_allocator), want_down) {
+			testing.expectf(t, false, "step %d: a sorted view differs from a sort from scratch", step)
+			return
+		}
+		testing.expect_value(t, ui.peek(up.count), len(want_up))
+		testing.expect_value(t, ui.peek(down.count), len(want_down))
+	}
 }

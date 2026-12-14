@@ -179,7 +179,8 @@ What's the same:
   `patch`) updates only what read that record, as the scope ends. Rows by
   record: `ui.each({items = mails.ids, …})`, or a virtual list's
   `{count = mails.count, key = ui.record_key, data = mails}`.
-  `ui.sorted_records` keeps them in order (Luau's `ui.sorted`), and
+  `ui.sorted_records` keeps them in order (Luau's `ui.sorted`: a record
+  written is re-placed alone, by a binary search), and
   `ui.record_list` follows every record (a count of the unread).
 - **What a build owns.** `ui.use_state`, `ui.use_effect`, `ui.use_computed`
   and `ui.use_new(T)` (a `T` on the heap) made in a component's build, a

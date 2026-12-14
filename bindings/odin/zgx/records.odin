@@ -42,6 +42,9 @@ Records :: struct($T: typeid) {
 	at:      map[u64]^Record(T),
 	made:    u64,
 	dead:    [dynamic]^Record(T),
+	// Its sorted views: each re-places a record as it comes, goes or is
+	// written (`place_record`).
+	views:   [dynamic]^Sorted_Records(T),
 }
 // One record: its `value`, read with `read_record`, written with
 // `edit_record` or `write_record`.
@@ -64,6 +67,7 @@ add_record :: proc(r: ^Records($T), value: T) -> ^Record(T) {
 	rec := made_record(r, value)
 	push(r.ids, rec.id)
 	set(r.count, len(r.at))
+	for s in r.views {place_record(s, rec)}
 	return rec
 }
 // Puts `value` at `index` (its end, past it); its record.
@@ -71,6 +75,7 @@ insert_record :: proc(r: ^Records($T), index: int, value: T) -> ^Record(T) {
 	rec := made_record(r, value)
 	insert_at(r.ids, index, rec.id)
 	set(r.count, len(r.at))
+	for s in r.views {place_record(s, rec)}
 	return rec
 }
 @(private)
@@ -130,6 +135,7 @@ write_record :: proc(rec: ^Record($T), value: T) {
 changed_record :: proc(rec: ^Record($T)) {
 	if rec.version != nil {set(rec.version, peek(rec.version) + 1)}
 	set(rec.records.written, peek(rec.records.written) + 1)
+	for s in rec.records.views {place_record(s, rec)}
 }
 
 // Takes the record `id` names out: its row goes. False if it isn't there.
@@ -143,11 +149,15 @@ remove_record :: proc(r: ^Records($T), id: u64) -> bool {
 	remove_at(r.ids, at)
 	set(r.count, len(r.at))
 	set(r.written, peek(r.written) + 1)
+	for s in r.views {place_record(s, rec, gone = true)}
 	return true
 }
 // Moves the record at `from` to `to`: its row moves with it, keeping its
-// view.
-move_record :: proc(r: ^Records($T), from, to: int) {move_item(r.ids, from, to)}
+// view. (Sorted views sort again: equal records follow the list's order.)
+move_record :: proc(r: ^Records($T), from, to: int) {
+	move_item(r.ids, from, to)
+	for s in r.views {sort_records_again(s)}
+}
 
 // Every record in order, made with `allocator`; followed: what reads it
 // is asked again as any record comes, goes, moves or is written (a count
@@ -172,12 +182,14 @@ let_go_record :: proc(r: ^Records($T), rec: ^Record(T)) {
 	free(rec)
 }
 
-// Stops it: every record let go of.
+// Stops it: every record let go of. (Its sorted views are released first.)
 release_records :: proc(r: ^Records($T)) {
+	assert(len(r.views) == 0, "zgx: a list of records released before its sorted views")
 	let_go_dead(r)
 	for _, rec in r.at {let_go_record(r, rec)}
 	delete(r.at)
 	delete(r.dead)
+	delete(r.views)
 	release_items(r.ids)
 	release_state(r.count)
 	release_state(r.written)
@@ -187,10 +199,14 @@ release_records :: proc(r: ^Records($T)) {
 // Records kept in order (Luau's `ui.sorted(rows, { by, descending, filter
 // })` over a list of tables): `items` holds the ids of the records `keep`
 // is true for (all, without one), ordered by `less` (`descending`: last
-// first), equal ones in the list's order. Sorted again, in compiled code,
-// as records come, go or are written, or a state `less` or `keep` reads
-// changes; an `each` over it moves rows with their records.
-// `release_sorted_records` stops it.
+// first), equal ones in the list's order. A record added, taken out or
+// written is re-placed alone, `less` asked of a few others (a binary
+// search), as Luau's re-places only the rows written; it is all sorted
+// again, in compiled code, as a state `less` or `keep` reads changes, or a
+// record moves. An `each` or a list over it moves rows with their records.
+// `less` and `keep` read the values they are given as they are (not
+// `read_record`). `release_sorted_records` stops it, before its records'
+// `release_records`.
 //
 //	by_date := ui.sorted_records(mails, proc(a, b: ^Mail) -> bool {return a.date > b.date})
 //	ui.list({count = by_date.count, key = ui.record_key, row = mail_row, data = by_date})
@@ -204,26 +220,33 @@ Sorted_Records :: struct($T: typeid) {
 	keep:       proc(value: ^T) -> bool,
 	descending: bool,
 	effect:     Effect,
+	// What `items` holds.
 	shown:      [dynamic]u64,
 }
 sorted_records :: proc(r: ^Records($T), less: proc(a, b: ^T) -> bool, keep: proc(value: ^T) -> bool = nil, descending := false) -> ^Sorted_Records(T) {
 	s := new(Sorted_Records(T))
 	s^ = {items = items_of(), count = state(0), records = r, less = less, keep = keep, descending = descending}
+	append(&r.views, s)
 	again: proc(s: ^Sorted_Records(T)) = sort_records_again
 	s.effect = effect(again, s)
 	return s
 }
+// Sorts it all: as it is made, and again as a state `less` or `keep` reads
+// changes (what it follows: not the records, which `place_record` follows
+// one at a time).
 @(private)
 sort_records_again :: proc(s: ^Sorted_Records($T)) {
-	all := record_list(s.records)
+	ids := ids_now(s.records.ids)
+	kept := make([]^Record(T), len(ids), context.temp_allocator)
 	n := 0
-	for rec in all {
+	for id in ids {
+		rec := s.records.at[id]
 		if s.keep == nil || s.keep(&rec.value) {
-			all[n] = rec
+			kept[n] = rec
 			n += 1
 		}
 	}
-	kept := all[:n]
+	kept = kept[:n]
 	// Last first, equal ones still in the list's order: sorted reversed,
 	// and turned back.
 	if s.descending {slice.reverse(kept)}
@@ -232,15 +255,81 @@ sort_records_again :: proc(s: ^Sorted_Records($T)) {
 		return (^Sorted_Records(T))(context.user_ptr).less(&a.value, &b.value)
 	})
 	if s.descending {slice.reverse(kept)}
-	ids := make([]u64, n, context.temp_allocator)
-	for rec, i in kept {ids[i] = rec.id}
-	if slice.equal(ids, s.shown[:]) {return}
+	sorted := make([]u64, n, context.temp_allocator)
+	for rec, i in kept {sorted[i] = rec.id}
+	if slice.equal(sorted, s.shown[:]) {return}
 	clear(&s.shown)
-	append(&s.shown, ..ids)
-	replace_items(s.items, ids)
+	append(&s.shown, ..sorted)
+	replace_items(s.items, sorted)
 	set(s.count, n)
 }
+// `rec` added, written or (`gone`) taken out: re-placed alone, the rows
+// between moving one place with its row.
+@(private)
+place_record :: proc(s: ^Sorted_Records($T), rec: ^Record(T), gone := false) {
+	was := -1
+	for id, i in s.shown {
+		if id == rec.id {
+			was = i
+			break
+		}
+	}
+	if was >= 0 {ordered_remove(&s.shown, was)}
+	now := -1
+	if !gone && (s.keep == nil || s.keep(&rec.value)) {
+		// Where it goes: after every record it doesn't go before.
+		order: []u64 // The list's order, read once a tie asks it.
+		lo, hi := 0, len(s.shown)
+		for lo < hi {
+			mid := (lo + hi) / 2
+			if goes_before(s, s.records.at[s.shown[mid]], rec, &order) {lo = mid + 1} else {hi = mid}
+		}
+		now = lo
+		inject_at(&s.shown, now, rec.id)
+	}
+	switch {
+	case was >= 0 && now >= 0:
+		move_item(s.items, was, now)
+	case was >= 0:
+		remove_at(s.items, was)
+		set(s.count, len(s.shown))
+	case now >= 0:
+		insert_at(s.items, now, rec.id)
+		set(s.count, len(s.shown))
+	}
+}
+// Whether `a` goes before `b`: by `less` (the other way, descending), and
+// equal ones in the list's order.
+@(private)
+goes_before :: proc(s: ^Sorted_Records($T), a, b: ^Record(T), order: ^[]u64) -> bool {
+	x, y := &a.value, &b.value
+	if s.descending {x, y = y, x}
+	if s.less(x, y) {return true}
+	if s.less(y, x) {return false}
+	if order^ == nil {order^ = ids_now(s.records.ids)}
+	at_a, _ := slice.linear_search(order^, a.id)
+	at_b, _ := slice.linear_search(order^, b.id)
+	return at_a < at_b
+}
+// A list's words, not followed, in the temporary allocator.
+@(private)
+Ids_Now :: struct {
+	l:   Items,
+	out: []u64,
+}
+@(private)
+ids_now :: proc(l: Items) -> []u64 {
+	at := Ids_Now{l = l}
+	untracked(proc(at: ^Ids_Now) {at.out = read_items(at.l, context.temp_allocator)}, &at)
+	return at.out
+}
 release_sorted_records :: proc(s: ^Sorted_Records($T)) {
+	for v, i in s.records.views {
+		if v == s {
+			unordered_remove(&s.records.views, i)
+			break
+		}
+	}
 	release_effect(s.effect)
 	release_items(s.items)
 	release_state(s.count)
