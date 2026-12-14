@@ -76,6 +76,8 @@ mod rtl_fallback_runs;
 mod span_box;
 #[path = "../span_corners.rs"]
 mod span_corners;
+#[path = "../strike_mip_level.rs"]
+mod strike_mip_level;
 #[path = "../strike_scaled.rs"]
 mod strike_scaled;
 #[path = "../text_scripts.rs"]
