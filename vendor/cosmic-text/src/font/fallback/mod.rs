@@ -230,7 +230,7 @@ pub struct FontFallbackIter<'a> {
     end: bool,
     ideal_weight: fontdb::Weight,
     /// zgx: the optical size fonts are instanced at (0: their default).
-    optical: u16,
+    optical: crate::Optical,
     /// zgx: where the last stage stands for this word: 0 not looked at,
     /// 1 looking at every face, 2 or more giving the faces it found before
     /// for the word's characters (`FontSystem::scanned`), the next being
@@ -251,7 +251,7 @@ impl<'a> FontFallbackIter<'a> {
         scripts: &'a [Script],
         word: &'a str,
         ideal_weight: fontdb::Weight,
-        optical: u16,
+        optical: crate::Optical,
     ) -> Self {
         font_system
             .fallbacks
@@ -433,7 +433,7 @@ impl<'a> FontFallbackIter<'a> {
     #[cfg(feature = "std")]
     fn platform_face(&mut self, n: usize) -> Option<(fontdb::ID, u16)> {
         self.font_system.platform.as_ref()?;
-        let (weight, size) = (self.ideal_weight.0, self.optical);
+        let (weight, size) = (self.ideal_weight.0, self.optical.rounded());
         // The run's own face, which the platform's search starts from
         // (`PlatformFallbackFn`): the one its family's query picked, first;
         // none for a family not installed (whose first key is any face).

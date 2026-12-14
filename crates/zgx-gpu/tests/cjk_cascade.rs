@@ -30,7 +30,7 @@ fn shaped_in(
     let attrs = Attrs::new()
         .family(Family::SansSerif)
         .weight(Weight(weight))
-        .optical(size)
+        .optical(cosmic_text::Optical::whole(size))
         .font_features(features);
     let mut line = BufferLine::new(
         text,
@@ -136,7 +136,7 @@ fn mixed_latin_and_han_fits_where_chrome_fits_it() {
     let attrs = Attrs::new()
         .family(Family::SansSerif)
         .weight(Weight(450))
-        .optical(14);
+        .optical(cosmic_text::Optical::whole(14));
     buffer.set_text("about 学習記録", &attrs, Shaping::Advanced, None);
     buffer.shape_until_scroll(&mut fonts, false);
     let lines: Vec<f32> = buffer.layout_runs().map(|run| run.line_w).collect();

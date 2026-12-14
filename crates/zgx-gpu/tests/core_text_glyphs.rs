@@ -42,7 +42,7 @@ fn core_texts_glyphs_match_swashs() {
                     size,
                     (x, 0.),
                     fontdb::Weight::NORMAL,
-                    0,
+                    cosmic_text::Optical::NONE,
                     // Unhinted: Core Text doesn't hint, and swash's hints
                     // move TrueType outlines a pixel at small sizes.
                     CacheKeyFlags::DISABLE_HINTING,
@@ -123,7 +123,7 @@ fn texts_glyphs_are_core_texts() {
                     size,
                     (x, 0.),
                     fontdb::Weight::NORMAL,
-                    0,
+                    cosmic_text::Optical::NONE,
                     CacheKeyFlags::empty(),
                 );
                 let what = format!("{c:?} at {size} px, x + {x}");
@@ -173,7 +173,7 @@ fn glyphs_drawn_together_are_each_drawn_alone() {
                     size,
                     (x, 0.),
                     fontdb::Weight::NORMAL,
-                    0,
+                    cosmic_text::Optical::NONE,
                     flags,
                 );
                 keys.push(key);
@@ -229,7 +229,7 @@ fn smoothing_thickens_glyphs() {
                 size,
                 (0., 0.),
                 fontdb::Weight::NORMAL,
-                0,
+                cosmic_text::Optical::NONE,
                 CacheKeyFlags::empty(),
             );
             let mut ink = |key| -> f32 {
@@ -277,7 +277,7 @@ fn system_font_read_as_its_first_face_draws_alike() {
                         size,
                         (0.25, 0.),
                         fontdb::Weight(weight),
-                        optical,
+                        cosmic_text::Optical::whole(optical),
                         CacheKeyFlags::empty(),
                     );
                     keys.push(key);
@@ -332,7 +332,7 @@ fn turned_glyphs_are_core_texts() {
                 18.,
                 (0.25, 0.),
                 fontdb::Weight::NORMAL,
-                0,
+                cosmic_text::Optical::NONE,
                 flags | CacheKeyFlags::DISABLE_HINTING,
             );
             let what = format!("{c:?}, {flags:?}");

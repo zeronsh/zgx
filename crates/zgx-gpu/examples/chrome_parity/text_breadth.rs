@@ -161,6 +161,9 @@ fn plain(x: f32, y: f32, w: f32, value: &str, face: Face) -> (View, String) {
 const WEIGHTS: [u16; 9] = [100, 200, 300, 400, 500, 600, 700, 800, 900];
 const SIZES: [f32; 10] = [9., 10., 11., 12., 13., 14., 16., 18., 20., 24.];
 const DISPLAY: [f32; 4] = [28., 36., 48., 72.];
+/// Sizes between whole pixels, and whole ones where SF's tracking table
+/// falls between whole units (half of one at 25, 27, 29 and 31).
+const FRACTIONAL: [f32; 7] = [13.5, 15.5, 18.5, 25., 27., 29., 31.];
 
 /// One line per weight, at 15 px.
 fn weights(name: &'static str, face: fn(f32, u16) -> Face) -> Scene {
@@ -199,6 +202,29 @@ fn sizes(name: &'static str, face: fn(f32, u16) -> Face) -> Scene {
         .collect();
     scene(name, "text", (460., y + 6.), PAPER, items)
 }
+/// One line per size of `FRACTIONAL`, at 400, wide enough for each to stay
+/// one line: a sized face (an optical size axis, a tracking table) is
+/// instanced and tracked at the size itself. No comma before a space,
+/// which SF kerns into it (`text_sizes_system`'s to compare).
+fn fractional_sizes(name: &'static str, face: fn(f32, u16) -> Face) -> Scene {
+    let mut y = 6.;
+    let items = FRACTIONAL
+        .iter()
+        .map(|&size| {
+            let f = face(size, 400);
+            let item = plain(
+                10.,
+                y,
+                760.,
+                &format!("{size} px: Sphinx of black quartz judge my vow"),
+                f,
+            );
+            y += f.line;
+            item
+        })
+        .collect();
+    scene(name, "text", (780., y + 6.), PAPER, items)
+}
 /// Display sizes, 28 to 72 px, at 600.
 fn display(name: &'static str, face: fn(f32, u16) -> Face) -> Scene {
     let mut y = 4.;
@@ -233,6 +259,7 @@ pub(super) fn scenes() -> Vec<Scene> {
         weights("text_weights_system", system),
         sizes("text_sizes_geist", geist),
         sizes("text_sizes_system", system),
+        fractional_sizes("text_sizes_fractional", system),
         display("text_display_geist", geist),
         display("text_display_system", system),
         // Geist has no italic: Chrome slants it (synthetic oblique), as

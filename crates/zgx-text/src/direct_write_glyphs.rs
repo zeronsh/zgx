@@ -290,10 +290,10 @@ fn draw(
                     value: f32::from(key.font_weight.0),
                 });
             }
-            if read.opsz && key.font_optical > 0 {
+            if read.opsz && key.font_optical.is_some() {
                 axes.push(DWRITE_FONT_AXIS_VALUE {
                     axisTag: tag(b"opsz"),
-                    value: f32::from(key.font_optical),
+                    value: key.font_optical.px(),
                 });
             }
             // SAFETY: a plain COM call; the face made is owned.

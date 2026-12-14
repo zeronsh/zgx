@@ -886,8 +886,10 @@ pub fn attrs(font: &zgx::text_layout::FontStyle, size: f32) -> Attrs<'_> {
         .family(family)
         // Variable fonts with an optical size axis (Inter's `opsz`) take the
         // font size, as browsers do (`font-optical-sizing: auto`): large
-        // titles get their display cut, tighter and narrower.
-        .optical(size.round().clamp(1., 1000.) as u16)
+        // titles get their display cut, tighter and narrower. A fraction of
+        // a pixel too (to a 64th), as Chrome takes it: SF at 13.5 px is
+        // instanced and tracked at 13.5, not 14.
+        .optical(cosmic_text::Optical::from_px(size))
         .masked(font.masked)
         .weight(cosmic_text::Weight(font.weight.clamp(1, 1000)))
         .style(if font.italic {
@@ -5124,6 +5126,49 @@ mod wash_tests {
         assert!(
             ((cul_x - pul_x) - 21.).abs() < 0.75 && (cul_w - pul_w).abs() < 0.75,
             "underline skips 21pt lead and 7pt trail: plain=({pul_x},{pul_w}) both=({cul_x},{cul_w})"
+        );
+    }
+}
+
+#[cfg(test)]
+mod fractional_size_tests {
+    use super::*;
+    use zgx::text_layout::{FontFamily, FontStyle};
+
+    /// A sized face (an optical size axis, a tracking table: SF) is
+    /// instanced and tracked at its text's size, a fraction of a pixel too,
+    /// as Chrome takes it: SF's W at 13.5 px is halfway between its 13 and
+    /// 14 px advances in font units (its tracking -12 and -22 units there,
+    /// -17 at 13.5), not 14's. Rounded to 14, a line of SF at 13.5 px ran
+    /// 1.4 px short of Chrome's.
+    #[test]
+    fn a_fractional_size_is_instanced_and_tracked_at_itself() {
+        let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") else {
+            return;
+        };
+        let mut fonts = FontSystem::new();
+        let data = crate::text::FontData::new(bytes).unwrap();
+        let family = data.families()[0].clone();
+        data.install(&mut fonts);
+        let style = FontStyle {
+            family: FontFamily::Named(family.into()),
+            ..Default::default()
+        };
+        let mut units = |size: f32| {
+            let shaped = ShapedText::with_font(&mut fonts, "W", size, None, &style);
+            let run = shaped.buffer.layout_runs().next().expect("a line");
+            run.glyphs[0].w * 2048. / size
+        };
+        let (at_13, at_14) = (units(13.), units(14.));
+        let between = units(13.5);
+        assert!(
+            (between - (at_13 + at_14) / 2.).abs() < 1.5,
+            "W of SF: {at_13} units at 13 px, {at_14} at 14, {between} at 13.5"
+        );
+        // Sizes the same to a 64th of a pixel are one instance.
+        assert_eq!(
+            cosmic_text::Optical::from_px(13.5),
+            cosmic_text::Optical::from_px(13.505)
         );
     }
 }

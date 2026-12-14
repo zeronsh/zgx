@@ -488,14 +488,63 @@ pub struct Attrs<'a> {
     /// EM (CSS's inline padding: an inline code chip's)
     pub padding_opt: Option<LetterSpacing>,
     /// zgx: the optical size variable fonts shape and draw at (their
-    /// `opsz` axis), in pixels: CSS's `font-optical-sizing: auto` sets it to
-    /// the font size. 0 leaves the font's default.
-    pub optical: u16,
+    /// `opsz` axis) and tracked faces are tracked at (`Optical`): CSS's
+    /// `font-optical-sizing: auto` sets it to the font size. `Optical::NONE`
+    /// leaves the font's default.
+    pub optical: Optical,
     /// zgx: shown masked, a bullet for each character (a password), each
     /// bullet keeping its character's place in the text.
     pub masked: bool,
     pub font_features: FontFeatures,
     pub text_decoration: TextDecoration,
+}
+
+/// zgx: an optical size, the size a sized face is instanced and tracked at
+/// (its `opsz` axis and tracking table, `trak`), in 64ths of a pixel: the
+/// font size as CSS gives it, as Chrome takes it (`font-optical-sizing:
+/// auto`, HarfBuzz's point size), not rounded to a whole pixel. Sizes the
+/// same to a 64th share an instance. `NONE` leaves the face's default.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct Optical(u16);
+
+impl Optical {
+    /// The face's default.
+    pub const NONE: Self = Self(0);
+
+    /// `px` pixels, to the nearest 64th, from 1 to 1000.
+    pub fn from_px(px: f32) -> Self {
+        Self((px.clamp(1.0, 1000.0) * 64.0).round() as u16)
+    }
+
+    /// Whole pixels.
+    pub const fn whole(px: u16) -> Self {
+        Self(px.saturating_mul(64))
+    }
+
+    /// In pixels.
+    pub fn px(self) -> f32 {
+        f32::from(self.0) / 64.0
+    }
+
+    /// Whether it is a size, not the face's default.
+    pub const fn is_some(self) -> bool {
+        self.0 > 0
+    }
+
+    /// Its 64ths of a pixel, for packing into a key.
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// To the nearest whole pixel (0 for `NONE`).
+    pub const fn rounded(self) -> u16 {
+        (self.0 + 32) / 64
+    }
+
+    /// How far from `other`, in 64ths of a pixel.
+    pub const fn distance(self, other: Self) -> u16 {
+        self.0.abs_diff(other.0)
+    }
 }
 
 impl<'a> Attrs<'a> {
@@ -514,7 +563,7 @@ impl<'a> Attrs<'a> {
             metrics_opt: None,
             letter_spacing_opt: None,
             padding_opt: None,
-            optical: 0,
+            optical: Optical::NONE,
             masked: false,
             font_features: FontFeatures::new(),
             text_decoration: TextDecoration::new(),
@@ -592,8 +641,8 @@ impl<'a> Attrs<'a> {
         self
     }
 
-    /// zgx: set the optical size (pixels; 0 for the font's default)
-    pub const fn optical(mut self, optical: u16) -> Self {
+    /// zgx: set the optical size (`Optical::NONE` for the font's default)
+    pub const fn optical(mut self, optical: Optical) -> Self {
         self.optical = optical;
         self
     }
@@ -767,7 +816,7 @@ pub struct AttrsOwned {
     /// Letter spacing (tracking) in EM
     pub letter_spacing_opt: Option<LetterSpacing>,
     pub padding_opt: Option<LetterSpacing>,
-    pub optical: u16,
+    pub optical: Optical,
     pub masked: bool,
     pub font_features: FontFeatures,
     pub text_decoration: TextDecoration,

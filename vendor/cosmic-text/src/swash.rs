@@ -146,18 +146,18 @@ fn swash_image(
             ),
         );
         // zgx: and the optical size it was shaped at.
-        let opsz = (cache_key.font_optical > 0).then(|| {
-            (swash::Tag::from_be_bytes(*b"opsz"), f32::from(cache_key.font_optical))
+        let opsz = cache_key.font_optical.is_some().then(|| {
+            (swash::Tag::from_be_bytes(*b"opsz"), cache_key.font_optical.px())
         });
         scaler = scaler.normalized_coords(
             font.as_swash()
                 .variations()
                 .normalized_coords(std::iter::once(wght).chain(opsz)),
         );
-    } else if cache_key.font_optical > 0 {
+    } else if cache_key.font_optical.is_some() {
         scaler = scaler.normalized_coords(font.as_swash().variations().normalized_coords([(
             swash::Tag::from_be_bytes(*b"opsz"),
-            f32::from(cache_key.font_optical),
+            cache_key.font_optical.px(),
         )]));
     }
     let mut scaler = scaler.build();
@@ -306,18 +306,18 @@ fn swash_image_transformed(
                 variation.max_value(),
             ),
         );
-        let opsz = (cache_key.font_optical > 0).then(|| {
-            (swash::Tag::from_be_bytes(*b"opsz"), f32::from(cache_key.font_optical))
+        let opsz = cache_key.font_optical.is_some().then(|| {
+            (swash::Tag::from_be_bytes(*b"opsz"), cache_key.font_optical.px())
         });
         scaler = scaler.normalized_coords(
             font.as_swash()
                 .variations()
                 .normalized_coords(std::iter::once(wght).chain(opsz)),
         );
-    } else if cache_key.font_optical > 0 {
+    } else if cache_key.font_optical.is_some() {
         scaler = scaler.normalized_coords(font.as_swash().variations().normalized_coords([(
             swash::Tag::from_be_bytes(*b"opsz"),
-            f32::from(cache_key.font_optical),
+            cache_key.font_optical.px(),
         )]));
     }
     let mut scaler = scaler.build();
@@ -419,18 +419,18 @@ fn swash_outline_commands(
             ),
         );
         // zgx: and the optical size it was shaped at.
-        let opsz = (cache_key.font_optical > 0).then(|| {
-            (swash::Tag::from_be_bytes(*b"opsz"), f32::from(cache_key.font_optical))
+        let opsz = cache_key.font_optical.is_some().then(|| {
+            (swash::Tag::from_be_bytes(*b"opsz"), cache_key.font_optical.px())
         });
         scaler = scaler.normalized_coords(
             font.as_swash()
                 .variations()
                 .normalized_coords(std::iter::once(wght).chain(opsz)),
         );
-    } else if cache_key.font_optical > 0 {
+    } else if cache_key.font_optical.is_some() {
         scaler = scaler.normalized_coords(font.as_swash().variations().normalized_coords([(
             swash::Tag::from_be_bytes(*b"opsz"),
-            f32::from(cache_key.font_optical),
+            cache_key.font_optical.px(),
         )]));
     }
     let mut scaler = scaler.build();
