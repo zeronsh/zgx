@@ -4,13 +4,17 @@
 //! (`FIELD …`). Beside them a list of rows and a scrolled area, as a
 //! GtkListView and a GtkScrolledWindow (`scripts/atspi_text_survey.py`),
 //! a list to type into and remove rows from, and one choosing several rows.
+//! In a third column a tree, a strip of tabs and, off macOS, the app's menu
+//! bar above them all, as each platform's own (`windows_uia_survey.py`,
+//! `macos_ax_survey.py`, `atspi_text_survey.py` walk their keys).
 //! Run: cargo run -p zgx-desktop --example atspi_text
 use std::time::Duration;
 use zgx::{compose::prelude::*, rich_text::Decoration, semantics::Role};
 use zgx_components::{
-    ComboItem, ComboboxOptions, SelectOption, StepperOptions, combobox, prelude::*,
+    ComboItem, ComboboxOptions, SelectOption, StepperOptions, Tab, TabsOptions, TreeChildren,
+    TreeItem, combobox, prelude::*,
 };
-use zgx_desktop::{Application, WindowOptions};
+use zgx_desktop::{AppMenu, AppMenuEntry, Application, WindowOptions};
 
 const ENTRY: &str = "Hello world. Second sentence here.";
 /// The rows of the lists typed into and chosen from by several: names whose
@@ -52,10 +56,36 @@ const TEXT_VIEW: &str =
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let smoke = std::env::args().any(|arg| arg == "--smoke-test");
+    // The menus every survey's reference has: File (New, Open, Recent with
+    // two) and Edit (Undo, Redo).
+    let menus = vec![
+        AppMenu::new(
+            "File",
+            [
+                AppMenuEntry::item("New", "new"),
+                AppMenuEntry::item("Open", "open"),
+                AppMenuEntry::Submenu(AppMenu::new(
+                    "Recent",
+                    [
+                        AppMenuEntry::item("First", "first"),
+                        AppMenuEntry::item("Second", "second"),
+                    ],
+                )),
+            ],
+        ),
+        AppMenu::new(
+            "Edit",
+            [
+                AppMenuEntry::item("Undo", "undo"),
+                AppMenuEntry::item("Redo", "redo"),
+            ],
+        ),
+    ];
     Application::new()
+        .menus(menus)?
         .window(WindowOptions {
             title: "zgx text survey".into(),
-            width: 900.,
+            width: 1000.,
             height: 760.,
             ..Default::default()
         })
@@ -79,6 +109,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let fruits = cx.ui.signal(FRUITS.to_vec());
             let (fruit_offset, fruit_chosen) = (cx.ui.signal(0_f32), cx.ui.signal(""));
             let multi_selection = cx.ui.signal(zgx_components::GridSelection::default());
+            let (tree_open, tree_chosen) = (cx.ui.signal(Vec::new()), cx.ui.signal(None));
+            let strip = cx.ui.signal(vec![
+                Tab::new("alpha", "Alpha"),
+                Tab::new("beta", "Beta"),
+                Tab::new("gamma", "Gamma"),
+            ]);
+            let strip_chosen = cx.ui.signal("alpha".to_owned());
+            cx.on_menu_action(|action| println!("MENU {}", action.0));
             let controls = column()
                 .w(460.)
                 .h_full()
@@ -274,8 +312,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .w(200.)
             .h(168.);
-            let root = cx.render(
-                row().w_full().h_full().child(controls).child(
+            // A tree as each platform's own shows one: two branches, closed,
+            // and a leaf.
+            let tree = zgx_components::tree(
+                "Survey tree",
+                |parent| {
+                    TreeChildren::Ready(match parent {
+                        None => vec![
+                            TreeItem::parent("fruits", "Fruits"),
+                            TreeItem::parent("vegetables", "Vegetables"),
+                            TreeItem::leaf("grains", "Grains"),
+                        ],
+                        Some("fruits") => vec![
+                            TreeItem::leaf("lychee", "Lychee"),
+                            TreeItem::leaf("persimmon", "Persimmon"),
+                        ],
+                        Some("vegetables") => vec![
+                            TreeItem::leaf("carrot", "Carrot"),
+                            TreeItem::leaf("leek", "Leek"),
+                        ],
+                        Some(_) => Vec::new(),
+                    })
+                },
+                tree_open,
+                tree_chosen,
+                |id| println!("TREE activated {id}"),
+            )
+            .w(200.)
+            .h(168.);
+            let tab_strip = zgx_components::tabs(
+                "Survey tab strip",
+                strip,
+                strip_chosen,
+                TabsOptions::default(),
+                |id, _| column().child(format!("{id} page")),
+            )
+            .w(200.)
+            .h(80.);
+            let columns = row()
+                .w_full()
+                .grow()
+                .child(controls)
+                .child(
                     column()
                         .p(16.)
                         .gap(16.)
@@ -283,8 +361,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .child(scrolled)
                         .child(fruit_list)
                         .child(multi),
-                ),
-            );
+                )
+                .child(column().p(16.).gap(16.).child(tree).child(tab_strip));
+            let menu_bar = (!zgx_desktop::has_native_app_menu()).then(|| cx.app_menu_bar());
+            let root = cx.render(column().w_full().h_full().children(menu_bar).child(columns));
             cx.ui.bind(root.node(), move || {
                 println!(
                     "FIELD entry={:?} view={:?} password={:?} combo={:?}",

@@ -82,7 +82,7 @@ NAMES = [
     "Survey entry", "Survey text view", "Survey password", "Survey button", "Survey check",
     "Survey scale", "Survey spin", "One", "Two", "Survey drop down", "Survey combo",
     "Survey progress", "Survey", "Plain bold and struck end", "Survey tabs", "Tab one", "Tab two",
-    "Survey list",
+    "Survey list", "Survey tree", "Survey tab strip", "Alpha", "Beta",
 ]
 # Attributes whose values differ by app or place, not by kind.
 NOISY = {"AXPosition", "AXSize", "AXFrame", "AXWindow", "AXTopLevelUIElement", "AXParent",
@@ -244,6 +244,20 @@ def compare_keys(appkit, zgx):
                 return (s.get("focused reads"), sorted(s.get("chosen") or []))
             mark = "" if seen(sa) == seen(sz) else "   <- differs"
             print(f"   {sa['step']:12} appkit {seen(sa)}  zgx {seen(sz)}{mark}")
+    for name in ("Survey tree", "Survey tab strip", "Survey scale", "Survey spin", "Survey drop down"):
+        print(f"\n== {name}, key by key: focus, the focused element's state, and what is told")
+        za, zz = ((report.get("controls") or {}).get(name, {}) for report in (appkit, zgx))
+        if za.get("error") or zz.get("error"):
+            print(f"   appkit {za.get('error')}  zgx {zz.get('error')}")
+        for sa, sz in zip(za.get("steps", []), zz.get("steps", [])):
+            def seen(s):
+                return s.get("focused"), s.get("focused reads"), s.get("state")
+            mark = "" if seen(sa) == seen(sz) else "   <- differs"
+            print(f"   {sa['step']:14} appkit {seen(sa)}{mark}")
+            print(f"   {'':14} zgx    {seen(sz)}")
+            if told(sa) != told(sz):
+                print(f"   {'':14} told: appkit {told(sa)}")
+                print(f"   {'':14}       zgx    {told(sz)}")
     for mode in sorted(appkit.get("tabs") or {}):
         print(f"\n== Tab from the password field, keyboard navigation {mode}")
         for who, report in (("appkit", appkit), ("zgx", zgx)):
@@ -546,6 +560,7 @@ def main():
                 continue
             report["keys"] = survey(binary, extra, tool, "keys")["keys"]
             report["list"] = survey(binary, extra, tool, "list")["list"]
+            report["controls"] = survey(binary, extra, tool, "controls")["controls"]
             report["tabs"] = {}
             for keyboard in ((0, 2) if ON_CI else (None,)):
                 if keyboard is not None:

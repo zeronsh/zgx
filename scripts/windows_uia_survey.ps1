@@ -191,7 +191,7 @@ public static class UiaSurvey {
             TextPattern.TextSelectionChangedEvent, TextPattern.TextChangedEvent, SelectionItemPattern.ElementSelectedEvent,
             SelectionItemPattern.ElementAddedToSelectionEvent, SelectionItemPattern.ElementRemovedFromSelectionEvent,
             SelectionPattern.InvalidatedEvent, InvokePattern.InvokedEvent, AutomationElement.ToolTipOpenedEvent,
-            AutomationElement.MenuOpenedEvent, LiveRegionChanged }.Where(ev => ev != null)) {
+            AutomationElement.MenuOpenedEvent, AutomationElement.MenuClosedEvent, LiveRegionChanged }.Where(ev => ev != null)) {
             var kind = (ev.ProgrammaticName ?? ("event " + ev.Id)).Replace("Identifiers.", ".").Replace("Event", "");
             Automation.AddAutomationEventHandler(ev, root, TreeScope.Subtree, (s, a) => Keep(kind, s as AutomationElement, null));
         }
@@ -209,6 +209,15 @@ public static class UiaSurvey {
                 AutomationElement.NameProperty, AutomationElement.HelpTextProperty, AutomationElement.IsEnabledProperty,
                 ControllerFor, AutomationElement.ItemStatusProperty }.Where(p => p != null).ToArray());
         return "{\"listening\":true}";
+    }
+
+    // Keyboard focus to the first element named `name`, as a person's Tab
+    // or click would put it there.
+    public static string Focus(string name) {
+        var e = root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, name));
+        if (e == null) return "{\"error\":\"no " + name + "\"}";
+        e.SetFocus();
+        return "{\"focused\":true}";
     }
 
     public static string Drain() {
@@ -275,6 +284,16 @@ public static class UiaSurvey {
         if (focused != null && focused.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern)) {
             r["focused_selected"] = Try(() => ((SelectionItemPattern)pattern).Current.IsSelected);
         }
+        // What the focused control is now: open or closed, chosen, its value.
+        if (focused != null) {
+            var info = Try(() => Info(focused)) as Dictionary<string, object>;
+            if (info != null) {
+                var now = new Dictionary<string, object>();
+                foreach (var k in new[] { "expand_collapse", "selected", "range", "toggle", "value", "position_in_set", "size_of_set", "level" })
+                    if (info.ContainsKey(k) && info[k] != null) now[k] = info[k];
+                r["focused_state"] = now;
+            }
+        }
         for (var e = focused; e != null; e = Try(() => TreeWalker.RawViewWalker.GetParent(e)) as AutomationElement) {
             if (e.TryGetCurrentPattern(SelectionPattern.Pattern, out pattern)) {
                 var v = (SelectionPattern)pattern;
@@ -300,6 +319,7 @@ while ($true) {
             'listen' { [UiaSurvey]::Listen([long]$argument) }
             'drain' { [UiaSurvey]::Drain() }
             'state' { [UiaSurvey]::State() }
+            'focus' { [UiaSurvey]::Focus($argument) }
             'candidates' { [UiaSurvey]::Candidates() }
             default { '{"error":"unknown command"}' }
         }

@@ -10,7 +10,7 @@ name: AT-SPI survey (Linux)
 on:
   workflow_dispatch:
   push:
-    branches: [a11y-list-native-survey]
+    branches: [a11y-controls-survey]
 permissions:
   contents: read
 env:
@@ -41,10 +41,7 @@ jobs:
       - run: cargo build -p zgx-desktop --example atspi_text --locked
       - name: Checks (scratch)
         run: |
-          cargo test -p zgx-desktop --lib --locked -- atspi_tests list_items
-          cargo test -p zgx-components --test components --locked -- grid::
-          cargo clippy -p zgx-desktop --all-targets --locked -- -D warnings
-          python3 scripts/atspi_text_smoke.py target/debug/examples/atspi_text --output "$RUNNER_TEMP/survey/smoke" --only list || echo "smoke failed: $?"
+          python3 scripts/atspi_text_smoke.py target/debug/examples/atspi_text --output "$RUNNER_TEMP/survey/smoke" || echo "smoke failed: $?"
       - name: Surveys
         run: |
           out="$RUNNER_TEMP/survey"
