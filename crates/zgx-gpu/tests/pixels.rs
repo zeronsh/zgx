@@ -6835,27 +6835,20 @@ fn text_lands_on_whole_device_pixels() {
     };
     let on = draw(10., 10.);
     assert!(on.chunks(4).any(|p| p[3] == 255), "drawn");
-    // On macOS and Linux a text keeps its place along the line within the
-    // pixel, each glyph on the nearest quarter, as Chrome's there does: only
-    // its line snaps. Windows puts its glyphs on whole pixels below 2x.
-    #[cfg(windows)]
-    {
-        assert!(on == draw(10.3, 10.3), "0.3 off draws as on the pixel");
-        assert!(draw(11., 11.) == draw(10.7, 10.7), "0.7 off as on the next");
-    }
-    #[cfg(not(windows))]
-    {
-        assert!(on == draw(10., 10.3), "0.3 down draws as on the pixel");
-        assert!(draw(10., 11.) == draw(10., 10.7), "0.7 down as on the next");
-        assert!(on != draw(10.25, 10.), "a quarter along is drawn so");
-        // Each glyph on the quarter nearest its own place: a pixel along,
-        // the same picture a column on.
-        let next = draw(11., 10.);
-        let row = 80 * 4;
-        for y in 0..40 {
-            let (on, next) = (&on[y * row..][..row], &next[y * row..][..row]);
-            assert!(on[..row - 4] == next[4..], "a pixel along, row {y}");
-        }
+    // A text keeps its place along the line within the pixel, each glyph on
+    // the nearest quarter, as Chrome's does on macOS, Linux and Windows
+    // (where DirectWrite draws the quarters at its sixths): only its line
+    // snaps.
+    assert!(on == draw(10., 10.3), "0.3 down draws as on the pixel");
+    assert!(draw(10., 11.) == draw(10., 10.7), "0.7 down as on the next");
+    assert!(on != draw(10.25, 10.), "a quarter along is drawn so");
+    // Each glyph on the quarter nearest its own place: a pixel along,
+    // the same picture a column on.
+    let next = draw(11., 10.);
+    let row = 80 * 4;
+    for y in 0..40 {
+        let (on, next) = (&on[y * row..][..row], &next[y * row..][..row]);
+        assert!(on[..row - 4] == next[4..], "a pixel along, row {y}");
     }
 }
 
