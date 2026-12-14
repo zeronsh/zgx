@@ -5488,6 +5488,45 @@ mod hinted_outline_tests {
         assert!(kept.hinted().0 > 0, "outlines kept");
         assert_eq!(each.hinted(), (0, 0), "none kept when off");
     }
+
+    /// A slanted glyph (italic asked of a face without one) is drawn from
+    /// its unhinted outline, as Chrome's Skia hints no glyph that isn't axis
+    /// aligned: DejaVu Sans's "x" at 15 px, whose hinted x-height is 9 whole
+    /// rows, is 8.2 slanted in Chrome, its top row part covered.
+    #[test]
+    fn a_slanted_glyph_is_drawn_unhinted() {
+        use cosmic_text::{CacheKeyFlags, Style};
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut cache = SwashCache::new();
+        let mut key_of = |style| {
+            let mut buffer = Buffer::new_empty(Metrics::new(15., 20.));
+            let attrs = Attrs::new()
+                .family(Family::Name("DejaVu Sans"))
+                .style(style);
+            buffer.set_text("x", &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(&mut fonts, false);
+            let run = buffer.layout_runs().next().expect("a line");
+            run.glyphs[0].physical((0., 0.), 1.).cache_key
+        };
+        let (upright, slanted) = (key_of(Style::Normal), key_of(Style::Italic));
+        assert!(slanted.flags.contains(CacheKeyFlags::FAKE_ITALIC));
+        let mut image = |key: cosmic_text::CacheKey| {
+            let image = cache.get_image_uncached(&mut fonts, key).expect("x");
+            (image.data, image.placement.top, image.placement.height)
+        };
+        let unhinted = |key: cosmic_text::CacheKey| cosmic_text::CacheKey {
+            flags: key.flags | CacheKeyFlags::DISABLE_HINTING,
+            ..key
+        };
+        assert_ne!(image(upright), image(unhinted(upright)), "hinted upright");
+        assert_eq!(
+            image(slanted),
+            image(unhinted(slanted)),
+            "slanted, unhinted"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -5874,5 +5913,48 @@ mod chrome_contrast_tables {
             (0..8).map(scale255).collect::<Vec<_>>(),
             [0, 36, 73, 109, 146, 182, 219, 255]
         );
+    }
+}
+
+#[cfg(test)]
+mod skia_advance_tests {
+    use super::*;
+    use zgx::text_layout::{FontFamily, FontStyle};
+
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+
+    /// On macOS a glyph's advance is a whole 65536th of a pixel, toward
+    /// zero, as Chrome's are there (Blink truncates Skia's to HarfBuzz's
+    /// 16.16): Geist's S at 15 px, 640 units, is 9.5999908, not 9.6, and the
+    /// h of "Sph" sits at 18.374985, below the quarter pixel's edge Chrome
+    /// draws it under, not on it. Both placements, the buffer's and the
+    /// prepared words' (most plain text drawn), take them alike.
+    #[test]
+    fn a_glyphs_advance_is_a_whole_65536th_toward_zero() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        let style = FontStyle {
+            family: FontFamily::Named("Geist".into()),
+            ..Default::default()
+        };
+        let (p, h) = match cfg!(target_os = "macos") {
+            true => (629_145. / 65536., 1_204_223. / 65536.),
+            false => (15. * 0.64, 18.375),
+        };
+        let shaped = ShapedText::with_font(&mut fonts, "Sphinx", 15., None, &style);
+        let run = shaped.buffer.layout_runs().next().expect("a line");
+        let text: zgx::TextStr = "Sphinx".into();
+        let mut cache = crate::prepared::TextCache::default();
+        let laid = cache.layout_plain(&mut fonts, &text, 15., &style, None);
+        let prepared = laid.runs(None).next().expect("a line");
+        for (glyphs, of) in [
+            (run.glyphs, "the buffer"),
+            (prepared.glyphs, "prepared words"),
+        ] {
+            assert_eq!((glyphs[1].x, glyphs[2].x), (p, h), "{of}");
+        }
     }
 }
