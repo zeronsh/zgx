@@ -19,6 +19,17 @@ use std::{
     time::Duration,
 };
 
+/// Assistive technology asking a view that expands (`View::expanded_when`)
+/// to open (`true`) or close: a reader's expand and collapse (macOS's
+/// AXExpanded and AXShowMenu, an open menu's AXCancel; UIA's
+/// ExpandCollapse). Sent as an action (`View::on_action`): an open popover
+/// or menu closes on `SetExpanded(false)` as on Escape, and a view that
+/// opens otherwise than by its activation (a combobox's field) takes it;
+/// the desktop host activates a view that doesn't, when that changes it.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetExpanded(pub bool);
+
 /// A typed command value: key bindings dispatch it and `View::on_action`
 /// handlers for its type receive it. Clones are equal; separately made actions
 /// are not.
