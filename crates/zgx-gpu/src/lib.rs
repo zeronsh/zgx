@@ -7117,7 +7117,7 @@ macro_rules! text_arm {
                     $this.line_quads(
                         decoration,
                         shaped.rich.as_deref(),
-                        shaped_phase(&shaped),
+                        shaped.phase,
                         &mut shaped.quads,
                         &mut $stats,
                     )?;
@@ -19538,7 +19538,7 @@ impl GpuRenderer {
             {
                 continue;
             }
-            let phase = shaped_phase(shaped);
+            let phase = shaped.phase;
             self.line_quads(
                 decoration,
                 shaped.rich.as_deref(),
@@ -23432,17 +23432,6 @@ fn untile_shadows(quads: &mut [Quad]) {
         if quad.shape[2] > 0. && quad.shape[1] > 0. {
             quad.shape[1] = 0.;
         }
-    }
-}
-/// How far past its origin's device pixel `shaped`'s glyphs are placed
-/// (`phase_glyphs`): none on Windows, where they sit on whole pixels.
-fn shaped_phase(shaped: &Shaped) -> f32 {
-    #[cfg(not(windows))]
-    return shaped.phase;
-    #[cfg(windows)]
-    {
-        let _ = shaped;
-        0.
     }
 }
 fn rich_decoration_quad(d: &text::RichDecoration) -> TextQuad {
