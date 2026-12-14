@@ -4706,7 +4706,7 @@ mod tests {
             "Le rendez-vous est déplacé à jeudi, à quatorze heures.",
             "تم نقل الاجتماع إلى يوم الخميس بعد الظهر.",
         ];
-        let paragraph = |i: usize| -> Arc<str> {
+        let paragraph = |i: usize| -> zgx::TextStr {
             let mut text = format!("{i}. ");
             for k in 0..12 {
                 text.push_str(sentences[(i + k) % sentences.len()]);
@@ -4716,8 +4716,8 @@ mod tests {
         };
         let held =
             |cache: &TextCache, text: &str| cache.entries.values().any(|e| &*e.key.text == text);
-        let label: Arc<str> = "a value on one line".into();
-        let texts: Vec<Arc<str>> = (0..8).map(paragraph).collect();
+        let label: zgx::TextStr = "a value on one line".into();
+        let texts: Vec<zgx::TextStr> = (0..8).map(paragraph).collect();
         // The label first: the newest undrawn text within the budget stays
         // whole.
         for text in [&label].into_iter().chain(&texts) {
