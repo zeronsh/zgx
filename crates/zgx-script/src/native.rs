@@ -10,7 +10,7 @@
 //! `HOOK`, `ROLE`, `LABEL`), for the targeting scripts' contributions and
 //! filters use: none of it is read while nothing is registered.
 use crate::{
-    lower::{apply, apply_all, apply_in, is_corner, is_transform},
+    lower::{apply, apply_all, apply_in, apply_whole, is_corner, is_transform},
     node::{Lit, Prop, Ty},
     points::{Filtering, KidIds, Selectable, filtered, mount_point},
     variants::{Layer, Recipe, covers, over},
@@ -885,6 +885,26 @@ impl Plain<'_> {
     /// # Safety
     /// As [`build`]'s.
     unsafe fn made(&self, at: usize) -> View {
+        // SAFETY: the caller's.
+        unsafe { self.node(at) }
+    }
+    /// Node `at`'s view, with its children's, pushed onto `out`: made where
+    /// it is pushed, where a view returned and then pushed would move
+    /// (hundreds of bytes) twice.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    #[inline(never)]
+    unsafe fn made_into(&self, at: usize, out: &mut Vec<View>) {
+        // SAFETY: the caller's.
+        out.push(unsafe { self.node(at) });
+    }
+    /// What [`made`](Self::made) and [`made_into`](Self::made_into) make.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    #[inline(always)]
+    unsafe fn node(&self, at: usize) -> View {
         let (raw, props, kids) = (&self.nodes[at], self.props, self.kids);
         if raw.flags & (flag::AREA | flag::NAMED) != 0 {
             if raw.flags & flag::AREA != 0 {
@@ -914,14 +934,12 @@ impl Plain<'_> {
             // SAFETY: the caller's.
             view = unsafe { styled(view, own) };
         } else {
-            // A transform's parts and single corners combine (`apply_in`);
-            // every other style applies alone, as it is read.
-            let combined = own.iter().any(|p| {
-                Prop::ALL
-                    .get(p.prop as usize)
-                    .is_some_and(|prop| is_transform(*prop) || is_corner(*prop))
-            });
-            let mut lits: smallvec::SmallVec<[(Prop, Lit); 8]> = smallvec::SmallVec::new();
+            // Every style applies as it is read, as `apply_in` applies them,
+            // but a transform's parts, which combine, and what single
+            // corners refine (the radius or corners) are kept for the end
+            // (`apply_whole`).
+            let mut whole: smallvec::SmallVec<[(Prop, Lit); 4]> = smallvec::SmallVec::new();
+            let mut shaped = false;
             for p in own {
                 match p.prop {
                     extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
@@ -936,25 +954,38 @@ impl Plain<'_> {
                     // Texts, lists' settings and what selectors match: read apart.
                     0xF000.. => {}
                     prop => {
-                        if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
-                            if combined {
-                                lits.push((*prop, lit));
-                            } else {
-                                apply(view.styles_mut(), *prop, &lit);
+                        if let (Some(&prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
+                            if is_transform(prop) {
+                                shaped = true;
+                                whole.push((prop, lit));
+                                continue;
+                            }
+                            apply(view.styles_mut(), prop, &lit);
+                            if is_corner(prop) || matches!(prop, Prop::Rounded | Prop::Corners) {
+                                shaped |= is_corner(prop);
+                                whole.push((prop, lit));
                             }
                         }
                     }
                 }
             }
-            if !lits.is_empty() {
-                apply_in(view.styles_mut(), &lits);
+            if shaped {
+                apply_whole(view.styles_mut(), &whole);
             }
         }
         let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
-        for &kid in kids.get(range).unwrap_or(&[]) {
-            if (kid as usize) < at {
-                // SAFETY: the caller's.
-                view = view.child(unsafe { self.made(kid as usize) });
+        let kids = kids.get(range).unwrap_or(&[]);
+        if !kids.is_empty() {
+            // Each child made in place in the view's own children: through
+            // `child`, the view (hundreds of bytes) would move in and out
+            // for each, and a child returned would move again as it's added.
+            let into = view.children_mut();
+            into.reserve_exact(kids.len());
+            for &kid in kids {
+                if (kid as usize) < at {
+                    // SAFETY: the caller's.
+                    unsafe { self.made_into(kid as usize, into) };
+                }
             }
         }
         view
@@ -1135,10 +1166,17 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         true => 0..0,
         false => raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize),
     };
-    for &kid in kids.get(range).unwrap_or(&[]) {
-        if (kid as usize) < at {
-            // SAFETY: the caller's.
-            view = view.child(unsafe { made::<COMPOSED>(tree, kid as usize) });
+    let kids_given = kids.get(range).unwrap_or(&[]);
+    if !kids_given.is_empty() {
+        // Added in place: through `child`, the view would move in and out
+        // for each.
+        let into = view.children_mut();
+        into.reserve_exact(kids_given.len());
+        for &kid in kids_given {
+            if (kid as usize) < at {
+                // SAFETY: the caller's.
+                into.push(unsafe { made::<COMPOSED>(tree, kid as usize) });
+            }
         }
     }
     // After its children: what wraps it (a tooltip) wraps it whole.
