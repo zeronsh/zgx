@@ -43,8 +43,9 @@ struct Owned {
     bindings: Vec<InputBinding>,
     resources: Vec<Box<dyn Any>>,
 }
-/// An editor's box size, style, shaper revision and content insets.
-type EditorGeometry = (Rect, Style, u64, Insets);
+/// An editor's box size, style, shaper revision and content insets, and the
+/// pixel scale its lines were measured at.
+type EditorGeometry = (Rect, Style, u64, Insets, f32);
 /// What an editor is bound to: a string, or a [`TextValue`] (which holds a
 /// long document once, shared with the editor, and which an edit updates
 /// without copying it). Either converts from its signal.
@@ -417,6 +418,16 @@ struct ScrollDrawn {
     view: f32,
     content: f32,
 }
+/// An editor's selection as its view styles it (CSS's `::selection` on a
+/// field: `View::selection_color`, `selection_text_color`,
+/// `selection_radius`): its highlight, its glyphs' colour (transparent:
+/// their own) and its corners, each `None` for the theme's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SelectionLook {
+    pub(crate) background: Option<Color>,
+    pub(crate) text: Option<Color>,
+    pub(crate) radius: Option<f32>,
+}
 /// What an editor shows while it is empty, whether focus selects all, and
 /// the value it is bound to (here, once, for its handle and handlers).
 struct EditorHint {
@@ -426,6 +437,9 @@ struct EditorHint {
     /// The caret's colour and width, if not the text's and the app's
     /// (`EditorHandle::set_caret_style`).
     caret: Cell<(Option<Color>, Option<f32>)>,
+    /// The selection's look where its view sets one, each part in place of
+    /// the theme's (`EditorHandle::set_selection_look`).
+    selection: Cell<SelectionLook>,
     select_on_focus: Cell<bool>,
     /// A text area: once its text holds a line break, it is laid out a line
     /// at a time at any length (`editor_lines`), so an edit shapes the line
@@ -444,6 +458,11 @@ struct EditorHint {
     secure: Cell<bool>,
     /// What kind of text it takes (`View::input_mode`).
     input_mode: Cell<crate::text_edit::InputMode>,
+    /// Whether its spelling is checked (`View::spellcheck`, as last read)
+    /// and whether it is corrected (`View::autocorrect`): an input method is
+    /// told it may check and correct it too (`EditorHandle::spelling_checked`).
+    spellchecked: Cell<bool>,
+    corrected: Cell<bool>,
     /// Misspelled words (`View::spellcheck`), as byte ranges: marked with a
     /// dotted line. Usually none.
     misspelled: RefCell<Vec<std::ops::Range<usize>>>,
@@ -803,12 +822,15 @@ impl EditorHint {
             scrolled,
             placeholder: RefCell::default(),
             caret: Cell::default(),
+            selection: Cell::default(),
             select_on_focus: Cell::default(),
             lines,
             contain: Cell::default(),
             no_drop_caret: Cell::default(),
             secure: Cell::default(),
             input_mode: Cell::default(),
+            spellchecked: Cell::default(),
+            corrected: Cell::default(),
             misspelled: RefCell::default(),
             respell: RefCell::default(),
             clause: Cell::default(),
@@ -1691,6 +1713,19 @@ impl EditorHandle {
             recheck();
         }
     }
+    /// Whether its spelling is checked or corrected as it is typed
+    /// (`View::spellcheck`, `View::autocorrect`): what a Wayland input method
+    /// is told (text-input-v3's spellcheck hint, as Chrome's text fields say).
+    #[doc(hidden)]
+    pub fn spelling_checked(&self) -> bool {
+        self.hint.spellchecked.get() || self.hint.corrected.get()
+    }
+    pub(crate) fn set_spellchecked(&self, on: bool) {
+        self.hint.spellchecked.set(on);
+    }
+    pub(crate) fn set_corrected(&self, on: bool) {
+        self.hint.corrected.set(on);
+    }
     pub(crate) fn set_spell_recheck(&self, recheck: Rc<dyn Fn()>) {
         *self.hint.respell.borrow_mut() = Some(recheck);
     }
@@ -1720,7 +1755,11 @@ impl EditorHandle {
     /// that character's place, so carets and selections work), and copying
     /// or cutting it gives nothing.
     pub fn set_secure(&self, secure: bool) {
-        self.hint.secure.set(secure);
+        // Shown again and told again: masked or not, and to assistive
+        // technology as a password field or not.
+        if self.hint.secure.replace(secure) != secure {
+            self.refresh();
+        }
     }
     /// What kind of text it takes, as HTML's `inputmode` says it: a hint
     /// to the platform's input (Windows' touch keyboard and input scope, a
@@ -2124,6 +2163,12 @@ impl EditorHandle {
             self.refresh();
         }
     }
+    /// The selection's look, as its view styles it (`SelectionLook`).
+    pub(crate) fn set_selection_look(&self, look: SelectionLook) {
+        if self.hint.selection.replace(look) != look {
+            self.refresh();
+        }
+    }
     /// The theme changed: ask the highlighter for its colours anew, the
     /// lines otherwise as they were (`rehighlight` asks for what they leave
     /// the next too).
@@ -2459,14 +2504,16 @@ impl EditorHandle {
         let style = scene.style(self.node);
         let shaper = scene.text_shaper_revision();
         let insets = scene.content_insets(self.node);
+        let scale = scene.pixel_scale();
         let changed = self.geometry.borrow().as_ref().is_none_or(
-            |(prev_rect, prev_style, prev_shaper, prev_insets)| {
+            |(prev_rect, prev_style, prev_shaper, prev_insets, prev_scale)| {
                 resized(
                     (prev_rect.width, prev_rect.height),
                     (bounds.width, bounds.height),
                 ) || *prev_style != style
                     || *prev_shaper != shaper
                     || *prev_insets != insets
+                    || *prev_scale != scale
             },
         );
         drop(scene);
@@ -2958,9 +3005,58 @@ fn memchr_count(byte: u8, bytes: &[u8]) -> usize {
     bytes.iter().filter(|&&b| b == byte).count()
 }
 
+/// A focused field's caret bar at (`cx`, `cy`) in its text, `width` wide:
+/// centred on its place, as Blink's (`caret_left -= caret_width / 2`), no
+/// further back than the line's start, on a whole device pixel of the
+/// line's box (`ClampAndRound`): the text's own, plus how far an aligned
+/// line lies into the field (its lead, a negative `scroll`), as Blink's
+/// line offset is in the caret's rect before it rounds (a right-to-left
+/// field's caret a device pixel from the text's start at 2x and 1.25x
+/// otherwise). A gap's bar as it is placed; within the field's `inner`
+/// width (Blink's clamp: a right-aligned line's start keeps its bar inside),
+/// moved by its `scroll` unless it wraps; then on whole device pixels where it
+/// lies, as Blink's caret rect is (placed by its translation, which paint
+/// adds unsnapped). Out of line: one field a window has focused, so every
+/// other's draw runs none of it.
+#[cold]
+#[inline(never)]
+fn place_caret(
+    scene: &Scene,
+    caret: NodeId,
+    (cx, cy): (f32, f32),
+    width: f32,
+    gap: bool,
+    (inner, wraps): (f32, bool),
+    scroll: (f32, f32),
+) -> Transform {
+    let lead = match wraps {
+        true => 0.,
+        false => (-scroll.0).max(0.),
+    };
+    let left = match gap {
+        true => cx,
+        // Rounded, then no further back than the line's start.
+        false => {
+            crate::scene::device_pixel(cx - width / 2. + lead, scene.pixel_scale()).max(0.) - lead
+        }
+    };
+    let at = Transform {
+        x: match wraps {
+            true => left,
+            false => left - scroll.0,
+        }
+        .min((inner - width).max(0.)),
+        y: cy - scroll.1,
+    };
+    scene.translation_on_pixels(caret, at)
+}
+
 /// An editor's text style as its text shows: `Start` is its right when the
 /// editor runs right to left. Its inner nodes lay out left to right (they
 /// are placed from this layout), so the scene doesn't resolve it for them.
+/// A normal line is the scene's at its pixel scale (`LineHeight::normal_at`),
+/// as its text node's is: the caret and the line's centre in a field are
+/// placed from this layout.
 fn editor_font<'a>(
     scene: &Scene,
     node: NodeId,
@@ -2968,16 +3064,33 @@ fn editor_font<'a>(
 ) -> std::borrow::Cow<'a, FontStyle> {
     use crate::text_layout::TextAlign;
     let rtl = || scene.contains(node) && scene.direction(node) == crate::scene::Direction::Rtl;
+    let scale = scene.pixel_scale();
     let align = match font.align {
         TextAlign::Start if rtl() => TextAlign::Right,
         TextAlign::End if rtl() => TextAlign::Left,
         TextAlign::End => TextAlign::Right,
-        _ => return std::borrow::Cow::Borrowed(font),
+        // A normal line at 1x (or no scale) is the font's own.
+        _ if !(font.line_height.is_normal() && scale > 0. && scale != 1.) => {
+            return std::borrow::Cow::Borrowed(font);
+        }
+        align => align,
     };
-    std::borrow::Cow::Owned(FontStyle {
+    std::borrow::Cow::Owned(editor_font_as(font, align, scale))
+}
+/// `font` aligned to `align`, a normal line at `scale` (`editor_font`): out
+/// of line, as most editors' fonts are their own.
+#[cold]
+#[inline(never)]
+fn editor_font_as(font: &FontStyle, align: crate::text_layout::TextAlign, scale: f32) -> FontStyle {
+    FontStyle {
         align,
+        line_height: if font.line_height.is_normal() {
+            crate::text_layout::LineHeight::normal_at(scale)
+        } else {
+            font.line_height
+        },
         ..font.clone()
-    })
+    }
 }
 
 /// A long text's layout by its lines, the editor's last if the text is the
@@ -4072,12 +4185,17 @@ impl Ui {
     /// Append a line of text under `parent`, in the theme's text colour and
     /// size, which assistive technology reads as a label.
     pub fn label(&mut self, parent: NodeId, text: impl Into<String>, style: Style) -> NodeId {
-        let text = text.into();
+        self.label_text(parent, text.into().into(), style)
+    }
+    /// [`Ui::label`] of text as a node holds it.
+    #[doc(hidden)]
+    pub fn label_text(&mut self, parent: NodeId, text: crate::TextStr, style: Style) -> NodeId {
         let theme = self.theme_scope();
         let n = self.scene.borrow_mut().append(
             parent,
             NodeKind::Text {
-                text: text.as_str().into(),
+                // One text for both: its scene entry and its name.
+                text: text.clone(),
                 color: theme.color_untracked(tok::TEXT_PRIMARY),
                 font_size: theme.number_untracked(tok::FONT_SIZE_MD),
             },
@@ -4085,7 +4203,7 @@ impl Ui {
         );
         self.semantics
             .borrow_mut()
-            .set(n, SemanticNode::new(Role::Label, text));
+            .set(n, SemanticNode::of_text(Role::Label, text));
         self.storage.owned.borrow_mut().entry(n).or_default();
         n
     }
@@ -4096,8 +4214,9 @@ impl Ui {
         let a = self.semantics.clone();
         self.bind(n, move || {
             value.with(|v| {
-                scene.borrow_mut().set_text(n, v.as_str());
-                a.borrow_mut().set_label(n, v);
+                let text = crate::TextStr::from(v.as_str());
+                scene.borrow_mut().set_text_str(n, text.clone());
+                a.borrow_mut().set_label_text(n, text);
             });
         });
         n
@@ -6109,9 +6228,9 @@ impl Ui {
             found
         };
         let semantics = self.semantics.borrow();
-        let (role, label) = semantics
-            .get(focused)
-            .map_or((None, String::new()), |s| (Some(s.role), s.label.clone()));
+        let (role, label) = semantics.get(focused).map_or((None, String::new()), |s| {
+            (Some(s.role), s.label.as_str().to_owned())
+        });
         Some(FocusTrail {
             role,
             label,
@@ -7946,25 +8065,6 @@ impl Ui {
         let scroll = Rc::new(RefCell::new((0f32, 0f32)));
         // Carries the selection's highlight, made when one first shows.
         let selection_node: Rc<Cell<Option<NodeId>>> = Rc::new(Cell::new(None));
-        // A selection showing when the theme (or the system's accent)
-        // changes takes the new look, as one drawn after it would.
-        {
-            let (node, scene, theme) = (selection_node.clone(), self.scene.clone(), theme.clone());
-            self.bind_marked(root, true, move || {
-                let color = theme.color(tok::SELECTION);
-                let mut s = scene.borrow_mut();
-                if let Some(id) = node.get()
-                    && let Some(shown) = s.text_highlight(id).cloned()
-                {
-                    let look = crate::scene::TextHighlight {
-                        color,
-                        radius: theme.number_untracked(tok::SELECTION_RADIUS).max(0.),
-                        ..shown
-                    };
-                    s.set_text_highlight(id, Some(look));
-                }
-            });
-        }
         self.semantics.borrow_mut().set(
             root,
             SemanticNode::new(
@@ -8026,6 +8126,31 @@ impl Ui {
         let wheel_hint = hint.clone();
         hint.composition_layer.set(Some(preedit_layer));
         let draw_hint = hint.clone();
+        // A selection showing when the theme (or the system's accent)
+        // changes takes the new look, as one drawn after it would; what its
+        // view sets stays.
+        {
+            let (node, scene, theme) = (selection_node.clone(), self.scene.clone(), theme.clone());
+            let hint = hint.clone();
+            self.bind_marked(root, true, move || {
+                let color = theme.color(tok::SELECTION);
+                let own = hint.selection.get();
+                let mut s = scene.borrow_mut();
+                if let Some(id) = node.get()
+                    && let Some(shown) = s.text_highlight(id).cloned()
+                {
+                    let look = crate::scene::TextHighlight {
+                        color: own.background.unwrap_or(color),
+                        radius: own
+                            .radius
+                            .unwrap_or_else(|| theme.number_untracked(tok::SELECTION_RADIUS))
+                            .max(0.),
+                        ..shown
+                    };
+                    s.set_text_highlight(id, Some(look));
+                }
+            });
+        }
         let reveal_caret = hint.clone();
         // Its text's line count and its semantic value, by the revision of
         // the text they are for.
@@ -8090,6 +8215,7 @@ impl Ui {
                 root_style.clone(),
                 s.text_shaper_revision(),
                 s.content_insets(root),
+                s.pixel_scale(),
             ));
             let padding = if styled {
                 s.content_insets(root)
@@ -8238,7 +8364,7 @@ impl Ui {
             // Selection and policy changes retain the same immutable paint text.
             let paint_text = match s.kind(text) {
                 NodeKind::Text { text, .. } if text.as_ref() == shown_text => text.clone(),
-                _ => std::sync::Arc::from(shown_text),
+                _ => crate::TextStr::from(shown_text),
             };
             s.set_kind(
                 text,
@@ -8372,14 +8498,16 @@ impl Ui {
             // Unwrapped text aligned right (right to left, by default) or
             // centred lies that far into the field while it is narrower:
             // as a scroll before its start, so the caret, selection and
-            // pointer, all placed from the layout, follow it.
+            // pointer, all placed from the layout, follow it. Its end meets
+            // the padding, as Blink's line (no caret's room kept there: an
+            // input's text aligns as a div's does).
             let factor = match font.align {
                 _ if draw_wrap.get() => 0.,
                 crate::text_layout::TextAlign::Right => 1.,
                 crate::text_layout::TextAlign::Center => 0.5,
                 _ => 0.,
             };
-            let lead = (inner_width - 1. - tw).max(0.) * factor;
+            let lead = (inner_width - tw).max(0.) * factor;
             scroll.0 = if lead > 0. {
                 -lead
             } else {
@@ -8413,7 +8541,7 @@ impl Ui {
             // aligns in as the layout does; its placeholder, the field's.
             let aligned_placeholder = factor > 0. && shown.is_some();
             let unwrapped = if aligned_placeholder {
-                (inner_width - 1.).max(1.)
+                inner_width.max(1.)
             } else if factor > 0. {
                 tw + 0.01
             } else {
@@ -8522,7 +8650,7 @@ impl Ui {
                                 s.append(
                                     layer,
                                     NodeKind::Text {
-                                        text: std::sync::Arc::from(""),
+                                        text: crate::TextStr::empty(),
                                         color,
                                         font_size: size,
                                     },
@@ -8564,7 +8692,7 @@ impl Ui {
                                         s.set_kind(
                                             *id,
                                             NodeKind::Text {
-                                                text: line.to_arc(),
+                                                text: line.to_arc().into(),
                                                 color,
                                                 font_size: size,
                                             },
@@ -8622,9 +8750,21 @@ impl Ui {
                 }
                 drop(pool);
             }
-            s.set_transform(
-                caret,
-                Transform {
+            // Only a focused field shows a caret (`caret_shown`), and focus
+            // draws again: its bar is placed as Blink's (`place_caret`), every
+            // other field's where it was.
+            let focused = *focus.borrow();
+            let placed = match focused {
+                true => place_caret(
+                    &s,
+                    caret,
+                    (cx, cy),
+                    caret_width,
+                    gap_at.is_some(),
+                    (inner_width, draw_wrap.get()),
+                    *scroll,
+                ),
+                false => Transform {
                     x: if draw_wrap.get() {
                         cx.min((inner_width - caret_width).max(0.))
                     } else {
@@ -8632,12 +8772,16 @@ impl Ui {
                     },
                     y: cy - scroll.1,
                 },
-            );
+            };
+            s.set_transform(caret, placed);
             let mut effects = s.effects(caret);
-            // Read-only text shows a selection but no caret.
+            // Read-only text shows a selection but no caret, and a selection
+            // shows no caret beside it, as AppKit's (`shouldDrawInsertionPoint`),
+            // GTK's and Chrome's don't: Windows' edit controls keep theirs.
             // Untracked: a window's activity changing shows or hides the
             // caret itself (`caret_blink::window_active_changed`), no draw.
-            let caret_shown = *focus.borrow()
+            let caret_shown = focused
+                && (cfg!(windows) || selection.range().is_empty())
                 && !caret_clipped
                 && draw_window
                     .upgrade()
@@ -8664,11 +8808,9 @@ impl Ui {
             // focus), as AppKit's do: the selection is kept, and shows again when the
             // focus comes back. Read-only text gives its up on blur.
             let away = draw_window_blurred.get();
-            let held = away == AWAY_MENU
-                && !*focus.borrow()
-                && context_menu_holds(&draw_storage, root, true);
-            let shows_selection =
-                *focus.borrow() || away == AWAY_WINDOW || draw_read_only.get() || held;
+            let held =
+                away == AWAY_MENU && !focused && context_menu_holds(&draw_storage, root, true);
+            let shows_selection = focused || away == AWAY_WINDOW || draw_read_only.get() || held;
             // With a line more each way, so the lines in view know what they
             // meet: a selection running on past the edge is not rounded off.
             let rects: Vec<_> =
@@ -8682,6 +8824,8 @@ impl Ui {
                         .into_iter()
                         .filter_map(|r| {
                             let y = r.y - scroll.1;
+                            // (Its edges land on device pixels as it is drawn:
+                            // `TextHighlight::device_rects`.)
                             (y + r.height > -line_height && y < inner_height + line_height)
                                 .then_some((r.x - scroll.0, y, r.width, r.height))
                         })
@@ -9114,19 +9258,26 @@ impl Ui {
                 let mut style = fixed(inner_width, inner_height);
                 style.padding = 1.;
                 s.set_style(id, style);
+                // Its view's look, else the theme's.
+                let own = draw_hint.selection.get();
                 let highlight = crate::scene::TextHighlight {
                     // In the back while a menu has the focus.
-                    color: theme.color_untracked(if held {
-                        tok::SELECTION_INACTIVE
-                    } else {
-                        tok::SELECTION
+                    color: own.background.unwrap_or_else(|| {
+                        theme.color_untracked(if held {
+                            tok::SELECTION_INACTIVE
+                        } else {
+                            tok::SELECTION
+                        })
                     }),
                     rects: rects
                         .into_iter()
                         .map(|(x, y, w, h)| Rect::new(x, y, w, h))
                         .collect(),
-                    text_color: None,
-                    radius: theme.number_untracked(tok::SELECTION_RADIUS).max(0.),
+                    text_color: own.text,
+                    radius: own
+                        .radius
+                        .unwrap_or_else(|| theme.number_untracked(tok::SELECTION_RADIUS))
+                        .max(0.),
                 };
                 s.set_text_highlight(id, Some(highlight));
             }
@@ -9182,7 +9333,7 @@ impl Ui {
                 numbers.push(s.append(
                     gutter,
                     NodeKind::Text {
-                        text: std::sync::Arc::from(""),
+                        text: crate::TextStr::empty(),
                         color,
                         font_size: size,
                     },
@@ -9218,7 +9369,7 @@ impl Ui {
                     s.set_kind(
                         *id,
                         NodeKind::Text {
-                            text: std::sync::Arc::from(label),
+                            text: crate::TextStr::from(label),
                             color,
                             font_size: size,
                         },
@@ -9389,6 +9540,13 @@ impl Ui {
                     draw_read_only.get(),
                 );
             } else {
+                // No longer a password's.
+                if draw_semantic_revision
+                    .get()
+                    .is_some_and(|(_, secure)| secure)
+                {
+                    semantics.set_secure(root, false);
+                }
                 match e.long_text() {
                     // A long text shared, not copied.
                     Some(text) => semantics.update_long_text_input(
@@ -10247,7 +10405,7 @@ impl Ui {
                 }
                 InputEvent::PointerMove { x, y } if gesture.text_press.get().is_some() => {
                     let (px, py, _) = gesture.text_press.get().unwrap();
-                    if (x - px).hypot(y - py) > cx.drag_threshold() {
+                    if crate::input::past_drag_threshold(x - px, y - py, cx.drag_threshold()) {
                         gesture.text_press.set(None);
                         let edit = editor.borrow();
                         let range = edit.selection().range();
@@ -11698,7 +11856,7 @@ fn paint_line_marks(
                 s.set_kind(
                     id,
                     NodeKind::Text {
-                        text: label.clone(),
+                        text: label.clone().into(),
                         color: *label_color,
                         font_size: *label_size,
                     },
@@ -11912,7 +12070,7 @@ fn place_lines_in_room(
             s.append(
                 parent,
                 NodeKind::Text {
-                    text: std::sync::Arc::from(""),
+                    text: crate::TextStr::empty(),
                     color,
                     font_size: size,
                 },
@@ -11949,7 +12107,7 @@ fn place_lines_in_room(
                     s.set_kind(
                         *id,
                         NodeKind::Text {
-                            text: line.to_arc(),
+                            text: line.to_arc().into(),
                             color,
                             font_size: size,
                         },
@@ -12350,6 +12508,7 @@ fn secure_semantics(
 ) {
     let bullets = |at: usize| e.slice(0..at.min(e.len())).chars().count() * '\u{2022}'.len_utf8();
     let told = (bullets(anchor), bullets(focus));
+    semantics.set_secure(root, true);
     if revision.get() == Some((e.revision(), true)) {
         semantics.update_text_selection(root, told, read_only);
     } else {

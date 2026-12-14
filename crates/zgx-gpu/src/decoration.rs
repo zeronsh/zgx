@@ -4,9 +4,9 @@ use std::sync::Arc;
 use zgx::{
     canvas::*,
     decoration::{
-        Background, BackgroundBox, BackgroundLayer, BackgroundLayers, BackgroundSize, BorderImage,
-        BorderStyle, CornerCurve, Corners, EdgeRepeat, ImageWidth, LayerLength, LayerOffset,
-        LayerPaint, Repeat, SliceLength,
+        Background, BackgroundAttachment, BackgroundBox, BackgroundLayer, BackgroundLayers,
+        BackgroundSize, BorderImage, BorderStyle, CornerCurve, Corners, EdgeRepeat, ImageWidth,
+        LayerLength, LayerOffset, LayerPaint, Repeat, SliceLength,
     },
     scene::{Color, Insets, QuadStyle, Rect},
 };
@@ -327,6 +327,36 @@ fn resampled(
     let raster = crate::canvas::rasterize(&drawn, width, height, scale)?;
     Ok(Some(Arc::new(raster)))
 }
+/// `piece` drawn `width` by `height` points at the top left of a tile
+/// `period` (its copy and the space after it) at `scale`: the tile on whole
+/// device pixels, the piece stretched with it, as Skia rasterizes the tile of
+/// Chrome's spaced pattern (a picture shader's) before repeating it. `None`
+/// if too large.
+fn spaced(
+    piece: &Arc<zgx::image::ImageData>,
+    (width, height): (f32, f32),
+    period: (f32, f32),
+    scale: f32,
+) -> Result<Option<Arc<zgx::image::ImageData>>, GpuError> {
+    let whole = |side: f32| (side * scale - 1e-3).ceil().max(1.);
+    let pixels = (whole(period.0), whole(period.1));
+    if !scale.is_finite()
+        || scale <= 0.
+        || !(pixels.0 * pixels.1).is_finite()
+        || pixels.0 * pixels.1 > BORDER_IMAGE_PIXELS
+        || !(width > 0. && height > 0.)
+    {
+        return Ok(None);
+    }
+    // How far the whole pixels stretch the tile, and the piece with it.
+    let (kx, ky) = (pixels.0 / (period.0 * scale), pixels.1 / (period.1 * scale));
+    let (w, h) = (pixels.0 / scale, pixels.1 / scale);
+    let mut drawn = Canvas::new();
+    let copy = Rect::new(0., 0., width * kx, height * ky);
+    drawn.image(piece.clone(), copy, zgx::style::ObjectFit::Fill, 0., 1.);
+    let raster = crate::canvas::rasterize(&drawn, w, h, scale)?;
+    Ok(Some(Arc::new(raster)))
+}
 /// Where tiles `size` long lie along `(start, room)` as `repeat` fills it,
 /// and their length: one stretched over it, tiles out from one in its
 /// middle, a whole number stretched to fit, or as many as fit whole with
@@ -400,7 +430,11 @@ fn border_imaged(
             let mut drawn = Canvas::new();
             let whole = Rect::new(0., 0., width, height);
             drawn.fill(Path::rectangle(whole), spanning(whole, *angle, stops)?);
-            let raster = crate::canvas::rasterize(&drawn, width, height, unit)?;
+            // An image of its own, dithered from its top left (as Chrome
+            // rasterizes it), whatever the box's raster is placed at.
+            let raster = crate::canvas::placed_at((0, 0), || {
+                crate::canvas::rasterize(&drawn, width, height, unit)
+            })?;
             (Arc::new(raster), unit)
         }
     };
@@ -511,8 +545,8 @@ fn border_imaged(
             }
             // Repeated or rounded, a copy is drawn at its size first and
             // that copied, as Chrome's is: copies meet edge to edge, not
-            // blended into the next one's first pixels. (Spaced ones stand
-            // apart: each is drawn itself.)
+            // blended into the next one's first pixels. (Spaced ones are
+            // drawn with their space, below.)
             let tiled = (repeat_x != EdgeRepeat::Stretch || repeat_y != EdgeRepeat::Stretch)
                 && repeat_x != EdgeRepeat::Space
                 && repeat_y != EdgeRepeat::Space;
@@ -536,6 +570,23 @@ fn border_imaged(
                 );
                 continue;
             }
+            // Spaced, a copy and the space after it are one tile, drawn on
+            // whole device pixels and that copied, as Chrome's spaced
+            // pattern is: its copies filtered twice, as Chrome's are.
+            let period = |repeat: EdgeRepeat, at: &[f32], size: f32| match (repeat, at) {
+                (EdgeRepeat::Space, [first, next, ..]) => (*first, next - first, true),
+                (EdgeRepeat::Space, _) => (at[0], size, false),
+                _ => (at[0], size, repeats(repeat)),
+            };
+            if let Some(scale) = scale {
+                let (x, w, across) = period(repeat_x, &columns, tile_w);
+                let (y, h, down) = period(repeat_y, &rows, tile_h);
+                if let Some(tile) = spaced(&piece, (tile_w, tile_h), (w, h), scale)? {
+                    let at = Rect::new(x, y, w, h);
+                    canvas.image_pattern(tile, at, (across, down), dest, 1.);
+                    continue;
+                }
+            }
             if columns.len() * rows.len() > MOST_TILES {
                 continue;
             }
@@ -556,13 +607,16 @@ fn border_imaged(
 /// box, then each layer from the last up (the first lies on top), each laid
 /// over its origin box in tiles repeated out to its clip box, cut to that
 /// box with the outer corners less the inset (as a border's inner edge); a
-/// tile laid once on a whole device pixel at `scale`, if known.
+/// tile laid once on a whole device pixel at `scale`, if known. A layer laid
+/// over the window or the box's scroll content (`BackgroundAttachment`'s
+/// `Fixed`, `Local`) is laid over `attached`'s, if known (CSS's: its origin
+/// box is the viewport, or what scrolls), and cut to its clip box as any.
 fn laid(
     canvas: &mut Canvas,
     layers: &BackgroundLayers,
     style: &QuadStyle,
     (width, height): (f32, f32),
-    scale: Option<f32>,
+    (scale, attached): (Option<f32>, Option<Attached>),
     radius: [(f32, f32); 4],
     shape: &dyn Fn(Rect, [(f32, f32); 4]) -> Path,
 ) -> Result<(), GpuError> {
@@ -586,9 +640,53 @@ fn laid(
             ],
         )
     };
-    canvas.fill(cut(boxed(layers.clip)), Brush::Solid(style.fill));
+    // A layer laid over what a box scrolls is painted with it, inside the
+    // box's padding (Chrome paints it in the scrolled contents): none under
+    // its border. So is the colour under it, if the last is.
+    let scrolls = attached.is_some_and(|attached| attached.content.is_some());
+    let cut_to = |which: BackgroundBox, attachment| match (which, attachment) {
+        (BackgroundBox::Border, BackgroundAttachment::Local) if scrolls => padding_box,
+        (which, _) => boxed(which),
+    };
+    let last = layers.layers.last().map(|layer| layer.attachment);
+    canvas.fill(
+        cut(cut_to(layers.clip, last.unwrap_or_default())),
+        Brush::Solid(style.fill),
+    );
     for layer in layers.layers.iter().rev() {
-        let (clip_box, area) = (boxed(layer.clip), boxed(layer.origin));
+        let area = match (layer.attachment, attached, &layer.paint) {
+            // An image's tiles on the window's device pixels, as Chrome
+            // lays them (a gradient's run on from where the window is).
+            (BackgroundAttachment::Fixed, Some(Attached { window, .. }), LayerPaint::Image(_)) => {
+                Rect::new(
+                    on_pixel(window.x, scale),
+                    on_pixel(window.y, scale),
+                    window.width,
+                    window.height,
+                )
+            }
+            (BackgroundAttachment::Fixed, Some(Attached { window, .. }), _) => window,
+            // Its origin box round what scrolls, as far out from it as from
+            // the box's content.
+            (
+                BackgroundAttachment::Local,
+                Some(Attached {
+                    content: Some(content),
+                    ..
+                }),
+                _,
+            ) => {
+                let (origin, inner) = (boxed(layer.origin), boxed(BackgroundBox::Content));
+                Rect::new(
+                    content.x - (inner.x - origin.x),
+                    content.y - (inner.y - origin.y),
+                    content.width + origin.width - inner.width,
+                    content.height + origin.height - inner.height,
+                )
+            }
+            _ => boxed(layer.origin),
+        };
+        let clip_box = cut_to(layer.clip, layer.attachment);
         let clip = cut(clip_box);
         let own = match &layer.paint {
             LayerPaint::Linear { angle, .. } if !angle.is_finite() => {
@@ -716,14 +814,72 @@ fn laid(
     }
     Ok(())
 }
+/// Where Chrome's gradient dither (`canvas::dither`) starts over `style`'s
+/// box `width` by `height`, in points from its top left, where it isn't the
+/// page's: the pattern is the device's pixels in the surface Chrome
+/// rasterizes into. A gradient laid in repeated tiles is rasterized a tile
+/// alone (Blink's pattern of a recorded tile), from the top left of its
+/// first; a rounded box whose border lets its background show at the edge
+/// paints its background in a layer cut to the box (Blink's
+/// `kBackgroundBleedClipLayer`), from the box's.
+pub(crate) fn dither_origin(style: &QuadStyle, width: f32, height: f32) -> Option<(f32, f32)> {
+    let detail = style.decoration.as_ref()?;
+    let background = detail.background.as_ref()?;
+    if let Background::Layers(layers) = background {
+        let whole = Rect::new(0., 0., width, height);
+        let padding_box = inset(whole, style.layout_border());
+        let boxed = |which: BackgroundBox| match which {
+            BackgroundBox::Border => whole,
+            BackgroundBox::Padding => padding_box,
+            BackgroundBox::Content => inset(padding_box, layers.padding),
+        };
+        for layer in &layers.layers {
+            if !matches!(layer.paint, LayerPaint::Linear { .. }) {
+                continue;
+            }
+            let (clip, area) = (boxed(layer.clip), boxed(layer.origin));
+            let Some((w, h)) = tile_size(layer, None, area) else {
+                continue;
+            };
+            let x = tile_placed(w, (area.x, area.width), layer.position.x);
+            let y = tile_placed(h, (area.y, area.height), layer.position.y);
+            let covers = |repeat: Repeat, at: f32, size: f32, (from, to): (f32, f32)| {
+                repeat == Repeat::NoRepeat || (at <= from && at + size >= to)
+            };
+            if !covers(layer.repeat.x, x, w, (clip.x, clip.x + clip.width))
+                || !covers(layer.repeat.y, y, h, (clip.y, clip.y + clip.height))
+            {
+                return Some((x, y));
+            }
+        }
+    }
+    let corners = detail.corners.unwrap_or(Corners::all(style.radius));
+    let rounded = [
+        corners.top_left,
+        corners.top_right,
+        corners.bottom_right,
+        corners.bottom_left,
+    ]
+    .iter()
+    .any(|r| *r > 0.);
+    let border = detail
+        .border_widths
+        .unwrap_or(Insets::all(style.border_width));
+    let bordered = [border.left, border.top, border.right, border.bottom]
+        .iter()
+        .any(|w| *w > 0.)
+        && style.border_color.3 > 0;
+    let hides_edge = style.border_color.3 == 255 && detail.border_style == BorderStyle::Solid;
+    (rounded && bordered && !hides_edge).then_some((0., 0.))
+}
 /// A box's detailed decoration (`style.decoration`) as canvas commands, at
 /// `width` by `height`: what rasterizes when it can't draw analytically.
 /// CSS's dashes and dots fall as on a 1x screen (`canvas_at`).
 pub fn canvas(style: &QuadStyle, width: f32, height: f32) -> Result<Canvas, GpuError> {
-    canvas_on(style, CornerCurve::Circular, width, height, 1.)
+    canvas_on(style, CornerCurve::Circular, width, height, 1., None)
 }
 /// `canvas` for drawing at `scale` device pixels a point: a border's CSS
-/// dashes or dots (`BorderStyle::CSS_DASHED`, `BorderStyle::DOTTED`) laid
+/// dashes or dots (`BorderStyle::CssDashed`, `BorderStyle::DOTTED`) laid
 /// out in its device pixels, as Blink lays them.
 #[doc(hidden)]
 pub fn canvas_at(
@@ -732,15 +888,27 @@ pub fn canvas_at(
     height: f32,
     scale: f32,
 ) -> Result<Canvas, GpuError> {
-    canvas_on(style, CornerCurve::Circular, width, height, scale)
+    canvas_on(style, CornerCurve::Circular, width, height, scale, None)
 }
-/// `canvas_at`, its corners on `curve`.
+/// Where a box's layers laid over something other than the box are laid,
+/// from the box (in its points: its top left corner the origin): the
+/// window's box (`BackgroundAttachment::Fixed`) and its scroll content's,
+/// if it scrolls (`Local`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Attached {
+    pub window: Rect,
+    pub content: Option<Rect>,
+}
+/// `canvas_at`, its corners on `curve`, a layer laid over the window or the
+/// box's scroll content over `attached`'s (without it, over its origin box,
+/// as if it scrolled with the box).
 pub(crate) fn canvas_on(
     style: &QuadStyle,
     curve: CornerCurve,
     width: f32,
     height: f32,
     scale: f32,
+    attached: Option<Attached>,
 ) -> Result<Canvas, GpuError> {
     let Some(detail) = &style.decoration else {
         return Err(GpuError("missing detailed decoration".into()));
@@ -765,7 +933,65 @@ pub(crate) fn canvas_on(
         CornerCurve::Circular => rounded,
     };
     let outer = shape(Rect::new(0., 0., width, height), radius);
+    let borders = detail
+        .border_widths
+        .unwrap_or(Insets::all(style.border_width));
+    if ![borders.left, borders.top, borders.right, borders.bottom]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err(GpuError("nonfinite border width".into()));
+    }
+    let left = borders.left.clamp(0., width);
+    let right = borders.right.clamp(0., width - left);
+    let top = borders.top.clamp(0., height);
+    let bottom = borders.bottom.clamp(0., height - top);
+    let maximum = left.max(right).max(top).max(bottom);
+    let border_image = match &detail.background {
+        Some(Background::Layers(layers)) => layers.border_image.as_ref(),
+        _ => None,
+    };
+    let whole = Rect::new(0., 0., width, height);
+    let frame = (whole, radius);
+    let widths = [top, right, bottom, left];
+    let border_style = detail.border_style;
+    // A rounded box's background and border, their edge cut once, as Blink
+    // paints them (`ComputeBleedAvoidance`): under an opaque border all
+    // round, the background shrunk by half the border (a sixth of a
+    // double's), so none of it shows past the border's edge; under any
+    // other, the two drawn as one group cut by the box's edge, the
+    // background over all the box and the border out past it.
+    let rounded = radius.iter().any(|&(x, y)| x > 0. || y > 0.);
+    let bordered = border_image.is_none() && maximum > 0. && style.border_color.3 > 0;
+    let obscures = style.border_color.3 == 255
+        && widths.iter().all(|&w| w > 0.)
+        && !matches!(border_style, BorderStyle::Dashed { .. });
+    let shrunk = (rounded && bordered && obscures)
+        .then(|| {
+            let part = match border_style {
+                BorderStyle::Double => 1. / 6.,
+                _ => 0.5,
+            };
+            inset_shape(shape, frame, widths.map(|w| w * part))
+        })
+        .flatten();
+    let grouped = rounded && bordered && !obscures;
+    let past = Path::rectangle(Rect::new(-2., -2., width + 4., height + 4.));
+    // The background's border box: past the box in a group, else shrunk
+    // or the box's own.
+    let border_box = match (grouped, &shrunk) {
+        (true, _) => &past,
+        (false, Some(shrunk)) => shrunk,
+        (false, None) => &outer,
+    };
+    let cut = |rect: Rect, radii: [(f32, f32); 4]| match rect == whole {
+        true => border_box.clone(),
+        false => shape(rect, radii),
+    };
     let mut canvas = Canvas::new();
+    if grouped {
+        canvas.group(outer.clone(), FillRule::Winding);
+    }
     let background = match &detail.background {
         None => Brush::Solid(style.fill),
         Some(Background::Brush(brush)) => brush.clone(),
@@ -790,34 +1016,16 @@ pub(crate) fn canvas_on(
                 layers,
                 style,
                 (width, height),
-                Some(scale),
+                (Some(scale), attached),
                 radius,
-                &shape,
+                &cut,
             )?;
             Brush::Solid(Color(0, 0, 0, 0))
         }
     };
     if !matches!(detail.background, Some(Background::Layers(_))) {
-        canvas.fill(outer.clone(), background);
+        canvas.fill(border_box.clone(), background);
     }
-    let borders = detail
-        .border_widths
-        .unwrap_or(Insets::all(style.border_width));
-    if ![borders.left, borders.top, borders.right, borders.bottom]
-        .iter()
-        .all(|v| v.is_finite())
-    {
-        return Err(GpuError("nonfinite border width".into()));
-    }
-    let left = borders.left.clamp(0., width);
-    let right = borders.right.clamp(0., width - left);
-    let top = borders.top.clamp(0., height);
-    let bottom = borders.bottom.clamp(0., height - top);
-    let maximum = left.max(right).max(top).max(bottom);
-    let border_image = match &detail.background {
-        Some(Background::Layers(layers)) => layers.border_image.as_ref(),
-        _ => None,
-    };
     if let Some(image) = border_image {
         border_imaged(
             &mut canvas,
@@ -826,36 +1034,17 @@ pub(crate) fn canvas_on(
             (width, height),
             Some(scale),
         )?;
-    } else if maximum > 0. && style.border_color.3 > 0 {
+    } else if bordered {
         let mut ring = Path::builder();
-        ring.append(&outer);
-        let inner = Rect::new(
-            left,
-            top,
-            (width - left - right).max(0.),
-            (height - top - bottom).max(0.),
-        );
-        if inner.width > 0. && inner.height > 0. {
-            ring.append(&shape(
-                inner,
-                [
-                    ((radius[0].0 - left).max(0.), (radius[0].1 - top).max(0.)),
-                    ((radius[1].0 - right).max(0.), (radius[1].1 - top).max(0.)),
-                    (
-                        (radius[2].0 - right).max(0.),
-                        (radius[2].1 - bottom).max(0.),
-                    ),
-                    ((radius[3].0 - left).max(0.), (radius[3].1 - bottom).max(0.)),
-                ],
-            ));
+        ring.append(if grouped { &past } else { &outer });
+        if let Some(inner) = inset_shape(shape, frame, widths) {
+            ring.append(&inner);
         }
         let ring = ring.build().unwrap();
-        let frame = (Rect::new(0., 0., width, height), radius);
-        let border_style = detail.border_style;
         // CSS's dashes, or its dots, as Blink lays a border's out (as an
         // outline's, `css_line`), in device pixels.
         let css = match border_style {
-            style if style.is_css_dashed() => Some(false),
+            BorderStyle::CssDashed => Some(false),
             style => (style == BorderStyle::DOTTED).then_some(true),
         };
         match css {
@@ -881,6 +1070,9 @@ pub(crate) fn canvas_on(
             )?,
         }
     }
+    if grouped {
+        canvas.restore();
+    }
     Ok(canvas)
 }
 /// Whether `style` is one of CSS's `double`, `groove`, `ridge`, `inset` and
@@ -898,6 +1090,32 @@ fn relief(style: BorderStyle) -> bool {
 /// A box's outline at a rect with its corners' radii (`rounded`,
 /// `rounded_continuous`).
 type Shape = fn(Rect, [(f32, f32); 4]) -> Path;
+/// The box `outer` (its corners `radius`), drawn by `shape`, `by` (top,
+/// right, bottom, left) in from its edges, its corners as much less round:
+/// none where nothing is left.
+fn inset_shape(
+    shape: Shape,
+    (outer, radius): (Rect, [(f32, f32); 4]),
+    [t, r, b, l]: [f32; 4],
+) -> Option<Path> {
+    let rect = Rect::new(
+        outer.x + l,
+        outer.y + t,
+        (outer.width - l - r).max(0.),
+        (outer.height - t - b).max(0.),
+    );
+    (rect.width > 0. && rect.height > 0.).then(|| {
+        shape(
+            rect,
+            [
+                ((radius[0].0 - l).max(0.), (radius[0].1 - t).max(0.)),
+                ((radius[1].0 - r).max(0.), (radius[1].1 - t).max(0.)),
+                ((radius[2].0 - r).max(0.), (radius[2].1 - b).max(0.)),
+                ((radius[3].0 - l).max(0.), (radius[3].1 - b).max(0.)),
+            ],
+        )
+    })
+}
 /// A border of CSS's `double`, `groove`, `ridge`, `inset` or `outset` style
 /// (`relief`) in shades of `color`, round `outer` (its corners `radius`,
 /// on the curve `shape` draws), `widths` (top, right, bottom, left) wide, as
@@ -1174,15 +1392,15 @@ fn styled_ring(
     style: BorderStyle,
     color: zgx::scene::Color,
 ) -> Result<(), GpuError> {
-    let BorderStyle::Dashed { length, gap } = style else {
-        canvas.fill_rule(ring, color, FillRule::EvenOdd);
-        return Ok(());
-    };
-    // CSS's dashes, in its ratio for the width (in points, its scale on
-    // screen not known here).
-    let (length, gap) = match style.is_css_dashed() {
-        true => BorderStyle::dash_ratio(width),
-        false => (length, gap),
+    let (length, gap) = match style {
+        BorderStyle::Dashed { length, gap } => (length, gap),
+        // CSS's dashes, in its ratio for the width (in points, its scale on
+        // screen not known here).
+        BorderStyle::CssDashed => BorderStyle::dash_ratio(width),
+        _ => {
+            canvas.fill_rule(ring, color, FillRule::EvenOdd);
+            return Ok(());
+        }
     };
     if !length.is_finite()
         || !gap.is_finite()
@@ -1421,17 +1639,20 @@ fn square_outline(outer: Rect, width: f32, dash: Option<(f32, f32)>, scale: f32)
 /// pixels, as one closed line from the left end of its top on round
 /// (where `rounded` starts too); dashes `dash` long and `gap` apart (dotted,
 /// `None`: CSS's dots) in device pixels, the gap evened out round it
-/// (`SelectBestDashGap`), stroked 2.2 times as wide, for the ring to cut;
-/// round dots (past 3 pixels) as wide as it. In points, `scale` device
-/// pixels each; its corners on `curve`. (Half an odd width is a whole pixel
-/// less a half: Blink's `CenterOutsets` cuts it to whole pixels.)
+/// (`SelectBestDashGap`), to stroke 2.2 times as wide (the `Stroke`), for
+/// the ring to cut; round dots (past 3 pixels) as wide as it, to fill
+/// (`None`). Laid out along the line as Skia measures it (`Measured`), not
+/// as long as it is: its corners a little shorter. In points, `scale`
+/// device pixels each; its corners on `curve`. (Half an odd width is a
+/// whole pixel less a half: Blink's `CenterOutsets` cuts it to whole
+/// pixels.)
 fn rounded_outline(
     outer: Rect,
     (corners, curve): ([(f32, f32); 4], CornerCurve),
     width: f32,
     dash: Option<(f32, f32)>,
     scale: f32,
-) -> (Path, Stroke) {
+) -> Option<(Path, Option<Stroke>)> {
     let half = (width / 2.).floor() / scale;
     let middle = Rect::new(
         outer.x + half,
@@ -1440,24 +1661,23 @@ fn rounded_outline(
         (outer.height - 2. * half).max(0.),
     );
     let radii = corners.map(|(x, y)| ((x - half).max(0.), (y - half).max(0.)));
-    let device = |r: [(f32, f32); 4]| r.map(|(x, y)| (x * scale, y * scale));
-    let rect = Rect::new(0., 0., middle.width * scale, middle.height * scale);
-    // (Skia's length, its whole pixels.)
-    let around = match curve {
-        CornerCurve::Circular => perimeter(rect, device(radii)),
-        CornerCurve::Continuous => {
-            let points = continuous_points(rect, device(radii));
-            let next = points.iter().cycle().skip(1);
-            let lines = points.iter().zip(next);
-            lines.map(|(a, b)| (b.0 - a.0).hypot(b.1 - a.1)).sum()
-        }
-    }
-    .trunc();
+    let device = Rect::new(
+        middle.x * scale,
+        middle.y * scale,
+        middle.width * scale,
+        middle.height * scale,
+    );
+    let line = Measured::new(device, radii.map(|(x, y)| (x * scale, y * scale)), curve);
+    // (Blink's length, in whole pixels.)
+    let around = line.length().trunc();
     let dotted = dash.is_none();
     let (on, off) = dash.unwrap_or((width, width));
-    let (pattern, cap, thick) = if dotted && width > 3. {
-        let gap = best_gap(around, width, width, true);
-        ([0., gap + width - 0.01], LineCap::Round, width)
+    let (pattern, thick) = if dotted && width > 3. {
+        let pitch = match around < 2. * width {
+            true => 2. * width,
+            false => best_gap(around, width, width, true) + width - 0.01,
+        };
+        ([0., pitch], width)
     } else {
         let pattern = if around <= 2. * on {
             [around, 0.]
@@ -1469,23 +1689,284 @@ fn rounded_outline(
         } else {
             [on, best_gap(around, on, off, true)]
         };
-        (pattern, LineCap::Butt, 2.2 * width)
-    };
-    let dash = match pattern[1] > 0. {
-        true => pattern.iter().map(|d| d / scale).collect(),
-        false => vec![],
+        (pattern, 2.2 * width)
     };
     let stroke = Stroke {
         width: thick / scale,
-        cap,
-        dash,
+        cap: LineCap::Butt,
         ..Default::default()
     };
-    let shape = match curve {
-        CornerCurve::Continuous => rounded_continuous,
-        CornerCurve::Circular => rounded,
+    if pattern[1] <= 0. {
+        let shape = match curve {
+            CornerCurve::Continuous => rounded_continuous,
+            CornerCurve::Circular => rounded,
+        };
+        return Some((shape(middle, radii), Some(stroke)));
+    }
+    let (path, dots) = line.dashed(pattern, thick, scale)?;
+    Some((path, (!dots).then_some(stroke)))
+}
+/// A rounded outline's line (`rounded_outline`) in `color`, cut to `ring`.
+fn rounded_line(
+    canvas: &mut Canvas,
+    ring: Path,
+    line: Option<(Path, Option<Stroke>)>,
+    color: zgx::scene::Color,
+) {
+    let Some((line, stroke)) = line else {
+        return;
     };
-    (shape(middle, radii), stroke)
+    canvas.clip(ring, FillRule::EvenOdd);
+    match stroke {
+        Some(stroke) => canvas.stroke(line, color, stroke),
+        None => canvas.fill(line, color),
+    };
+    canvas.restore();
+}
+/// A closed line as Skia measures it (`SkContourMeasure`), to lay dashes
+/// along as Skia does (`SkDashPath`): its pieces, straight or a corner's
+/// quarter conic, and the chords it is measured by, in order, each its
+/// distance from the start at its end, its piece and the piece's parameter
+/// there. A corner's chords halve it till each is within half a pixel of
+/// the curve at its middle (`conic_too_curvy`), so a corner measures a
+/// little shorter than its arc (0.2 pixels at a radius of 20), and dashes
+/// past it land that much sooner.
+struct Measured {
+    pieces: Vec<Piece>,
+    chords: Vec<(f32, usize, f32)>,
+}
+#[derive(Clone, Copy)]
+enum Piece {
+    Line([(f32, f32); 2]),
+    /// A quarter ellipse from `[0]` to `[2]`, `[1]` the box's corner: a
+    /// conic of weight √½, as Skia's rounded rectangle's.
+    Corner([(f32, f32); 3]),
+}
+impl Piece {
+    fn at(self, t: f32) -> (f32, f32) {
+        match self {
+            Piece::Line([_, b]) if t == 1. => b,
+            Piece::Line([a, b]) => (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t),
+            // `SkConic::evalAt`.
+            Piece::Corner(p) => {
+                const W: f32 = std::f32::consts::FRAC_1_SQRT_2;
+                let along = |a: f32, b: f32, c: f32| {
+                    let bw = b * W;
+                    ((c - 2. * bw + a) * t + 2. * (bw - a)) * t + a
+                };
+                let b = 2. * (W - 1.);
+                let over = (-b * t + b) * t + 1.;
+                (
+                    along(p[0].0, p[1].0, p[2].0) / over,
+                    along(p[0].1, p[1].1, p[2].1) / over,
+                )
+            }
+        }
+    }
+    /// Its part from `from` to `to` (parameters), from where a path is.
+    fn part(self, path: &mut PathBuilder, from: f32, to: f32, scale: f32) {
+        match self {
+            Piece::Line(_) => {
+                let (x, y) = self.at(to);
+                path.line_to(x / scale, y / scale);
+            }
+            Piece::Corner([a, b, c]) => {
+                // The arc between the points, by their angles round the
+                // corner's centre, as a cubic.
+                let o = (a.0 + c.0 - b.0, a.1 + c.1 - b.1);
+                let (u, v) = ((a.0 - o.0, a.1 - o.1), (c.0 - o.0, c.1 - o.1));
+                let angle = |p: (f32, f32)| {
+                    let (x, y) = (p.0 - o.0, p.1 - o.1);
+                    let along = |w: (f32, f32)| (x * w.0 + y * w.1) / (w.0 * w.0 + w.1 * w.1);
+                    along(v).atan2(along(u))
+                };
+                let (start, end) = (angle(self.at(from)), angle(self.at(to)));
+                let k = 4. / 3. * ((end - start) / 4.).tan();
+                let point = |cos: f32, sin: f32| {
+                    Point::new(
+                        (o.0 + u.0 * cos + v.0 * sin) / scale,
+                        (o.1 + u.1 * cos + v.1 * sin) / scale,
+                    )
+                };
+                let ((s0, c0), (s1, c1)) = (start.sin_cos(), end.sin_cos());
+                path.cubic_to(
+                    point(c0 - k * s0, s0 + k * c0),
+                    point(c1 + k * s1, s1 - k * c1),
+                    point(c1, s1),
+                );
+            }
+        }
+    }
+}
+impl Measured {
+    /// `rect` rounded by `radii` on `curve`, in device pixels, from the left
+    /// end of its top (Skia's `addRRect` from index 0) clockwise. (A
+    /// continuous corner is lines, as `rounded_continuous` draws it.)
+    fn new(rect: Rect, radii: [(f32, f32); 4], curve: CornerCurve) -> Self {
+        let mut line = Measured {
+            pieces: Vec::with_capacity(8),
+            chords: Vec::with_capacity(48),
+        };
+        if curve == CornerCurve::Continuous {
+            let points = continuous_points(rect, radii);
+            let next = points.iter().cycle().skip(1);
+            for (&a, &b) in points.iter().zip(next) {
+                line.add(Piece::Line([a, b]));
+            }
+            return line;
+        }
+        let (x, y, right, bottom) = (rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+        let r = radii;
+        let corners = [
+            [(right - r[1].0, y), (right, y), (right, y + r[1].1)],
+            [
+                (right, bottom - r[2].1),
+                (right, bottom),
+                (right - r[2].0, bottom),
+            ],
+            [(x + r[3].0, bottom), (x, bottom), (x, bottom - r[3].1)],
+            [(x, y + r[0].1), (x, y), (x + r[0].0, y)],
+        ];
+        let mut at = (x + r[0].0, y);
+        for corner in corners {
+            line.add(Piece::Line([at, corner[0]]));
+            line.add(Piece::Corner(corner));
+            at = corner[2];
+        }
+        line
+    }
+    fn add(&mut self, piece: Piece) {
+        let index = self.pieces.len();
+        let before = self.length();
+        match piece {
+            Piece::Line([a, b]) => self.chord(before, (a, b), index, 1.),
+            Piece::Corner(p) => {
+                self.corner(p, before, (0, p[0]), (MAX_T, p[2]), index, 0);
+            }
+        };
+        if self.length() > before {
+            self.pieces.push(piece);
+        }
+    }
+    /// A chord from `a` to `b` ending at `t` on piece `index`, measured on
+    /// from `before`: kept if it adds to the length.
+    fn chord(&mut self, before: f32, (a, b): ((f32, f32), (f32, f32)), index: usize, t: f32) {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let distance = before + (dx * dx + dy * dy).sqrt();
+        if distance > before {
+            self.chords.push((distance, index, t));
+        }
+    }
+    /// `compute_conic_segs`: the corner `p` from `min` to `max` (parameters
+    /// in 2³⁰ths, and their points), halved while its middle is more than
+    /// half a pixel off the chord's, 8 times at most.
+    fn corner(
+        &mut self,
+        p: [(f32, f32); 3],
+        before: f32,
+        (min, from): (i32, (f32, f32)),
+        (max, to): (i32, (f32, f32)),
+        index: usize,
+        depth: u32,
+    ) -> f32 {
+        let half = (min + max) >> 1;
+        let middle = Piece::Corner(p).at(t_value(half));
+        if !(middle.0.is_finite() && middle.1.is_finite()) {
+            return before;
+        }
+        let ends = ((from.0 + to.0) * 0.5, (from.1 + to.1) * 0.5);
+        let off = (middle.0 - ends.0).abs().max((middle.1 - ends.1).abs());
+        if depth < 8 && (max - min) >> 10 != 0 && off > 0.5 {
+            let before = self.corner(p, before, (min, from), (half, middle), index, depth + 1);
+            return self.corner(p, before, (half, middle), (max, to), index, depth + 1);
+        }
+        self.chord(before, (from, to), index, t_value(max));
+        self.length()
+    }
+    fn length(&self) -> f32 {
+        self.chords.last().map_or(0., |c| c.0)
+    }
+    /// `distanceToSegment`: the piece `distance` along is on, and where on
+    /// it: between its chord's ends in proportion.
+    fn find(&self, distance: f32) -> (usize, f32) {
+        let i = self
+            .chords
+            .partition_point(|c| c.0 < distance)
+            .min(self.chords.len() - 1);
+        let (end, piece, t) = self.chords[i];
+        let (start, from) = match i.checked_sub(1).map(|i| self.chords[i]) {
+            Some((d, p, t)) if p == piece => (d, t),
+            Some((d, ..)) => (d, 0.),
+            None => (0., 0.),
+        };
+        (
+            piece,
+            from + (t - from) * (distance - start) / (end - start),
+        )
+    }
+    /// Dashes `pattern[0]` long and `pattern[1]` apart along it from its
+    /// start, as `SkDashPath` lays them: in double precision, the first
+    /// last (joined to the one before if that ran to the end). Each a line
+    /// to stroke, or (none long) a dot `thick` wide to fill, `true`; in
+    /// points, `scale` pixels each.
+    fn dashed(&self, pattern: [f32; 2], thick: f32, scale: f32) -> Option<(Path, bool)> {
+        let mut path = Path::builder();
+        let length = self.length();
+        let dots = pattern[0] <= 0.;
+        let mut dash = |from: f32, to: f32, start: bool| {
+            let (from, to) = (from.max(0.), to.min(length));
+            if from > to || self.chords.is_empty() {
+                return;
+            }
+            let ((a, t0), (b, t1)) = (self.find(from), self.find(to));
+            let (x, y) = self.pieces[a].at(t0);
+            if dots {
+                let r = thick / 2.;
+                path.ellipse(Rect::new(
+                    (x - r) / scale,
+                    (y - r) / scale,
+                    thick / scale,
+                    thick / scale,
+                ));
+                return;
+            }
+            if start {
+                path.move_to(x / scale, y / scale);
+            }
+            if a == b {
+                if t1 > t0 {
+                    self.pieces[a].part(&mut path, t0, t1, scale);
+                }
+                return;
+            }
+            self.pieces[a].part(&mut path, t0, 1., scale);
+            for piece in &self.pieces[a + 1..b] {
+                piece.part(&mut path, 0., 1., scale);
+            }
+            if t1 > 0. {
+                self.pieces[b].part(&mut path, 0., t1, scale);
+            }
+        };
+        // (Capped: a huge box's stays finite.)
+        let (mut distance, mut on, mut first, mut added) = (0_f64, true, true, false);
+        let mut steps = 0;
+        while distance < f64::from(length) && steps < 8192 {
+            let long = f64::from(pattern[usize::from(!on)]);
+            added = false;
+            if on && !first {
+                added = true;
+                dash(distance as f32, (distance + long) as f32, true);
+            }
+            (distance, on, first, steps) = (distance + long, !on, false, steps + 1);
+        }
+        dash(0., pattern[0], !added);
+        Some((path.build().ok()?, dots))
+    }
+}
+/// Skia's `SkContourMeasure` parameters: in 2³⁰ths.
+const MAX_T: i32 = 0x3FFF_FFFF;
+fn t_value(t: i32) -> f32 {
+    t as f32 * (1. / MAX_T as f32)
 }
 /// A border's CSS dashes or dots (`dotted`), `width` wide at most round
 /// `outer` (its corners `radius`, on `curve`), in `color`, as Blink paints
@@ -1508,11 +1989,8 @@ fn css_line(
         }
         return;
     }
-    let (line, stroke) = rounded_outline(outer, (radius, curve), thick, dash, scale);
-    canvas
-        .clip(ring, FillRule::EvenOdd)
-        .stroke(line, color, stroke)
-        .restore();
+    let line = rounded_outline(outer, (radius, curve), thick, dash, scale);
+    rounded_line(canvas, ring, line, color);
 }
 /// A dashed or dotted outline (`Scene::outline_style`) of a box of `style`
 /// `width` by `height`, on a canvas the size of the outline's outer box
@@ -1558,7 +2036,7 @@ pub(crate) fn outline_canvas_at(
     // its width whole too.
     let blink = match outline_style {
         // CSS's dashes, in its ratio for the width on screen.
-        style if style.is_css_dashed() => Some(Some(BorderStyle::dash_ratio(
+        BorderStyle::CssDashed => Some(Some(BorderStyle::dash_ratio(
             (outline.width * scale).round().max(1.),
         ))),
         BorderStyle::Dashed { length, gap } => match (length > 0., gap > 0.) {
@@ -1591,11 +2069,8 @@ pub(crate) fn outline_canvas_at(
             }
         } else {
             let corners = (corners, CornerCurve::Circular);
-            let (line, stroke) = rounded_outline(outer, corners, width, dash, scale);
-            canvas
-                .clip(ring.build().unwrap(), FillRule::EvenOdd)
-                .stroke(line, outline.color, stroke)
-                .restore();
+            let line = rounded_outline(outer, corners, width, dash, scale);
+            rounded_line(&mut canvas, ring.build().unwrap(), line, outline.color);
         }
         return Ok(canvas);
     }
@@ -2265,5 +2740,103 @@ mod shadow_tests {
         assert_eq!(shadow_tile_side([12.; 4], 8., 0., 400.), None);
         assert_eq!(shadow_tile_side([12.; 4], f32::NAN, 400., 400.), None);
         assert_eq!(shadow_tile_side([12.; 4], 8., f32::NAN, 400.), None);
+    }
+}
+#[cfg(test)]
+mod spaced_tests {
+    use super::spaced;
+    use std::sync::Arc;
+    /// A spaced border image's tile, its copy 6 points and its period 6.25
+    /// at 1x: 7 whole pixels (Skia's picture shader rounds the tile up),
+    /// the copy stretched with it to 6.72, so its last column is partly
+    /// covered and the one after it clear.
+    #[test]
+    fn a_spaced_tile_lies_on_whole_pixels_its_copy_stretched() {
+        let green = [0, 255, 0, 255].repeat(4);
+        let piece = Arc::new(zgx::image::ImageData::new(2, 2, green).unwrap());
+        let tile = spaced(&piece, (6., 6.), (6.25, 6.), 1.).unwrap().unwrap();
+        assert_eq!((tile.width(), tile.height()), (7, 6));
+        let alpha = |x: usize| tile.pixels()[x * 4 + 3];
+        assert_eq!(alpha(5), 255, "the copy, stretched past 6");
+        assert!(
+            (100..255).contains(&alpha(6)),
+            "its edge, partly: {}",
+            alpha(6)
+        );
+        let tall = spaced(&piece, (6., 6.), (6.25, 6.), 2.).unwrap().unwrap();
+        assert_eq!((tall.width(), tall.height()), (13, 12), "13 pixels at 2x");
+    }
+}
+#[cfg(test)]
+mod bleed_tests {
+    use super::canvas_on;
+    use std::sync::Arc;
+    use zgx::{
+        canvas::GradientStop,
+        decoration::{Background, CornerCurve, Decoration},
+        scene::{Color, QuadStyle},
+    };
+    /// A 160 by 45 box rounded 22 with a border of `border` 12 wide over a
+    /// gradient from green at the top to near black, at 1x: per row of its
+    /// top left corner, the colour (straight) of its partly covered pixels
+    /// on the box's edge against the border's own in the middle of the row.
+    fn corner_edge(border: Color) -> Vec<(i32, i32)> {
+        let stops = vec![
+            GradientStop {
+                offset: 0.,
+                color: Color(34, 197, 94, 255),
+            },
+            GradientStop {
+                offset: 1.,
+                color: Color(17, 24, 39, 255),
+            },
+        ];
+        let style = QuadStyle {
+            radius: 22.,
+            border_width: 12.,
+            border_color: border,
+            decoration: Some(Arc::new(Decoration {
+                background: Some(Background::Linear {
+                    angle: std::f32::consts::FRAC_PI_2,
+                    stops: stops.into(),
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let canvas = canvas_on(&style, CornerCurve::Circular, 160., 45., 1., None).unwrap();
+        let image = crate::canvas::rasterize(&canvas, 160., 45., 1.).unwrap();
+        let at = |x: usize, y: usize| {
+            let i = (y * 160 + x) * 4;
+            let p = &image.pixels()[i..i + 4];
+            (i32::from(p[1]), i32::from(p[3]))
+        };
+        let mut seen = Vec::new();
+        for y in 0..12 {
+            let (ring, _) = at(40, y);
+            for x in 0..22 {
+                let (green, alpha) = at(x, y);
+                if (40..215).contains(&alpha) && (x + y) < 22 {
+                    seen.push((green, ring));
+                }
+            }
+        }
+        seen
+    }
+    /// A border round a rounded box cuts the background at the box's edge
+    /// once, as Chrome's does: none of the gradient shows past the border's
+    /// edge, which is the border's colour, only partly covering, there.
+    #[test]
+    fn a_rounded_border_cuts_its_background_once() {
+        for border in [Color(255, 255, 255, 120), Color(37, 99, 235, 255)] {
+            let seen = corner_edge(border);
+            assert!(seen.len() > 6, "{border:?}: {seen:?}");
+            for (green, ring) in seen {
+                assert!(
+                    (green - ring).abs() <= 3,
+                    "{border:?}: the edge {green} not the border's {ring}"
+                );
+            }
+        }
     }
 }

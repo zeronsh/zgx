@@ -88,14 +88,25 @@ pub struct PhysicalGlyph {
 }
 
 impl LayoutGlyph {
+    /// zgx: the flags of its key drawn at `scale`: with synthetic bold's
+    /// stroke for its size (`FAKE_BOLD_LEVEL`) where it is emboldened. For a
+    /// renderer making its keys itself, as `physical` makes them.
+    #[inline]
+    pub fn key_flags(&self, scale: f32) -> CacheKeyFlags {
+        // The stroke follows the size after the scale (`fake_bold_level`).
+        let flags = self.cache_key_flags;
+        if flags.contains(CacheKeyFlags::FAKE_BOLD) {
+            fake_bold_level(flags, self.font_size, scale)
+        } else {
+            flags
+        }
+    }
+
     #[inline]
     pub fn physical(&self, offset: (f32, f32), scale: f32) -> PhysicalGlyph {
         let x_offset = self.font_size * self.x_offset;
         let y_offset = self.font_size * self.y_offset;
-        let mut flags = self.cache_key_flags;
-        if flags.contains(CacheKeyFlags::FAKE_BOLD) {
-            flags = fake_bold_level(flags, self.font_size, scale);
-        }
+        let flags = self.key_flags(scale);
 
         let (cache_key, x, y) = CacheKey::new(
             self.font_id,
@@ -110,6 +121,30 @@ impl LayoutGlyph {
             flags,
         );
 
+        PhysicalGlyph { cache_key, x, y }
+    }
+
+    /// zgx patch: `physical` at no offset, as zgx-gpu places each glyph it
+    /// draws: the same key and place, worked out without calls into libm.
+    /// A fused multiply-add of nothing is the product, and below 2^23 a
+    /// conversion to an integer truncates as `truncf` does (past it a float
+    /// is whole already), where x86-64's baseline has no instruction for
+    /// either and called `fmaf` and `truncf` for every glyph.
+    #[inline]
+    pub fn physical_at(&self, scale: f32) -> PhysicalGlyph {
+        let x = (self.x + self.font_size * self.x_offset) * scale;
+        let y = (self.y - self.font_size * self.y_offset) * scale;
+        // Hinting in Y axis.
+        let y = if y.abs() < 8_388_608. { y as i32 as f32 } else { y };
+        let (cache_key, x, y) = CacheKey::new(
+            self.font_id,
+            self.glyph_id,
+            self.font_size * scale,
+            (x, y),
+            self.font_weight,
+            self.font_optical,
+            self.key_flags(scale),
+        );
         PhysicalGlyph { cache_key, x, y }
     }
 }

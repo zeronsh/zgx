@@ -83,6 +83,11 @@ pub enum BorderStyle {
     /// CSS's `outset`: the box raised, `Inset`'s shades the other way round.
     #[doc(hidden)]
     Outset,
+    /// CSS's `dashed`: dashes and gaps in the ratio Chrome draws for the
+    /// line's thickness on screen, three thicknesses on and two off, two and
+    /// one from 3 device pixels thick (`BorderStyle::dash_ratio`).
+    #[doc(hidden)]
+    CssDashed,
 }
 impl BorderStyle {
     /// Round dots as wide as the line, as far apart as they are wide, evenly
@@ -91,21 +96,7 @@ impl BorderStyle {
         length: 0.,
         gap: 0.,
     };
-    /// CSS's `dashed`: dashes and gaps in the ratio Chrome draws for the
-    /// line's thickness on screen, three thicknesses on and two off, two and
-    /// one from 3 device pixels thick (`dash_ratio`): `Dashed` of length
-    /// and gap -1, where the thickness isn't known yet.
-    #[doc(hidden)]
-    pub const CSS_DASHED: Self = Self::Dashed {
-        length: -1.,
-        gap: -1.,
-    };
-    /// Whether it is `CSS_DASHED`.
-    #[doc(hidden)]
-    pub fn is_css_dashed(self) -> bool {
-        self == Self::CSS_DASHED
-    }
-    /// CSS's dashes (`CSS_DASHED`) on a line `thick` device pixels thick,
+    /// CSS's dashes (`CssDashed`) on a line `thick` device pixels thick,
     /// as (dash, gap) in those pixels: Blink's `DashLengthRatio` and
     /// `DashGapRatio`, 3 and 2 times its thickness, 2 and 1 from 3 pixels.
     #[doc(hidden)]
@@ -165,11 +156,17 @@ pub struct CssBackground {
     pub position: Option<BackgroundPosition>,
     /// `background-repeat`.
     pub repeat: Option<BackgroundRepeat>,
+    /// `background-attachment`.
+    pub attachment: Option<BackgroundAttachment>,
 }
 impl CssBackground {
-    /// Whether it sets how a layer's tiles lie (size, position or repeat).
+    /// Whether it sets how a layer's tiles lie (size, position, repeat or
+    /// attachment).
     fn tiled(&self) -> bool {
-        self.size.is_some() || self.position.is_some() || self.repeat.is_some()
+        self.size.is_some()
+            || self.position.is_some()
+            || self.repeat.is_some()
+            || self.attachment.is_some()
     }
     /// What it sets, and where it doesn't, what `box_wide` does: a layer's
     /// properties over the box's single-layer ones.
@@ -181,6 +178,7 @@ impl CssBackground {
             size: self.size.or(box_wide.size),
             position: self.position.or(box_wide.position),
             repeat: self.repeat.or(box_wide.repeat),
+            attachment: self.attachment.or(box_wide.attachment),
         }
     }
 }
@@ -192,7 +190,7 @@ impl CssBackground {
 pub struct LayerStyle {
     /// What it paints.
     pub paint: LayerPaint,
-    /// Its clip, origin, size, position and repeat.
+    /// Its clip, origin, size, position, repeat and attachment.
     pub css: CssBackground,
 }
 /// `quad`'s decoration with its background laid as CSS lays it, where a
@@ -246,6 +244,7 @@ pub fn css_layers(
                     size: own.size.unwrap_or_default(),
                     position: own.position.unwrap_or_default(),
                     repeat: own.repeat.unwrap_or_default(),
+                    attachment: own.attachment.unwrap_or_default(),
                 }
             })
             .collect();
@@ -278,6 +277,7 @@ pub fn css_layers(
                 size: css.size.unwrap_or_default(),
                 position: css.position.unwrap_or_default(),
                 repeat: css.repeat.unwrap_or_default(),
+                attachment: css.attachment.unwrap_or_default(),
             }]
         }
         Some(Background::Image { image, fit })
@@ -303,6 +303,7 @@ pub fn css_layers(
                     x: Repeat::NoRepeat,
                     y: Repeat::NoRepeat,
                 }),
+                attachment: css.attachment.unwrap_or_default(),
             }]
         }
         _ => return None,
@@ -344,6 +345,9 @@ pub struct BackgroundLayer {
     /// How it repeats out to the clip (CSS's `background-repeat`; every
     /// way).
     pub repeat: BackgroundRepeat,
+    /// What it's laid over as things scroll (CSS's `background-attachment`;
+    /// its box).
+    pub attachment: BackgroundAttachment,
 }
 /// What a background layer paints.
 #[doc(hidden)]
@@ -715,6 +719,40 @@ impl BackgroundBox {
             Self::Border => "border-box",
             Self::Padding => "padding-box",
             Self::Content => "content-box",
+        }
+    }
+}
+/// What a background layer is laid over as things scroll (CSS's
+/// `background-attachment`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BackgroundAttachment {
+    /// Its box: it moves with the box, scrolled or not (`scroll`).
+    #[default]
+    Scroll,
+    /// The window: its origin box is the viewport, so it stays where it is
+    /// as the box scrolls past it (`fixed`).
+    Fixed,
+    /// A scroll view's content: it scrolls with what the box holds
+    /// (`local`).
+    Local,
+}
+impl BackgroundAttachment {
+    /// From CSS's name: `"scroll"`, `"fixed"` or `"local"`.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim() {
+            "scroll" => Some(Self::Scroll),
+            "fixed" => Some(Self::Fixed),
+            "local" => Some(Self::Local),
+            _ => None,
+        }
+    }
+    /// CSS's name for it.
+    pub fn css(self) -> &'static str {
+        match self {
+            Self::Scroll => "scroll",
+            Self::Fixed => "fixed",
+            Self::Local => "local",
         }
     }
 }
@@ -1230,8 +1268,9 @@ pub fn color_filter_shader() -> Arc<FillShader> {
 /// The fill shader `Styled::bg_radial` shares: `params[0]` its centre, as
 /// fractions of the box, its size against CSS's default ellipse reaching the
 /// farthest corner, and where its middle stop lies; `params[1..4]` its three
-/// colours, mixed premultiplied as CSS's are. One for a thread: its pipeline
-/// is made once.
+/// colours, mixed premultiplied as CSS's are, and dithered as Chrome's are
+/// (`zgx_dither`, the GPU renderer's). One for a thread: its pipeline is
+/// made once.
 pub fn radial_shader() -> Arc<FillShader> {
     thread_local! {
         static SHADER: Arc<FillShader> = FillShader::new(
@@ -1248,7 +1287,8 @@ pub fn radial_shader() -> Arc<FillShader> {
         mix(a, b, t / max(g.w, 0.00001)),
         t < g.w,
     );
-    return vec4(m.rgb / max(m.a, 0.00001), m.a);
+    let d = zgx_dither(m);
+    return vec4(d.rgb / max(d.a, 0.00001), d.a);
 }",
             None,
         );
