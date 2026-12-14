@@ -100,6 +100,38 @@ a_select_shows_its_choice_and_picks_from_its_menu :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(h, "Pick one"))
 }
 
+@(test)
+a_select_chooses_by_number :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	size := ui.state(12)
+	ui.mount(h, ui.column({
+		ui.select({
+			ui.label("Size"),
+			ui.value(size),
+			ui.placeholder("Pick one"),
+			ui.option(10),
+			ui.option_label("Small"),
+			ui.option(12),
+			ui.option_label("Medium"),
+			ui.option(16),
+		}),
+	}))
+	testing.expect(t, ui.has_text(h, "Medium"))
+	testing.expect(t, ui.click(h, "Medium"))
+	testing.expect(t, ui.has_text(h, "Small") && ui.has_text(h, "16"))
+	testing.expect(t, ui.click(h, "16"))
+	testing.expect_value(t, ui.get(size), 16)
+	ui.set(size, 10)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Small"))
+	// None of its numbers: the placeholder.
+	ui.set(size, 7)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Pick one"))
+	testing.expect_value(t, ui.get(size), 7)
+}
+
 Cities :: struct {
 	typed: ui.Str,
 	runs:  int,
