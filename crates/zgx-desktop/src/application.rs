@@ -2586,6 +2586,14 @@ struct Host {
     /// matter, so animating geometry need not be hit-tested every frame.
     pointer_inside: bool,
     ime_geometry: Option<Rect>,
+    /// The focused editor's selection and composition (text and caret) as
+    /// the view's input context was last told they moved
+    /// (`sync_ime_area`).
+    #[cfg(target_os = "macos")]
+    ime_marked: Option<((usize, usize), Option<zgx::text_edit::Preedit>)>,
+    /// Windows' system caret, at the focused editor's (`sync_ime_area`).
+    #[cfg(windows)]
+    system_caret: crate::system_caret::SystemCaret,
     ime_target: Option<NodeId>,
     /// A password field has the keyboard (`native_ime::password_focused`):
     /// on macOS, secure keyboard entry is on meanwhile.
@@ -3051,6 +3059,10 @@ impl Host {
             cursor_query: None,
             pointer_inside: false,
             ime_geometry: None,
+            #[cfg(target_os = "macos")]
+            ime_marked: None,
+            #[cfg(windows)]
+            system_caret: Default::default(),
             ime_target: None,
             password: false,
             native,
@@ -4459,12 +4471,52 @@ impl Host {
     }
     /// Tell the input method where the focused editor or page edits.
     fn sync_ime_area(&mut self, window: &Window) {
+        // The view's logical points per point, for where an input method's
+        // composition is asked (`services::marked_text_area`).
+        #[cfg(all(target_os = "macos", zgx_winit_patched))]
+        {
+            let factor = window.scale_factor();
+            crate::services::set_scale(
+                window.id(),
+                (self.pointer_scale.0 / factor, self.pointer_scale.1 / factor),
+            );
+        }
         let ui = &self.context.ui;
+        // Windows' system caret at any focused editor's caret, read-only
+        // and password fields too, as a Win32 edit has it.
+        #[cfg(windows)]
+        {
+            let caret = self
+                .native_focused
+                .then(|| ui.focused_editor())
+                .flatten()
+                .map(|editor| editor.input_method_area())
+                .filter(|r| r.height > 0.)
+                .map(|r| {
+                    let at = self.logical_to_pointer(r.x, r.y);
+                    let height = f64::from(r.height) * self.pointer_scale.1;
+                    (
+                        at.x.round() as i32,
+                        at.y.round() as i32,
+                        height.round() as i32,
+                    )
+                });
+            if let Some(hwnd) = crate::system_caret::hwnd_of(window) {
+                self.system_caret.place(hwnd, caret);
+            }
+        }
         let editor = crate::native_ime::editable_editor(ui, self.native_focused);
+        #[cfg(target_os = "macos")]
+        self.tell_characters_moved(window, editor.as_ref());
         // The clause an input method converts, else the caret, where they
         // show (zoomed too): where its candidates go, as under a native
         // field's marked text.
+        #[cfg(not(windows))]
         let caret = editor.as_ref().map(|editor| editor.input_method_area());
+        // IMM32's at the composition's start while it is typed (TSF asks
+        // for itself, `GetTextExt`).
+        #[cfg(windows)]
+        let caret = editor.as_ref().map(crate::native_ime::candidate_area);
         #[cfg(all(target_os = "linux", feature = "webkitgtk"))]
         let caret = caret.or_else(|| crate::native_host::webkitgtk::ime_area(ui));
         // Wayland's text input: a new area committed while an input method's
@@ -4552,6 +4604,40 @@ impl Host {
             {
                 ibus.cursor(cursor);
                 self.ibus_cursor = Some(cursor);
+            }
+        }
+    }
+    /// AppKit's text view tells its input context its characters moved
+    /// whenever its selection or marked text changes (NSTextView's
+    /// setSelectedRanges: sends invalidateCharacterCoordinates, inside
+    /// setMarkedText: too), and an input method asks again where they are
+    /// (`firstRectForCharacterRange:`): so does a field of zgx's, after each
+    /// composition change (`WindowEvent::Ime`, inside the input method's
+    /// call) and caret move (`sync_ime_area`). The IME area, whose changes
+    /// winit tells, stays at the clause while one is composed.
+    #[cfg(target_os = "macos")]
+    fn tell_characters_moved(
+        &mut self,
+        window: &Window,
+        editor: Option<&zgx::widgets::EditorHandle>,
+    ) {
+        let moved = match (editor, &self.ime_marked) {
+            (None, None) => false,
+            (Some(handle), Some((selection, marked))) => {
+                let editor = handle.editor.borrow();
+                let now = editor.selection();
+                (now.anchor, now.focus) != *selection || editor.preedit() != marked.as_ref()
+            }
+            _ => true,
+        };
+        if moved {
+            self.ime_marked = editor.map(|handle| {
+                let editor = handle.editor.borrow();
+                let now = editor.selection();
+                ((now.anchor, now.focus), editor.preedit().cloned())
+            });
+            if editor.is_some() {
+                crate::native_ime::invalidate_character_coordinates(window);
             }
         }
     }
@@ -4755,10 +4841,17 @@ impl Host {
         }
         match request.action {
             accesskit::Action::Focus => {
-                self.context
-                    .ui
-                    .input
-                    .focus(&self.context.ui.scene, Some(node));
+                let (input, scene) = (&self.context.ui.input, &self.context.ui.scene);
+                // An assistive technology moving focus into a single-line
+                // field selects its text where the platform's own fields do
+                // (AppKit's for VoiceOver, GTK's for Orca), as Tab does; not
+                // on Windows, where UI Automation's SetFocus on a Win32 or
+                // WPF edit leaves its caret.
+                if cfg!(target_os = "windows") {
+                    input.focus(scene, Some(node));
+                } else {
+                    input.navigate_focus(scene, Some(node));
+                }
             }
             accesskit::Action::ScrollIntoView => {
                 match request.data {
@@ -5429,6 +5522,7 @@ impl Host {
         }
         crate::system_colors::sync(&self.context.ui);
         crate::scrollers::sync(&self.context.ui);
+        crate::keyboard_access::sync(&self.context.ui);
         // A trackpad pushed past an edge stretches it, as AppKit's views do.
         self.context
             .ui
@@ -6829,6 +6923,10 @@ impl Host {
             }
             WindowEvent::Focused(false) => {
                 zgx_gpu::present_log::log(|| "window-focus false".into());
+                // The thread's one caret goes with focus, for the window
+                // taking it.
+                #[cfg(windows)]
+                self.system_caret.hide();
                 // The pointer is the system's again, the lock heard ending.
                 self.context.ui.input.unlock_pointer(&self.context.ui.scene);
                 self.sync_pointer_lock();
@@ -6861,6 +6959,7 @@ impl Host {
                 // The user may have changed the accent while it was at the back.
                 crate::system_colors::sync(&self.context.ui);
                 crate::scrollers::sync(&self.context.ui);
+                crate::keyboard_access::sync(&self.context.ui);
                 zgx_gpu::present_log::log(|| "window-focus true".into());
                 // AppKit may have reset the cursor while another app had it.
                 self.native_cursor = None;
@@ -6914,6 +7013,12 @@ impl Host {
                 {
                     self.ime_active = composing;
                 }
+                #[cfg(target_os = "macos")]
+                if let Some(window) = self.window.clone() {
+                    let editor =
+                        crate::native_ime::editable_editor(&self.context.ui, self.native_focused);
+                    self.tell_characters_moved(&window, editor.as_ref());
+                }
             }
             // Winit synthesizes held-key presses/releases on X11 focus changes.
             // FocusMemory already cancels pressed controls; these are not user actions.
@@ -6937,6 +7042,14 @@ impl Host {
             #[cfg(all(target_os = "linux", zgx_winit_patched))]
             WindowEvent::KeyboardInput { event, .. } if self.ibus_holds(&event) => {}
             WindowEvent::KeyboardInput { event, .. } => {
+                // A key an input method let through while it composes
+                // commits the composition first (`Tsf::before_key`).
+                #[cfg(windows)]
+                if let Some(tsf) = &self.tsf
+                    && event.state == ElementState::Pressed
+                {
+                    tsf.before_key(&event.logical_key);
+                }
                 self.key_input(event, true)?;
                 // What it typed is told at once: an input method has its
                 // next key before any event of the window's.
