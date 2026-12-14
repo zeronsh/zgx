@@ -129,7 +129,7 @@ fn focused(h: &mut Harness) -> String {
     h.ui.semantics
         .borrow()
         .get(node)
-        .map(|s| s.label.clone())
+        .map(|s| s.label.to_string())
         .unwrap_or_default()
 }
 

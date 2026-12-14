@@ -314,15 +314,35 @@ call_close :: proc "c" (data, _: rawptr) -> bool {
 // close button, `close_window(ask = true)`, the app menu's Quit), false
 // keeping it open, as while asking about unsaved work. In place of one
 // before; not ok outside a window's build (headless).
-on_close_request :: proc(handler: proc() -> bool) -> bool {
+on_close_request :: proc {on_close_request_plain, on_close_request_data}
+on_close_request_plain :: proc(handler: proc() -> bool) -> bool {
 	return zgx_window_on_close_request(call_close, rawptr(handler), nil, nil)
+}
+// With `data` (its document), handed back.
+on_close_request_data :: proc(handler: proc(data: ^$T) -> bool, data: ^T) -> bool {
+	return zgx_window_on_close_request(call_close_data, rawptr(handler), data, nil)
+}
+@(private)
+call_close_data :: proc "c" (data, user: rawptr) -> bool {
+	context = handler_context
+	return (cast(proc(_: rawptr) -> bool)data)(user)
 }
 // Called while a window's content is built: `handler` runs once as it
 // closes, before its states go (each given runs, in order). A session's
 // end on macOS closes windows without asking: save here. Not ok outside a
 // window's build (headless).
-on_window_closed :: proc(handler: proc()) -> bool {
+on_window_closed :: proc {on_window_closed_plain, on_window_closed_data}
+on_window_closed_plain :: proc(handler: proc()) -> bool {
 	return zgx_window_on_closed(call_plain, rawptr(handler), nil, nil)
+}
+// With `data` (what it saves), handed back.
+on_window_closed_data :: proc(handler: proc(data: ^$T), data: ^T) -> bool {
+	return zgx_window_on_closed(call_with_data, rawptr(handler), data, nil)
+}
+@(private)
+call_with_data :: proc "c" (data, user: rawptr) {
+	context = handler_context
+	(cast(proc(_: rawptr))data)(user)
 }
 // Reads its bounds and displays again.
 refresh_window_info :: proc(w: Window_Id = 0) {zgx_window_do(win_of(w), 4)}
@@ -779,8 +799,18 @@ call_menu_action :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
 }
 // Called with an item's action as it is chosen, in any window (the menu
 // bar, `app_menu_bar`, a standard item nothing took); nil hears none.
-on_menu_action :: proc(handler: proc(action: string)) {
+on_menu_action :: proc {on_menu_action_plain, on_menu_action_data}
+on_menu_action_plain :: proc(handler: proc(action: string)) {
 	zgx_on_menu_action(call_menu_action if handler != nil else nil, rawptr(handler), nil)
+}
+// With `data` (the app's state), handed back with each.
+on_menu_action_data :: proc(handler: proc(action: string, data: ^$T), data: ^T) {
+	zgx_on_menu_action(call_menu_action_data if handler != nil else nil, rawptr(handler), data)
+}
+@(private)
+call_menu_action_data :: proc "c" (data, user: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	(cast(proc(_: string, _: rawptr))data)(string(at[:len]), user)
 }
 // Whether the platform shows the app's menus itself (macOS).
 has_native_app_menu :: proc() -> bool {return zgx_has_native_app_menu()}

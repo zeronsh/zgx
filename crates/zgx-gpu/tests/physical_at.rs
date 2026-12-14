@@ -19,11 +19,18 @@ fn a_glyph() -> cosmic_text::LayoutGlyph {
 }
 
 /// Between pixels and on them, before the origin and far past it, offset
-/// by its shaping and not, at every common scale.
+/// by its shaping and not, at every common scale, and synthetic bold (its
+/// key with its stroke's size, `FAKE_BOLD_LEVEL`) or not.
 #[test]
 fn physical_at_is_physical_at_no_offset() {
     let mut glyph = a_glyph();
-    for scale in [1., 1.25, 1.5, 2., 3., 0.8] {
+    for (scale, bold) in [1., 1.25, 1.5, 2., 3., 0.8]
+        .into_iter()
+        .flat_map(|scale| [(scale, false), (scale, true)])
+    {
+        glyph
+            .cache_key_flags
+            .set(cosmic_text::CacheKeyFlags::FAKE_BOLD, bold);
         for i in -2000..2000 {
             for (x_offset, y_offset) in [(0., 0.), (0.013, -0.21), (-0.4, 0.37)] {
                 glyph.x = i as f32 * 0.137;
@@ -35,13 +42,18 @@ fn physical_at_is_physical_at_no_offset() {
                 assert_eq!(
                     (got.cache_key, got.x, got.y),
                     (want.cache_key, want.x, want.y),
-                    "x {} y {} offsets {x_offset} {y_offset} at {scale}",
+                    "x {} y {} offsets {x_offset} {y_offset} at {scale}, bold {bold}",
                     glyph.x,
                     glyph.y
                 );
             }
         }
     }
+    let bold = glyph.physical_at(1.).cache_key.flags;
+    assert!(
+        bold.intersects(cosmic_text::CacheKeyFlags::FAKE_BOLD_LEVEL),
+        "{bold:?}"
+    );
     // Far past the origin, where a float is whole already.
     glyph.y = 9.0e6;
     let (got, want) = (glyph.physical_at(1.), glyph.physical((0., 0.), 1.));
