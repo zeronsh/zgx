@@ -34,6 +34,8 @@ pub(crate) struct DeviceText {
     wrap: f32,
     height: f32,
     at: (f32, f32),
+    /// A canvas's line (`Scene::is_canvas_line`).
+    canvas: bool,
 }
 /// The most matrices kept at once; past it the glyphs drawn through them go.
 const MATRICES: usize = 1024;
@@ -141,6 +143,7 @@ impl GpuRenderer {
                 wrap,
                 height: bounds.height,
                 at: (bounds.x + inset - origin.0, bounds.y - origin.1),
+                canvas: scene.is_canvas_line(item.id),
             });
         }
         (!texts.is_empty()).then(|| texts.into_boxed_slice())
@@ -310,7 +313,8 @@ impl GpuRenderer {
                     // its corner, which the map puts on one), as Chrome puts
                     // it; then taken through the map.
                     let normal = text.font.line_height.is_normal();
-                    let below = text::turned_baseline(&run, runs.last_strut(), scale, normal);
+                    let below =
+                        text::turned_baseline(&run, runs.last_strut(), scale, normal, text.canvas);
                     let row = root.y + (text.at.1 * scale + below).round() / scale;
                     for glyph in run.glyphs {
                         let x = ox + glyph.x + glyph.font_size * glyph.x_offset;

@@ -32,6 +32,12 @@ bitflags::bitflags! {
         /// only that font's set a line box of a set line height in Blink.
         /// Cleared from the glyphs once they take them (`Attrs::strut`).
         const STRUT = 0xffff << 16;
+        /// zgx: the glyph's face is the system's (a font file, not bytes an
+        /// app gave), set by shaping: Chrome on Linux rounds a system
+        /// font's ascent and descent as for one placed within the pixel,
+        /// a web font's not (zgx-text's `Baselines`). Rasterizers ignore it.
+        /// Bit 15: 9 is `FAKE_BOLD`'s and 10 to 14 `FAKE_BOLD_LEVEL`'s.
+        const SYSTEM_FACE = 1 << 15;
         /// zgx: emboldened, as Blink synthesizes bold for a weight past 500
         /// in a face that isn't bold, by stroking its outline (Skia's
         /// `SkScalerContextRec::useStrokeForFakeBold`). Set by shaping;

@@ -6916,7 +6916,7 @@ macro_rules! text_arm {
         // the map once, not in and out again to place it.
         let mut fresh = None;
         if stale {
-            $this.begin_phase($item.id, $bounds.y);
+            $this.begin_phase($scene, $item.id, $bounds.y);
             fresh = Some($this.shape_text::<MODE, CURVES>(
                 &$item, text, &rich, color, font_size, wrap, $bounds, phase,
             ));
@@ -12593,16 +12593,18 @@ impl GpuRenderer {
         result
     }
     /// Where the text `id`, its top at `y`, is about to be shaped: its lines
-    /// are placed with its phase (`text::begin_line_phase`), and kept by it
-    /// once placed (`shape_text`, `keep_phase`). Out of line, called once
+    /// are placed with its phase (`text::begin_line_phase`), as a canvas's
+    /// if they are one (`Scene::is_canvas_line`), and kept by it once placed
+    /// (`shape_text`, `keep_phase`). Out of line, called once
     /// where a text is shaped: the frame's code (`render_flat_taking`) is as
     /// it was but for this call.
     // (`extern "C"`: a panic in it aborts rather than unwinding through the
     // frame's code, which then keeps no cleanup for it.)
     #[allow(improper_ctypes_definitions)]
     #[inline(never)]
-    extern "C" fn begin_phase(&mut self, _id: NodeId, y: f32) {
+    extern "C" fn begin_phase(&mut self, scene: &zgx::scene::Scene, id: NodeId, y: f32) {
         text::begin_line_phase(i32::from(y_phase(y, self.scale)));
+        text::begin_canvas_lines(scene.is_canvas_line(id));
     }
     /// The text `id` whose top is at `y`, its lines just placed
     /// (`begin_phase`): whether one of them lay part way into a device
