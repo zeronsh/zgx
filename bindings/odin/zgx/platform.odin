@@ -14,8 +14,10 @@
 // API is `bindings/odin/parity/platform.txt`'s.
 package zgx
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 
 @(private)
@@ -155,12 +157,41 @@ call_notified_data :: proc "c" (data: rawptr, user: rawptr, outcome: u32, why: [
 	context = handler_context
 	(cast(proc(_: Notified, _: string, _: rawptr))data)(Notified(outcome), string(why[:why_len]), user)
 }
+@(private)
+call_clicked :: proc "c" (data: rawptr, _: rawptr) {
+	context = handler_context
+	(cast(proc())data)()
+}
+@(private)
+call_clicked_data :: proc "c" (data: rawptr, user: rawptr) {
+	context = handler_context
+	(cast(proc(_: rawptr))data)(user)
+}
+@(private)
+notifications_made: int
+// `tag`, or one of its own (in `buf`) for a notification without one.
+@(private)
+clicked_tag :: proc(tag: string, buf: []u8) -> string {
+	if tag != "" {return tag}
+	n := intrinsics.atomic_add(&notifications_made, 1) + 1
+	prefix := "zgx-notification-"
+	copy(buf, prefix)
+	return string(buf[:len(prefix) + len(strconv.write_int(buf[len(prefix):], i64(n), 10))])
+}
 // Shows a system notification: `title` in bold, `body` under it; one with
 // the same `tag` replaces it. `done` (if any) hears how it went once the
-// system has it, and why not (the text lent for the call); with `data`,
-// handed it back.
+// system has it, and why not (the text lent for the call); `on_click` (if
+// any) runs when the person clicks it, the app brought forward first, as
+// long as the app runs: open the conversation it is about. With `data`,
+// each is handed it back.
 notify :: proc {notify_plain, notify_data}
-notify_plain :: proc(title: string, body := "", tag := "", done: proc(outcome: Notified, why: string) = nil) {
+notify_plain :: proc(title: string, body := "", tag := "", done: proc(outcome: Notified, why: string) = nil, on_click: proc() = nil) {
+	buf: [40]u8
+	tag := tag
+	if on_click != nil {
+		tag = clicked_tag(tag, buf[:])
+		zgx_notification_clicked(raw_data(tag), uint(len(tag)), call_clicked, rawptr(on_click), nil)
+	}
 	zgx_notify(
 		raw_data(title),
 		uint(len(title)),
@@ -173,7 +204,20 @@ notify_plain :: proc(title: string, body := "", tag := "", done: proc(outcome: N
 		nil,
 	)
 }
-notify_data :: proc(title: string, done: proc(outcome: Notified, why: string, data: ^$T), data: ^T, body := "", tag := "") {
+notify_data :: proc(
+	title: string,
+	done: proc(outcome: Notified, why: string, data: ^$T),
+	data: ^T,
+	body := "",
+	tag := "",
+	on_click: proc(data: ^T) = nil,
+) {
+	buf: [40]u8
+	tag := tag
+	if on_click != nil {
+		tag = clicked_tag(tag, buf[:])
+		zgx_notification_clicked(raw_data(tag), uint(len(tag)), call_clicked_data, rawptr(on_click), data)
+	}
 	zgx_notify(
 		raw_data(title),
 		uint(len(title)),
