@@ -110,13 +110,16 @@ impl Bench {
                     counter.set(op as u64 + 1);
                 })
             }
-            ("vscroll-fixed" | "vscroll-variable", None) => {
+            ("vscroll-fixed" | "vscroll-variable" | "vscroll-derived", None) => {
                 let offset = ui.signal(0_f32);
+                // `vscroll-derived`: each row's label made by a closure
+                // reading a state every operation changes.
+                let mark = (scene == "vscroll-derived").then(|| ui.signal(0_i64));
                 // Where the list ends: fixed, or as far as the rows' heights
                 // (measured as they mount, estimated otherwise) reach.
-                let (view, end): (View, Box<dyn Fn() -> f32>) = if scene == "vscroll-fixed" {
+                let (view, end): (View, Box<dyn Fn() -> f32>) = if scene != "vscroll-variable" {
                     (
-                        fixed_list(offset.clone()),
+                        fixed_list(offset.clone(), mark.clone()),
                         Box::new(|| ROWS as f32 * FIXED_ROW - VIEWPORT),
                     )
                 } else {
@@ -136,13 +139,18 @@ impl Bench {
                     )
                 };
                 ui.mount(view);
-                Box::new(move |_| {
+                Box::new(move |op| {
                     // Past the end, back to the top.
                     let next = offset.get() + STEP;
                     offset.set(if next > end() { 0. } else { next });
+                    if let Some(mark) = &mark {
+                        mark.set(op as i64 + 1);
+                    }
                 })
             }
-            (other, None) => panic!("SCENE {other}: state, vscroll-fixed or vscroll-variable"),
+            (other, None) => {
+                panic!("SCENE {other}: state, vscroll-fixed, vscroll-variable or vscroll-derived")
+            }
         };
         let mut bench = Self {
             ui,
@@ -201,21 +209,30 @@ fn state_view(counter: Signal<u64>) -> View {
         .child(grid)
 }
 
-fn fixed_list(offset: Signal<f32>) -> View {
+/// The fixed list; given `mark`, each label made by a closure reading it,
+/// as a row's text worked out from a record and a state is.
+fn fixed_list(offset: Signal<f32>, mark: Option<Signal<i64>>) -> View {
     let rows = virtual_list(
         offset,
         FIXED_ROW,
         2,
         || ROWS,
         |index| index,
-        |_, index, _| {
+        move |_, index, _| {
+            let label = match &mark {
+                None => text(fixed_label(index)),
+                Some(mark) => {
+                    let mark = mark.clone();
+                    text_signal(move || derived_label(index, mark.get()))
+                }
+            };
             row()
                 .w_full()
                 .h(FIXED_ROW)
                 .px(12.)
                 .items_center()
                 .bg(rgb(vlist::ROW_COLORS[index % 2]))
-                .child(text(fixed_label(index)))
+                .child(label)
         },
     )
     .w_full()
@@ -228,6 +245,17 @@ fn fixed_list(offset: Signal<f32>) -> View {
         .text_size(vlist::FONT_SIZE)
         .text_color(rgb(vlist::TEXT))
         .child(rows)
+}
+
+/// Row `index`'s label in `vscroll-derived`, at `mark`.
+pub fn derived_label(index: usize, mark: i64) -> String {
+    format!("{} · {mark}", fixed_label(index))
+}
+/// The same, written onto `out`.
+#[allow(dead_code)]
+pub fn write_derived_label(out: &mut String, index: usize, mark: i64) {
+    use std::fmt::Write;
+    let _ = write!(out, "{} · {mark}", fixed_label(index));
 }
 
 /// Median, p10, p90, min and max of `samples` (ns per operation).
