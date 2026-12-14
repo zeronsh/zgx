@@ -561,7 +561,13 @@ pub unsafe fn build(raw: &RawTree) -> View {
                 _ => Rc::default(),
             };
             // SAFETY: the caller's.
-            return keep(view, unsafe { Copied::of(raw) }, (false, false), keeping);
+            return keep(
+                view,
+                unsafe { Copied::of(raw) },
+                (false, false),
+                keeping,
+                None,
+            );
         }
         return view;
     }
@@ -703,16 +709,31 @@ unsafe fn kept(raw: &RawTree, composed: Option<&'static Composed>) -> View {
     let keeping = Rc::<Keeping>::default();
     // SAFETY: the caller's.
     let view = unsafe { tree_view(raw, composed, Some(keeping.clone())) };
-    keep(view, copy, (composed.is_some(), animates()), keeping)
+    let animated = animates();
+    // The runtime its named elements are on: the interface shown's.
+    let on = animated
+        .then(crate::native::areas::reactive::shown)
+        .flatten()
+        .map(|shown| crate::registry::made_signal(&shown.runtime));
+    keep(view, copy, (composed.is_some(), animated), keeping, on)
 }
 
 /// `view`, built from `copy` with `built` (owners' mount points, anime's
 /// elements), built again in its place as its runtime gains what it was
-/// built without: an owner's registry, or an app's first animation. Its
-/// components are built again from what they recorded in `keeping`, not by
-/// their builds, so what those made (`use_state`…) is the same.
-fn keep(view: View, copy: Copied, built: (bool, bool), keeping: Rc<Keeping>) -> View {
-    if built == (true, true) {
+/// built without: an owner's registry, or an app's first animation. Or
+/// at once, if its named elements are on a runtime other than the one it
+/// mounts on (`on`'s, its `made_signal`): built as another interface
+/// showed (an app's tree for an interface over it), they are its own's.
+/// Its components are built again from what they recorded in `keeping`,
+/// not by their builds, so what those made (`use_state`…) is the same.
+fn keep(
+    view: View,
+    copy: Copied,
+    built: (bool, bool),
+    keeping: Rc<Keeping>,
+    on: Option<Signal<u32>>,
+) -> View {
+    if built == (true, true) && on.is_none() {
         return view;
     }
     view.on_mount(move |handle| {
@@ -720,11 +741,12 @@ fn keep(view: View, copy: Copied, built: (bool, bool), keeping: Rc<Keeping>) -> 
             return;
         };
         let made = crate::registry::made_signal(&ui.runtime);
+        let mut elsewhere = on.is_some_and(|on| !on.ptr_eq(&made));
         let node = handle.node();
         let mut copy = Some(copy);
         ui.bind(node, move || {
             // Bumped as its runtime's registry is made, or anime's engine.
-            if made.get() == 0 {
+            if made.get() == 0 && !elsewhere {
                 return;
             }
             let Some(mut ui) = handle.ui() else {
@@ -732,7 +754,7 @@ fn keep(view: View, copy: Copied, built: (bool, bool), keeping: Rc<Keeping>) -> 
             };
             let composed = composed();
             let now = (composed.is_some(), animates());
-            let gained = now.0 && !built.0 || now.1 && !built.1;
+            let gained = std::mem::take(&mut elsewhere) || now.0 && !built.0 || now.1 && !built.1;
             if !gained {
                 return;
             }
@@ -744,14 +766,17 @@ fn keep(view: View, copy: Copied, built: (bool, bool), keeping: Rc<Keeping>) -> 
             // they let go of, it holds).
             let mut carried = copy.cleanups();
             keeping.cleanups(&mut carried);
+            let was = BUILDING.replace(Some(ui.runtime.clone()));
             // SAFETY: the copy's texts, and the caller's states and
             // functions, live as long as the view.
             let again = unsafe { tree_view(&copy.raw(), composed, Some(keeping.pass())) };
+            BUILDING.set(was);
             let again = keep(
                 again,
                 copy,
                 (now.0 || built.0, now.1 || built.1),
                 keeping.clone(),
+                None,
             );
             let runtime = ui.runtime.clone();
             runtime.untracked(|| {
@@ -773,6 +798,21 @@ fn keep(view: View, copy: Copied, built: (bool, bool), keeping: Rc<Keeping>) -> 
                 CARRIED.set(was);
             });
         });
+    })
+}
+
+thread_local! {
+    /// The runtime a kept tree is built again for, its interface's, while it
+    /// is (`building`).
+    static BUILDING: std::cell::Cell<Option<zgx::reactive::Runtime>> = const { std::cell::Cell::new(None) };
+}
+/// The runtime a tree is built for, when not the interface shown's: a kept
+/// tree built again for its own (`keep`).
+pub(crate) fn building() -> Option<zgx::reactive::Runtime> {
+    BUILDING.with(|b| {
+        let runtime = b.take();
+        b.set(runtime.clone());
+        runtime
     })
 }
 
