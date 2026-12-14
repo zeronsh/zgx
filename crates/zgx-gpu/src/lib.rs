@@ -6858,31 +6858,22 @@ macro_rules! text_arm {
                 push_highlight(
                     &mut $quads,
                     highlight,
-                    (x, y),
+                    ($bounds.x, $bounds.y),
                     $this.scale,
                     $item.effects.opacity,
                     $item.effects.edge_fade,
                     cull,
                 );
             } else {
-                $quads.extend(highlight.rects.iter().filter_map(|r| {
-                    let rect = Rect::new($bounds.x + r.x, $bounds.y + r.y, r.width, r.height);
-                    if let Some(limit) = cull
-                        && rect_outside(rect, limit)
-                    {
-                        return None;
-                    }
-                    Some(Quad {
-                        rect: [rect.x, rect.y, rect.width, rect.height],
-                        uv: [0.; 4],
-                        color: rgba(highlight.color, $item.effects.opacity),
-                        fade: $fade,
-                        options: [$item.effects.edge_fade, 0., 0., 0.],
-                        shape: [0.; 4],
-                        border: [0.; 4],
-                        mask: NO_MASK,
-                    })
-                }));
+                push_squares(
+                    &mut $quads,
+                    highlight,
+                    $bounds,
+                    $this.scale,
+                    ($item.effects.opacity, $item.effects.edge_fade),
+                    $fade,
+                    cull,
+                );
             }
         }
         // Its selected glyphs, in the selected-text colour.
@@ -24381,6 +24372,55 @@ fn push_highlight(
         }
         Some(quad)
     }));
+}
+/// A text's square selection rects, each edge on its own device pixel
+/// (`selection_rect`). Out of line: most text shows none, and the paint
+/// loop keeps its shape.
+#[cold]
+#[inline(never)]
+fn push_squares(
+    quads: &mut Vec<Quad>,
+    highlight: &zgx::scene::TextHighlight,
+    bounds: Rect,
+    scale: f32,
+    (opacity, edge_fade): (f32, f32),
+    fade: [f32; 4],
+    cull: Option<Rect>,
+) {
+    quads.extend(highlight.rects.iter().filter_map(|r| {
+        let rect = selection_rect(bounds, r, scale);
+        if let Some(limit) = cull
+            && rect_outside(rect, limit)
+        {
+            return None;
+        }
+        Some(Quad {
+            rect: [rect.x, rect.y, rect.width, rect.height],
+            uv: [0.; 4],
+            color: rgba(highlight.color, opacity),
+            fade,
+            options: [edge_fade, 0., 0., 0.],
+            shape: [0.; 4],
+            border: [0.; 4],
+            mask: NO_MASK,
+        })
+    }));
+}
+/// A text's square selection rect `r`, from where the node lies (`bounds`,
+/// not its glyphs' snapped origin), each edge on its own device pixel at
+/// `scale` as Blink snaps a selection's (`device_pixel`). Out of line:
+/// most text shows none, and the paint loop keeps its shape.
+#[cold]
+#[inline(never)]
+fn selection_rect(bounds: Rect, r: &Rect, scale: f32) -> Rect {
+    use zgx::scene::device_pixel;
+    let (left, top) = (
+        device_pixel(bounds.x + r.x, scale),
+        device_pixel(bounds.y + r.y, scale),
+    );
+    let right = device_pixel(bounds.x + r.x + r.width, scale);
+    let bottom = device_pixel(bounds.y + r.y + r.height, scale);
+    Rect::new(left, top, right - left, bottom - top)
 }
 /// A text node's marks: as shapes, as a selection is, if they were set so
 /// (`Scene::set_text_mark_shapes`); otherwise each rounded a little, as a

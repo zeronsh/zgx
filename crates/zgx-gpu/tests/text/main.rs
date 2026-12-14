@@ -3,6 +3,8 @@
 //! listed here.
 #[path = "../aat_caches_lazy.rs"]
 mod aat_caches_lazy;
+#[path = "../caret_place.rs"]
+mod caret_place;
 #[cfg(target_os = "macos")]
 #[path = "../cjk_cascade.rs"]
 mod cjk_cascade;
@@ -28,6 +30,8 @@ mod fallback_baseline;
 mod fallback_per_character;
 #[path = "../fallback_span_strut.rs"]
 mod fallback_span_strut;
+#[path = "../field_normal_line.rs"]
+mod field_normal_line;
 #[path = "../first_font.rs"]
 mod first_font;
 #[cfg(target_os = "macos")]
