@@ -974,13 +974,17 @@ fn fallback_spans<'a>(
     if faces[0].is_none() && !matches!(font.family, zgx::text_layout::FontFamily::Named(_)) {
         faces[0] = fonts.primary_font(&base);
     }
-    let mut ranges: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
-    for (start, grapheme) in text.grapheme_indices(true) {
-        let selected = faces
+    // Each face's character map, read once: read for each grapheme, it was
+    // nearly half of what finding a terminal's rows' spans cost.
+    let charmaps: smallvec::SmallVec<[_; 4]> = faces
+        .iter()
+        .map(|face| face.as_ref().map(|face| face.as_swash().charmap()))
+        .collect();
+    let selected = |grapheme: &str| {
+        charmaps
             .iter()
-            .position(|face| {
-                face.as_ref().is_some_and(|face| {
-                    let map = face.as_swash().charmap();
+            .position(|map| {
+                map.as_ref().is_some_and(|map| {
                     grapheme.chars().all(|c| {
                         c.is_control()
                             || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}')
@@ -988,13 +992,39 @@ fn fallback_spans<'a>(
                     })
                 })
             })
-            .unwrap_or(0);
-        if let Some((range, previous)) = ranges.last_mut()
-            && *previous == selected
-        {
-            range.end = start + grapheme.len();
-        } else {
-            ranges.push((start..start + grapheme.len(), selected));
+            .unwrap_or(0)
+    };
+    let mut ranges: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    if text.is_ascii() && charmaps.len() < usize::from(u8::MAX) {
+        // ASCII: each byte a grapheme of its own, but for a CR LF pair, whose
+        // two take the same face (controls, the first face there is), and
+        // each byte's face found once.
+        let mut chosen = [u8::MAX; 128];
+        for (start, byte) in text.bytes().enumerate() {
+            let face = &mut chosen[usize::from(byte)];
+            if *face == u8::MAX {
+                *face = selected(&text[start..start + 1]) as u8;
+            }
+            add_span(&mut ranges, start..start + 1, usize::from(*face));
+        }
+    } else {
+        // A grapheme of one character takes the face found for it last
+        // (by its low bits): a terminal's pictures are a few characters
+        // over and over.
+        let mut chosen = [(u32::MAX, 0_u8); 64];
+        for (start, grapheme) in text.grapheme_indices(true) {
+            let mut chars = grapheme.chars();
+            let face = match (chars.next(), chars.next()) {
+                (Some(c), None) if charmaps.len() < usize::from(u8::MAX) => {
+                    let kept = &mut chosen[c as usize & 63];
+                    if kept.0 != u32::from(c) {
+                        *kept = (u32::from(c), selected(grapheme) as u8);
+                    }
+                    usize::from(kept.1)
+                }
+                _ => selected(grapheme),
+            };
+            add_span(&mut ranges, start..start + grapheme.len(), face);
         }
     }
     // A fallback family's spans keep the first's face's ascent and descent:
@@ -1012,6 +1042,22 @@ fn fallback_spans<'a>(
             )
         })
         .collect()
+}
+/// `range` in the face at `selected` (`fallback_spans`), one span with the
+/// last where that is in the same face.
+#[inline]
+fn add_span(
+    ranges: &mut Vec<(std::ops::Range<usize>, usize)>,
+    range: std::ops::Range<usize>,
+    selected: usize,
+) {
+    if let Some((last, previous)) = ranges.last_mut()
+        && *previous == selected
+    {
+        last.end = range.end;
+    } else {
+        ranges.push((range, selected));
+    }
 }
 /// Whether the buffer's last line ends in a line break, leaving no row for a
 /// caret after it.
@@ -1981,6 +2027,38 @@ impl Baselines {
             above,
         };
     }
+}
+/// `run`'s baseline at `scale`, in device pixels below its text's top, for
+/// text drawn through a turn (`device_text`), unrounded: where Blink lays
+/// it out at the scale. A line height set in pixels (not `normal`) is that
+/// many points at the scale, the font's ascent and descent rounded there
+/// and the half-leading floored, though their rounding in points fills it,
+/// where `Baselines::of` takes a strut so filled for a normal line's (the
+/// ascent alone, as a normal line's leading is none); a normal line is as
+/// `of` places it. Chrome then puts a turned line's row on a whole pixel of
+/// the layer's own space, as an upright one's on the window's: 14px/18px
+/// Geist at 1.25x has its baseline 17 below its top there (`of`: 18), and
+/// one starting 7.5 down sits on 25 (`of`: 25.5, unrounded).
+#[doc(hidden)]
+#[cold]
+#[inline(never)]
+pub fn turned_baseline(
+    run: &cosmic_text::LayoutRun<'_>,
+    strut: [f32; 3],
+    scale: f32,
+    normal: bool,
+) -> f32 {
+    let [ascent, descent, strut_height] = strut;
+    if strut_height <= 0. {
+        return run.line_y * scale;
+    }
+    let (a, d) = (round_px(ascent * scale), round_px(descent * scale));
+    let above = match normal && strut_height == round_px(ascent) + round_px(descent) {
+        true => a,
+        false => floor_px((strut_height * scale - a - d) / 2.) + a,
+    };
+    let less = (strut_height - (ascent + descent)) / 2. + ascent;
+    (run.line_y - less) * scale + above
 }
 thread_local! {
     /// The phase lines are placed for (`begin_line_phase`), in 64ths of a
@@ -4000,6 +4078,63 @@ mod rich_tests {
         );
         assert!(glyphs.iter().all(|g| g.font_id == second));
     }
+    /// Each character takes the first family that has it, a control the
+    /// first there is, and neighbours in one family make one span: ASCII
+    /// text (looked up byte by byte) as any other.
+    #[test]
+    fn fallback_spans_take_the_first_family_with_each_character() {
+        use zgx::text_layout::FontFamily;
+        let mut fonts = bundled_test_fonts();
+        // A face with "A" alone.
+        fonts.db_mut().load_font_data(
+            include_bytes!("../../zgx-gpu/tests/fonts/NoSpace-subset.ttf").to_vec(),
+        );
+        let font = FontStyle {
+            family: FontFamily::from("Zgx NoSpace"),
+            fallbacks: vec![FontFamily::from("zgx test first")].into(),
+            ..Default::default()
+        };
+        let spans = |fonts: &mut FontSystem, text: &str| {
+            fallback_spans(fonts, text, &font, attrs(&font, 20.))
+                .into_iter()
+                .map(|(text, attrs)| match attrs.family {
+                    Family::Name(name) => (text.to_owned(), name.to_owned()),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let span = |text: &str, family: &str| (text.to_owned(), family.to_owned());
+        assert_eq!(
+            spans(&mut fonts, "AxA\r\nA b"),
+            [
+                span("A", "Zgx NoSpace"),
+                span("x", "zgx test first"),
+                span("A\r\nA", "Zgx NoSpace"),
+                span(" b", "zgx test first"),
+            ]
+        );
+        assert_eq!(
+            spans(&mut fonts, "AxA\r\nA b\u{e9}"),
+            [
+                span("A", "Zgx NoSpace"),
+                span("x", "zgx test first"),
+                span("A\r\nA", "Zgx NoSpace"),
+                span(" b\u{e9}", "zgx test first"),
+            ]
+        );
+        // "A" and "Á" (0x41, 0xc1) found in turn where each is kept, and a
+        // grapheme of two characters.
+        assert_eq!(
+            spans(&mut fonts, "A\u{c1}A\u{c1}e\u{301}A"),
+            [
+                span("A", "Zgx NoSpace"),
+                span("\u{c1}", "zgx test first"),
+                span("A", "Zgx NoSpace"),
+                span("\u{c1}e\u{301}", "zgx test first"),
+                span("A", "Zgx NoSpace"),
+            ]
+        );
+    }
     #[test]
     fn opentype_features_change_actual_ligatures_and_share_canonical_keys() {
         use zgx::text_layout::{FontFamily, FontFeatures};
@@ -5317,6 +5452,68 @@ mod line_pitch_tests {
         }
     }
 
+    /// Text drawn through a turn has its baseline where Chrome lays it out
+    /// at the scale (`turned_baseline`): 14 px in an 18 px line at 1.25x
+    /// is 17 below its top (Chrome's H, in a box on row 213 holding it 7.5
+    /// down, stands on row 238: 25 down, which only a baseline in [17,
+    /// 17.5) rounds to), where `Baselines::of`, rounding the strut in
+    /// points, gives 18; 15 in 20 there is 19 (Chrome's in [19, 20)). At
+    /// 1x and 2x it is upright text's, as is a normal line's at any scale.
+    #[test]
+    fn a_turned_baseline_is_laid_out_at_the_scale() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        let geist = |line: f32| FontStyle {
+            family: FontFamily::Named("Geist".into()),
+            line_height: LineHeight::px(line),
+            ..Default::default()
+        };
+        for (size, line, scale, turned) in [
+            (14., 18., 1.25, 17.),
+            (15., 20., 1.25, 19.),
+            (14., 18., 1., 14.),
+            (14., 18., 2., 28.),
+            (15., 20., 1., 15.),
+            (15., 20., 2., 30.),
+        ] {
+            let laid = ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(line));
+            let mut runs = laid.buffer.layout_runs();
+            let run = runs.next().unwrap();
+            let below = turned_baseline(&run, runs.last_strut(), scale, false);
+            assert_eq!(
+                (below * 100.).round() / 100.,
+                turned,
+                "{size} px in {line} at {scale}x"
+            );
+            if scale != 1.25 {
+                assert_eq!(laid.drawn_baselines(scale)[0], turned, "upright's");
+            }
+        }
+        // A normal line is placed as upright text's is: its leading none.
+        for (size, scale) in [(18., 2.), (14., 1.25), (13., 1.)] {
+            let laid = ShapedText::with_font(
+                &mut fonts,
+                "Quartz",
+                size,
+                None,
+                &FontStyle {
+                    family: FontFamily::Named("Geist".into()),
+                    ..Default::default()
+                },
+            );
+            let mut runs = laid.buffer.layout_runs();
+            let run = runs.next().unwrap();
+            let below = turned_baseline(&run, runs.last_strut(), scale, true);
+            assert_eq!(
+                (below * 100.).round() / 100.,
+                laid.drawn_baselines(scale)[0],
+                "normal {size} px at {scale}x"
+            );
+        }
+    }
+
     /// A kept pitch answers every copy of a style, its family named by
     /// any allocation of the name, and is forgotten when a face is added.
     #[test]
@@ -5474,8 +5671,348 @@ mod hinted_outline_tests {
         assert!(kept.hinted().0 > 0, "outlines kept");
         assert_eq!(each.hinted(), (0, 0), "none kept when off");
     }
+
+    /// A slanted glyph (italic asked of a face without one) is drawn from
+    /// its unhinted outline, as Chrome's Skia hints no glyph that isn't axis
+    /// aligned: DejaVu Sans's "x" at 15 px, whose hinted x-height is 9 whole
+    /// rows, is 8.2 slanted in Chrome, its top row part covered.
+    #[test]
+    fn a_slanted_glyph_is_drawn_unhinted() {
+        use cosmic_text::{CacheKeyFlags, Style};
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut cache = SwashCache::new();
+        let mut key_of = |style| {
+            let mut buffer = Buffer::new_empty(Metrics::new(15., 20.));
+            let attrs = Attrs::new()
+                .family(Family::Name("DejaVu Sans"))
+                .style(style);
+            buffer.set_text("x", &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(&mut fonts, false);
+            let run = buffer.layout_runs().next().expect("a line");
+            run.glyphs[0].physical((0., 0.), 1.).cache_key
+        };
+        let (upright, slanted) = (key_of(Style::Normal), key_of(Style::Italic));
+        assert!(slanted.flags.contains(CacheKeyFlags::FAKE_ITALIC));
+        let mut image = |key: cosmic_text::CacheKey| {
+            let image = cache.get_image_uncached(&mut fonts, key).expect("x");
+            (image.data, image.placement.top, image.placement.height)
+        };
+        let unhinted = |key: cosmic_text::CacheKey| cosmic_text::CacheKey {
+            flags: key.flags | CacheKeyFlags::DISABLE_HINTING,
+            ..key
+        };
+        assert_ne!(image(upright), image(unhinted(upright)), "hinted upright");
+        assert_eq!(
+            image(slanted),
+            image(unhinted(slanted)),
+            "slanted, unhinted"
+        );
+    }
 }
 
+#[cfg(test)]
+mod skia_glyph_masks {
+    //! Linux glyph masks are Skia's (`cosmic_text::skia_glyph_mask`, its
+    //! analytic anti-aliasing as Chrome fills an A8 glyph mask): each
+    //! outline's bytes as skia-python 144.1 fills it, translated to its
+    //! bounds rounded out, as `SkScalerContext::GenerateImageFromPath` draws.
+    use swash::zeno::{Format, Mask, Origin, Vector, Verb};
+
+    #[derive(Clone, Copy)]
+    enum C {
+        M(f32, f32),
+        L(f32, f32),
+        Q(f32, f32, f32, f32),
+        Z,
+    }
+    use C::*;
+
+    fn outline(cmds: &[C]) -> (Vec<Vector>, Vec<Verb>) {
+        let (mut points, mut verbs) = (Vec::new(), Vec::new());
+        for &c in cmds {
+            match c {
+                M(x, y) => {
+                    points.push(Vector::new(x, y));
+                    verbs.push(Verb::MoveTo);
+                }
+                L(x, y) => {
+                    points.push(Vector::new(x, y));
+                    verbs.push(Verb::LineTo);
+                }
+                Q(x1, y1, x, y) => {
+                    points.extend([Vector::new(x1, y1), Vector::new(x, y)]);
+                    verbs.push(Verb::QuadTo);
+                }
+                Z => verbs.push(Verb::Close),
+            }
+        }
+        (points, verbs)
+    }
+
+    /// The outline (y up) at `offset` gives Skia's mask: where it is (left,
+    /// top up from the baseline, width, height) and its rows in hex.
+    fn check(cmds: &[C], offset: (f32, f32), at: (i32, i32, u32, u32), rows: &[&str]) {
+        let (points, verbs) = outline(cmds);
+        let offset = Vector::new(offset.0, offset.1);
+        let (placement, data) = cosmic_text::skia_glyph_mask(&points, &verbs, offset);
+        let got = (
+            placement.left,
+            placement.top,
+            placement.width,
+            placement.height,
+        );
+        assert_eq!(got, at, "placement");
+        let hex: Vec<String> = data
+            .chunks(placement.width as usize)
+            .map(|row| row.iter().map(|b| format!("{b:02x}")).collect())
+            .collect();
+        assert_eq!(hex, rows);
+    }
+
+    /// A rectangle two pixels wide at fractional edges: too narrow for
+    /// `blitFatAntiRect`, filled by AAA into its mask.
+    #[test]
+    fn fractional_rect() {
+        check(
+            &[M(0.4, 0.3), L(1.7, 0.3), L(1.7, 6.8), L(0.4, 6.8), Z],
+            (0.25, 0.0),
+            (0, 7, 2, 7),
+            &["43b6", "5af2", "5af2", "5af2", "5af2", "5af2", "43b6"],
+        );
+    }
+
+    /// A rectangle under a pixel tall: `blitFatAntiRect`.
+    #[test]
+    fn thin_rect() {
+        check(
+            &[
+                M(0.25, -0.4),
+                L(12.6, -0.4),
+                L(12.6, -1.1),
+                L(0.25, -1.1),
+                Z,
+            ],
+            (0.0, 0.0),
+            (0, 0, 13, 2),
+            &["7299999999999999999999995b", "1319191919191919191919190f"],
+        );
+    }
+
+    /// A triangle (convex: `walk_convex_edges`).
+    #[test]
+    fn triangle() {
+        check(
+            &[M(1.0, 1.0), L(9.5, 2.25), L(4.3, 8.8), Z],
+            (0.5, 0.25),
+            (1, 10, 9, 9),
+            &[
+                "000000000000000000",
+                "000000633c00000000",
+                "000001d5ea15000000",
+                "000048ffffc3050000",
+                "0000b0ffffff980000",
+                "001dfbffffffff6800",
+                "0088fffffffffffa3c",
+                "0aebfffffffee0ba78",
+                "3e9a744f2906000000",
+            ],
+        );
+    }
+
+    /// A contour of quadratic curves and a line.
+    #[test]
+    fn quad_contour() {
+        check(
+            &[
+                M(14.3, 8.0),
+                Q(14.3, 14.3, 8.0, 14.3),
+                Q(1.7, 14.3, 1.7, 8.0),
+                Q(1.7, 1.7, 8.0, 1.7),
+                L(11.2, 1.9),
+                Q(14.3, 3.1, 14.3, 8.0),
+                Z,
+            ],
+            (0.0, 0.0),
+            (1, 15, 14, 14),
+            &[
+                "0000000000022c2c020000000000",
+                "0000045fc6f8fffff8c65d040000",
+                "0007d2ffffffffffffffffd00700",
+                "0078ffffffffffffffffffff7800",
+                "00efffffffffffffffffffffe700",
+                "18ffffffffffffffffffffffff10",
+                "40ffffffffffffffffffffffff38",
+                "40ffffffffffffffffffffffff40",
+                "18ffffffffffffffffffffffff28",
+                "00f0fffffffffffffffffffff106",
+                "0090ffffffffffffffffffffa800",
+                "000cd5fffffffffffffffff52800",
+                "00000786faffffffffffd33f0000",
+                "00000000041e3537230f00000000",
+            ],
+        );
+    }
+
+    /// A square with a square hole wound the other way (`walk_edges`).
+    #[test]
+    fn hole() {
+        check(
+            &[
+                M(0.0, 0.0),
+                L(10.5, 0.0),
+                L(10.5, 10.5),
+                L(0.0, 10.5),
+                Z,
+                M(3.2, 3.2),
+                L(3.2, 7.6),
+                L(7.6, 7.6),
+                L(7.6, 3.2),
+                Z,
+            ],
+            (0.25, 0.0),
+            (0, 11, 11, 11),
+            &[
+                "6080808080808080808060",
+                "c0ffffffffffffffffffc0",
+                "c0ffffffffffffffffffc0",
+                "c0ffffb980808093ffffc0",
+                "c0ffff7300000027ffffc0",
+                "c0ffff7300000027ffffc0",
+                "c0ffff7300000027ffffc0",
+                "c0ffff954040405cffffc0",
+                "c0ffffffffffffffffffc0",
+                "c0ffffffffffffffffffc0",
+                "c0ffffffffffffffffffc0",
+            ],
+        );
+    }
+
+    /// Wider than 32 pixels and not convex: Skia's safe run blitter, a row
+    /// at a time.
+    #[test]
+    fn wide() {
+        check(
+            &[
+                M(0.3, 0.2),
+                L(44.7, 3.1),
+                Q(30.0, 9.0, 44.2, 15.6),
+                L(1.1, 12.4),
+                Q(15.0, 6.5, 0.3, 0.2),
+                Z,
+            ],
+            (0.75, 0.5),
+            (1, 17, 45, 17),
+            &[
+                "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+                "0000000000000000000000000000000000000000000000000000000000011022344557697b8d9eb0c2d4ba3300",
+                "0000000000000000000000000000000017293b4d5f718294a6b8cadbedffffffffffffffffffffffe95f000000",
+                "000b1d2f41536476889aacbdcfe1f3ffffffffffffffffffffffffffffffffffffffffffffffffb11200000000",
+                "0053d3ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff75000000000000",
+                "00000054e2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff9a00000000000000",
+                "000000000ea5ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3000000000000000",
+                "00000000000095ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0800000000000000",
+                "00000000000000d2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff4e00000000000000",
+                "0000000000000085ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffdd16000000000000",
+                "0000000000000095ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd5220000000000",
+                "00000000000015edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7900000000",
+                "000000000012d6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffdb660600",
+                "0000000033e0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefdfcfbfaf9f7b0a",
+                "0000006fffffffffffffffffffffffffffffffffffecdccdbcad9d8d7d6e5e4e3d2e1e0e000000000000000000",
+                "096de0fff9e9d9c9b9aa9a8a7a6a5a4a3b2b1b0b00000000000000000000000000000000000000000000000000",
+                "26291a0a0000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            ],
+        );
+    }
+
+    /// Where coverage lies (its centre, y up from the baseline).
+    fn centre(left: i32, top: i32, width: u32, data: &[u8]) -> (f32, f32) {
+        let (mut x, mut y, mut sum) = (0., 0., 0.);
+        for (i, &a) in data.iter().enumerate() {
+            let (col, row) = ((i % width as usize) as f32, (i / width as usize) as f32);
+            x += a as f32 * (left as f32 + col + 0.5);
+            y += a as f32 * (top as f32 - row - 0.5);
+            sum += a as f32;
+        }
+        (x / sum, y / sum)
+    }
+
+    /// A subpixel offset moves Skia's mask as it moves zeno's: right for x,
+    /// up for y, both up from the baseline. (Their edges differ by a level
+    /// here and there, Skia snapping edges to quarter pixels in y, so their
+    /// centres differ by a few hundredths; a flipped offset would move one
+    /// the other way by twice the offset.)
+    #[test]
+    fn an_offset_moves_the_mask_as_zenos() {
+        let (points, verbs) = outline(&[
+            M(14.3, 8.0),
+            Q(14.3, 14.3, 8.0, 14.3),
+            Q(1.7, 14.3, 1.7, 8.0),
+            Q(1.7, 1.7, 8.0, 1.7),
+            L(11.2, 1.9),
+            Q(14.3, 3.1, 14.3, 8.0),
+            Z,
+        ]);
+        let centres = |x: f32, y: f32| {
+            let offset = Vector::new(x, y);
+            let (p, data) = cosmic_text::skia_glyph_mask(&points, &verbs, offset);
+            let skia = centre(p.left, p.top, p.width, &data);
+            // As cosmic-text draws a glyph with zeno.
+            let mut data = Vec::new();
+            let p = Mask::new((&points[..], &verbs[..]))
+                .format(Format::Alpha)
+                .origin(Origin::BottomLeft)
+                .offset(offset)
+                .render_offset(offset)
+                .inspect(|fmt, w, h| data.resize(fmt.buffer_size(w, h), 0))
+                .render_into(&mut data[..], None);
+            (skia, centre(p.left, p.top, p.width, &data))
+        };
+        let (skia_0, zeno_0) = centres(0., 0.);
+        for (x, y) in [
+            (0.25, 0.),
+            (0., 0.25),
+            (0.5, 0.5),
+            (0.75, 0.75),
+            (0., -0.4),
+            (0.3, 1.6),
+        ] {
+            let (skia, zeno) = centres(x, y);
+            let moved = (skia.0 - skia_0.0, skia.1 - skia_0.1);
+            let zeno_moved = (zeno.0 - zeno_0.0, zeno.1 - zeno_0.1);
+            assert!(
+                (moved.0 - zeno_moved.0).abs() < 0.06 && (moved.1 - zeno_moved.1).abs() < 0.06,
+                "at ({x}, {y}): Skia's moved {moved:?}, zeno's {zeno_moved:?}"
+            );
+            assert!(
+                (skia.0 - zeno.0).abs() < 0.1 && (skia.1 - zeno.1).abs() < 0.1,
+                "at ({x}, {y}): Skia's {skia:?}, zeno's {zeno:?}"
+            );
+        }
+    }
+
+    /// A contour after a close with no move of its own starts where the
+    /// last one did (`SkPathBuilder`'s implicit move), and verbs past the
+    /// points are dropped: masks as of the paths spelled out.
+    #[test]
+    fn an_implicit_move_and_points_run_short() {
+        let mask = |points: &[Vector], verbs: &[Verb]| {
+            let (p, data) = cosmic_text::skia_glyph_mask(points, verbs, Vector::new(0.25, 0.));
+            ((p.left, p.top, p.width, p.height), data)
+        };
+        let square = [M(0.3, 0.2), L(6.1, 0.2), L(6.1, 6.4), L(0.3, 6.4), Z];
+        let (points, mut verbs) = outline(&[&square[..], &[L(9.6, 0.2), L(9.6, 3.7), Z]].concat());
+        let spelled = outline(&[&square[..], &[M(0.3, 0.2), L(9.6, 0.2), L(9.6, 3.7), Z]].concat());
+        assert_eq!(mask(&points, &verbs), mask(&spelled.0, &spelled.1));
+        verbs.extend([Verb::MoveTo, Verb::QuadTo]);
+        assert_eq!(mask(&points, &verbs), mask(&spelled.0, &spelled.1));
+        // A line with no point left: the path up to it.
+        let short = &points[..points.len() - 1];
+        let spelled = outline(&[&square[..], &[M(0.3, 0.2), L(9.6, 0.2)]].concat());
+        assert_eq!(mask(short, &verbs[..7]), mask(&spelled.0, &spelled.1));
+    }
+}
 /// A text's width as Blink lays it out (`zgx::text_layout::layout_width`).
 pub(crate) use zgx::text_layout::layout_width;
 
@@ -5559,5 +6096,48 @@ mod chrome_contrast_tables {
             (0..8).map(scale255).collect::<Vec<_>>(),
             [0, 36, 73, 109, 146, 182, 219, 255]
         );
+    }
+}
+
+#[cfg(test)]
+mod skia_advance_tests {
+    use super::*;
+    use zgx::text_layout::{FontFamily, FontStyle};
+
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+
+    /// On macOS a glyph's advance is a whole 65536th of a pixel, toward
+    /// zero, as Chrome's are there (Blink truncates Skia's to HarfBuzz's
+    /// 16.16): Geist's S at 15 px, 640 units, is 9.5999908, not 9.6, and the
+    /// h of "Sph" sits at 18.374985, below the quarter pixel's edge Chrome
+    /// draws it under, not on it. Both placements, the buffer's and the
+    /// prepared words' (most plain text drawn), take them alike.
+    #[test]
+    fn a_glyphs_advance_is_a_whole_65536th_toward_zero() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        let style = FontStyle {
+            family: FontFamily::Named("Geist".into()),
+            ..Default::default()
+        };
+        let (p, h) = match cfg!(target_os = "macos") {
+            true => (629_145. / 65536., 1_204_223. / 65536.),
+            false => (15. * 0.64, 18.375),
+        };
+        let shaped = ShapedText::with_font(&mut fonts, "Sphinx", 15., None, &style);
+        let run = shaped.buffer.layout_runs().next().expect("a line");
+        let text: zgx::TextStr = "Sphinx".into();
+        let mut cache = crate::prepared::TextCache::default();
+        let laid = cache.layout_plain(&mut fonts, &text, 15., &style, None);
+        let prepared = laid.runs(None).next().expect("a line");
+        for (glyphs, of) in [
+            (run.glyphs, "the buffer"),
+            (prepared.glyphs, "prepared words"),
+        ] {
+            assert_eq!((glyphs[1].x, glyphs[2].x), (p, h), "{of}");
+        }
     }
 }
