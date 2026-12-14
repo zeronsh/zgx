@@ -624,6 +624,18 @@ fn words(
 fn field() -> (View, String) {
     field_with("Retained views", |editor| editor, "")
 }
+/// Geist as a page names it for zgx's `font_family("Geist")`: ending in
+/// the generic family zgx's fallback after a named family is
+/// (`text_breadth`'s blocks write theirs alike). On Linux the system's
+/// face first, DejaVu Sans, Chrome's `system-ui` there (its `sans-serif`
+/// is Liberation Sans, and a family alone falls back to its standard
+/// font, Liberation Serif, for Hebrew and Greek); elsewhere `sans-serif`
+/// (Windows' Arial, as zgx's named families continue there).
+pub(crate) const GEIST_CSS: &str = if cfg!(target_os = "linux") {
+    "Geist,system-ui,sans-serif"
+} else {
+    "Geist,sans-serif"
+};
 /// `field` holding `value`, its editor styled further by `look` in zgx and
 /// its `<input>` by `css`, a style sheet's rules (`input::selection`).
 fn field_with(value: &'static str, look: fn(View) -> View, css_rules: &str) -> (View, String) {
@@ -644,7 +656,7 @@ fn field_with(value: &'static str, look: fn(View) -> View, css_rules: &str) -> (
             .text_size(16.)
             .text_color(INK),
         format!(
-            "<div style=\"position:absolute;left:10px;top:10px;width:220px;height:36px\"><style>{css_rules}</style><input value=\"{value}\" style=\"box-sizing:border-box;width:100%;height:100%;margin:0;padding:0 8px;background:#fff;border:1px solid {};border-radius:4px;outline:none;font:400 16px Geist;color:{}\"></div>",
+            "<div style=\"position:absolute;left:10px;top:10px;width:220px;height:36px\"><style>{css_rules}</style><input value=\"{value}\" style=\"box-sizing:border-box;width:100%;height:100%;margin:0;padding:0 8px;background:#fff;border:1px solid {};border-radius:4px;outline:none;font:400 16px {GEIST_CSS};color:{}\"></div>",
             css(GREY),
             css(INK)
         ),

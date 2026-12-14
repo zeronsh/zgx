@@ -108,7 +108,7 @@ fn mixed_paragraph() -> (View, String) {
     .line_height(28.)
     .text_color(INK);
     let html = format!(
-        "<style>.mixed::selection,.mixed *::selection{{background:{}}}</style><div class=mixed style=\"position:absolute;left:10px;top:10px;width:300px;font:400 14px/28px Geist,sans-serif;color:{}\">Small <span style=\"font-size:22px\">large </span><span style=\"color:{}\">blue </span>🎉 שלום and more</div>",
+        "<style>.mixed::selection,.mixed *::selection{{background:{}}}</style><div class=mixed style=\"position:absolute;left:10px;top:10px;width:300px;font:400 14px/28px {GEIST_CSS};color:{}\">Small <span style=\"font-size:22px\">large </span><span style=\"color:{}\">blue </span>🎉 שלום and more</div>",
         css(WASH),
         css(INK),
         css(BLUE)
