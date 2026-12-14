@@ -199,6 +199,10 @@ SCENES = [
     # without them (0.23% to 0.33%), the other cells about the same.
     ('script-update', 'zgx-script', 'update_bench', {'TICKS': '200', 'GLIBC_TUNABLES': 'glibc.malloc.mxfast=0'}),
     ('anime', 'zgx-script', 'anime_bench', {}),
+    # The same motion built and animated through zgx-c, as an Odin app does
+    # (anime_c_bench): every dot a native tree's node with a class, one
+    # `zgx_animate`. What anime's native elements cost over Luau's.
+    ('anime-c', 'zgx-c', 'anime_c_bench', {}),
     ('script-layout', 'zgx-script', 'script_layout_bench', {}),
     # Spans in Luau: read, lowered and mounted again each pass (plain, then
     # shaped as a markdown paragraph is), and restyled through a state.
