@@ -138,7 +138,8 @@ def gtk4_app():
     @ctypes.CFUNCTYPE(P, P, P)
     def children(item, data):
         leaves = branches.get(g.gtk_string_object_get_string(item))
-        return strings(*leaves) if leaves else None
+        # An address: ctypes takes no c_void_p back from a callback.
+        return strings(*leaves).value if leaves else None
     gtk4_app.tree_callbacks = children
     g.gtk_tree_list_model_new.argtypes = [P, ctypes.c_int, ctypes.c_int, P, P, P]
     model = P(g.gtk_tree_list_model_new(strings("Fruits", "Vegetables", "Grains"), 0, 0, ctypes.cast(children, P), None, None))
@@ -812,6 +813,25 @@ def survey(args):
         # node is now (open or closed, chosen, checked, its value) and what is
         # told.
         result["controls"] = {}
+
+        # GTK4's AT-SPI takes no grab_focus: a click on it instead that
+        # changes nothing, a slider's on its knob, a drop-down's closed again.
+        def focus(target):
+            try:
+                if Atspi.Component.grab_focus(target):
+                    return
+            except GLib.Error:
+                pass
+            box = extents(target)
+            x, y = box.x + min(box.width // 2, 30), box.y + box.height // 2
+            if target.get_role_name() == "slider" and "Value" in target.get_interfaces():
+                low, high = Atspi.Value.get_minimum_value(target), Atspi.Value.get_maximum_value(target)
+                at = (Atspi.Value.get_current_value(target) - low) / (high - low) if high > low else 0
+                x = box.x + 12 + int(at * max(box.width - 24, 0))
+            subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True)
+            if target.get_role_name() == "combo box":
+                settle()
+                key("Escape")()
         shown_states = {"expandable", "expanded", "collapsed", "selected", "checked", "pressed", "focused"}
         for name, (how, start, keys) in CONTROL_KEYS.items():
             target = find(start)
@@ -837,7 +857,7 @@ def survey(args):
                 steps = [control_step("click " + start, lambda x=x, y=y: subprocess.run(
                     ["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True))]
             else:
-                steps = [control_step("focus " + start, lambda target=target: Atspi.Component.grab_focus(target))]
+                steps = [control_step("focus " + start, lambda target=target: focus(target))]
             for k in keys:
                 steps.append(control_step(k, key(KEYS[k])))
             # A menu or a drop-down left open closes before the next.
