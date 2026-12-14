@@ -14,6 +14,9 @@ pub(crate) fn sync(ui: &zgx::widgets::Ui) {
             objc2_app_kit::NSApplication::sharedApplication(main).isFullKeyboardAccessEnabled();
         ui.input.set_tab_reaches_text_only(!full);
     }
+    // A list's page keys, Home and End scroll it, as an NSTableView's do.
+    #[cfg(target_os = "macos")]
+    ui.input.set_list_keys_scroll(true);
     #[cfg(not(target_os = "macos"))]
     let _ = ui;
 }

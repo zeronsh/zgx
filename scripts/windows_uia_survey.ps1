@@ -270,6 +270,20 @@ public static class UiaSurvey {
         if (focused != null && focused.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) {
             r["value"] = Try(() => ((ValuePattern)pattern).Current.Value);
         }
+        // What the list focus is in (or is) says is chosen: the nearest
+        // element with the Selection pattern, and whether the focused one is.
+        if (focused != null && focused.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern)) {
+            r["focused_selected"] = Try(() => ((SelectionItemPattern)pattern).Current.IsSelected);
+        }
+        for (var e = focused; e != null; e = Try(() => TreeWalker.RawViewWalker.GetParent(e)) as AutomationElement) {
+            if (e.TryGetCurrentPattern(SelectionPattern.Pattern, out pattern)) {
+                var v = (SelectionPattern)pattern;
+                r["chosen"] = Try(() => v.Current.GetSelection().Select(Describe).ToList());
+                r["chosen_in"] = Describe(e);
+                break;
+            }
+            if (e == root) break;
+        }
         return Json(r);
     }
 }
