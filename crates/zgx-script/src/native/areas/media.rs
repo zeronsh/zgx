@@ -27,7 +27,7 @@ use std::{
 };
 use zgx::{
     canvas::Canvas,
-    compose::{View, canvas, component, image_signal, svg_signal, switch},
+    compose::{View, canvas, component, image_signal, svg, svg_signal, switch},
     decoration::{Corners, FillShader, ShaderUniforms},
     image::ImageData,
     reactive::Signal,
@@ -416,6 +416,24 @@ pub fn load_svg(src: &str) -> Result<Arc<SvgData>, String> {
     });
     Ok(svg)
 }
+/// An SVG's markup, read once while something holds it: found by the
+/// markup itself, with nothing made to look it up.
+pub fn load_svg_code(code: &str) -> Result<Arc<SvgData>, String> {
+    thread_local! {
+        static CODES: RefCell<HashMap<Box<str>, Weak<SvgData>>> = RefCell::default();
+    }
+    if let Some(svg) = CODES.with_borrow(|codes| codes.get(code).and_then(Weak::upgrade)) {
+        return Ok(svg);
+    }
+    let svg = Arc::new(
+        SvgData::new(Arc::<[u8]>::from(code.as_bytes())).map_err(|e| format!("code: {e}"))?,
+    );
+    CODES.with_borrow_mut(|codes| {
+        codes.retain(|_, kept| kept.strong_count() > 0);
+        codes.insert(code.into(), Arc::downgrade(&svg));
+    });
+    Ok(svg)
+}
 fn no_svg() -> Arc<SvgData> {
     thread_local! {
         static NOTHING: Arc<SvgData> = Arc::new(
@@ -758,18 +776,67 @@ unsafe fn svg_of(own: &[RawProp]) -> View {
     }
     let label = label_of(own);
     let (mut of, mut tint, mut transform) = (None, None, None);
+    // Markup or a file, as written: read where it is (`fixed`).
+    let (mut code, mut path) = (None, None);
     for p in own {
         match (p.prop, p.tag) {
             // SAFETY (each): the caller's.
-            (extra::SRC, tag::STR) => of = Some(Of::Path(unsafe { str_of(p) }.to_owned())),
-            (extra::SRC, tag::STATE_STR) => of = Some(Of::State(unsafe { held(p.a) })),
-            (extra::CODE, tag::STR) => {
-                of = Some(Of::Path(format!("code:{}", unsafe { str_of(p) })))
+            (extra::SRC, tag::STR) => (path, code, of) = (Some(unsafe { str_of(p) }), None, None),
+            (extra::SRC, tag::STATE_STR) => {
+                (path, code, of) = (None, None, Some(Of::State(unsafe { held(p.a) })))
             }
+            (extra::CODE, tag::STR) => (code, path, of) = (Some(unsafe { str_of(p) }), None, None),
             (extra::TINT, _) => tint = Some(unsafe { Tint::of(p) }),
             (extra::TRANSFORM, _) => transform = Some(affine(p)),
             _ => {}
         }
+    }
+    // A picture that can't change (its markup or file, uncoloured or in a
+    // colour of its own): drawn as Rust's `svg` draws one, with nothing to
+    // follow (a theme's colour, a state) and its markup read once while
+    // something holds it, found by the markup itself.
+    if code.is_some() || path.is_some() {
+        enum Fixed {
+            AsIs,
+            Current,
+            In(Color),
+        }
+        let fixed = match &tint {
+            None => Some(Fixed::AsIs),
+            Some(Tint::Given(p)) if p.tag == tag::BOOL && on(p) => Some(Fixed::Current),
+            Some(Tint::Given(p)) if p.tag == tag::BOOL => Some(Fixed::AsIs),
+            Some(Tint::Given(p)) if p.tag == tag::COLOR => Some(Fixed::In(color_of(p))),
+            Some(_) => None,
+        };
+        if let Some(fixed) = fixed {
+            let data = match (code, path) {
+                (Some(code), _) => load_svg_code(code),
+                (_, Some(path)) => load_svg(path),
+                _ => unreachable!(),
+            }
+            .unwrap_or_else(|why| {
+                if path.is_none_or(|p| !p.is_empty()) {
+                    eprintln!("zgx: {why}");
+                }
+                no_svg()
+            });
+            let data = match fixed {
+                Fixed::AsIs => data,
+                // `"currentColor"`: the text's colour, as CSS's.
+                Fixed::Current => Arc::new(data.current_color()),
+                Fixed::In(color) => Arc::new(data.tinted(color)),
+            };
+            let view = svg(label, data);
+            return match transform {
+                Some(transform) => view.with_transformation(transform),
+                None => view,
+            };
+        }
+        of = Some(Of::Path(match (code, path) {
+            (Some(code), _) => format!("code:{code}"),
+            (_, Some(path)) => path.to_owned(),
+            _ => unreachable!(),
+        }));
     }
     let shown = move |src: &str| {
         load_svg(src).unwrap_or_else(|why| {
@@ -1214,4 +1281,26 @@ unsafe fn shaded(mut view: View, own: &[RawProp]) -> View {
             make.clone(),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_svg_code;
+    use std::sync::Arc;
+
+    /// A list's thousand icons of one markup read it once: each finds the
+    /// picture the first made, by the markup itself, while one holds it.
+    #[test]
+    fn one_markup_is_read_once_while_held() {
+        let code = r#"<svg viewBox="0 0 4 4"><rect width="4" height="4"/></svg>"#;
+        let first = load_svg_code(code).unwrap();
+        for _ in 0..1000 {
+            assert!(Arc::ptr_eq(&first, &load_svg_code(code).unwrap()));
+        }
+        let other = load_svg_code(r#"<svg viewBox="0 0 4 4"><circle r="2"/></svg>"#).unwrap();
+        assert!(!Arc::ptr_eq(&first, &other));
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        assert!(weak.upgrade().is_none(), "the cache holds nothing itself");
+    }
 }
