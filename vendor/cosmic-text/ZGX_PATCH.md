@@ -694,6 +694,13 @@ the same bytes on 2.6 million masks (twelve faces, hinted and not, slanted,
 at six subpixel places, 4 to 424 px) for 19% fewer instructions at text
 sizes.
 
+On macOS the same fill takes a synthetic bold glyph (`FAKE_BOLD`), not
+kept: Chrome strokes Core Text's path for it and fills it with Skia
+(`fGenerateImageFromPath`), with neither font smoothing's dilation nor a
+mask gamma, where its other glyphs are Core Text's drawing (`skia_fills`).
+zeno's coverage left Geist's 24 px bold "4" with 38 along its bar's top
+row, Chrome's 64.
+
 ## COLRv1 colour glyphs (`colr-v1`)
 
 With the `colr-v1` feature, a glyph of a colour font with a COLRv1 paint
@@ -717,6 +724,12 @@ that isn't axis aligned (its FreeType typeface's `onFilterRec`: fake
 italic's skew counts). Hinted then slanted, DejaVu Sans's x-height at 15 px
 snapped to 9 whole rows; Chrome's is 8.2, its top row part covered.
 
+On macOS a synthetic bold glyph (`FAKE_BOLD`) is unhinted too, at every
+scale: Chrome draws it there from the stroked path Core Text gives, not
+through Core Text's drawing. Hinted at 1x (where swash otherwise hints,
+zgx-text's `hinted_at`), Geist's 14 px bold had its x-height a row taller
+than Chrome's.
+
 ## Synthetic bold, stroked (zgx-cosmic-text 0.20.1)
 
 Bold asked of a face without one (weight above 500, the face below 600) is
@@ -724,8 +737,10 @@ drawn stroked, as Skia synthesizes it (`SkScalerContextRec::
 useStrokeForFakeBold`): shaping sets `CacheKeyFlags::FAKE_BOLD`, and
 `LayoutGlyph::physical` the stroke's level for the text's size
 (`FAKE_BOLD_LEVEL`, `fake_bold_ratio`: 1/24 of the size at 9 px to 1/32 at
-36). swash emboldens by half the stroke on each side, centred, before any
-slant; advances stay the face's. A face's `bold` says whether it is bold at
+36). swash emboldens by half the stroke on each side, centred; advances stay
+the face's. A glyph both bold and slanted is slanted first, then emboldened
+(`slanted_bold`), as Skia strokes in the glyph's local space, its skew in it
+(`SkScalerContext::internalGetPath`). A face's `bold` says whether it is bold at
 the weight it is instanced at.
 
 ## Tab stops as Chrome's (zgx-cosmic-text 0.20.1)
