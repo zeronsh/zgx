@@ -225,6 +225,26 @@ pub(super) fn qualifies(font: &FontStyle) -> bool {
             .any(|(tag, _)| *tag == FontFeatures::HYPHENS)
 }
 
+/// Whether `kept`'s word before its word `next` ends in a glyph its face
+/// kerns into what follows: a space where `kerned.0` says a face kerns into
+/// one, else (another word) a break where `kerned.1` says a word has ended
+/// in one its face kerns (`WordCache::respace`). Inline in its loops, which
+/// ask it of every word.
+#[inline(always)]
+fn kerns_before(fonts: &mut FontSystem, kept: &Words, next: usize, kerned: (bool, bool)) -> bool {
+    let (shape, after) = (&kept.words[next - 1].1, &kept.words[next].1);
+    if shape.blank || !(if after.blank { kerned.0 } else { kerned.1 }) {
+        return false;
+    }
+    let Some(glyph) = shape.glyphs.last() else {
+        return false;
+    };
+    match after.blank {
+        true => fonts.kerns_into_space(glyph.font_id, glyph.glyph_id),
+        false => fonts.kerns_from_break(glyph.font_id, glyph.glyph_id),
+    }
+}
+
 impl WordCache {
     /// Keep only the words a prepared text holds: what was shown and went
     /// is shaped again if it comes back, and memory goes back to what is
@@ -293,8 +313,8 @@ impl WordCache {
     /// cosmic-text's lines shape both (its `respace`): as it was where what
     /// follows sets another line height than the word's.
     /// (Out of line and unable to fail, its call costs `words`' loop nothing
-    /// where no face kerns into a space and no word shaped alone may have
-    /// ended in a break: `FontSystem::kerning_past_words`.)
+    /// where no face kerns into a space and no word shaped alone has ended
+    /// in a break its face kerns: `FontSystem::kerning_past_words`.)
     #[cold]
     #[inline(never)]
     fn respace(
@@ -306,20 +326,15 @@ impl WordCache {
         taken: usize,
         size: f32,
     ) {
-        let (spaces, breaks) = (fonts.space_kerning(), fonts.broken());
-        let mut run = 0;
-        if spaces {
+        let kerned = (fonts.space_kerning(), fonts.broken());
+        // The run a word is in, and its font once looked up (`font`): one
+        // run's words all take the same.
+        let mut run = (0, None);
+        if kerned.0 {
             for next in taken + 1..kept.words.len() {
-                self.respace_at(
-                    fonts,
-                    text,
-                    runs,
-                    kept,
-                    next,
-                    (spaces, breaks),
-                    size,
-                    &mut run,
-                );
+                if kerns_before(fonts, kept, next, kerned) {
+                    self.respace_at(fonts, text, runs, kept, next, size, &mut run);
+                }
             }
             return;
         }
@@ -351,21 +366,18 @@ impl WordCache {
                 continue;
             }
             next += kept.words[next..].partition_point(|(start, _)| *start < end);
-            if kept.words.get(next).is_some_and(|(start, _)| *start == end) {
-                self.respace_at(
-                    fonts,
-                    text,
-                    runs,
-                    kept,
-                    next,
-                    (spaces, breaks),
-                    size,
-                    &mut run,
-                );
+            if kept.words.get(next).is_some_and(|(start, _)| *start == end)
+                && kerns_before(fonts, kept, next, kerned)
+            {
+                self.respace_at(fonts, text, runs, kept, next, size, &mut run);
             }
         }
     }
-    /// `respace` of the word before `kept`'s word `next`.
+    /// `respace` of the word before `kept`'s word `next`, which kerns into
+    /// what follows it (`kerns_before`); `run` the run `respace` is at and
+    /// its font. Out of line: most words don't kern into what follows.
+    #[cold]
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn respace_at(
         &mut self,
@@ -374,33 +386,22 @@ impl WordCache {
         runs: &[Run<'_>],
         kept: &mut Words,
         next: usize,
-        (spaces, breaks): (bool, bool),
         size: f32,
-        run: &mut usize,
+        run: &mut (usize, Option<u32>),
     ) {
         let end = kept.words[next].0;
         let at = next - 1;
         let ((start, shape), after) = (&kept.words[at], &kept.words[next].1);
         let start = *start;
-        if shape.blank || !(if after.blank { spaces } else { breaks }) {
-            return;
+        // Its run's font, looked up once a run (comparing styles), and only
+        // for a word that kerns into what follows.
+        while runs[run.0].end <= start {
+            *run = (run.0 + 1, None);
         }
-        let Some(glyph) = shape.glyphs.last() else {
-            return;
+        let id = match run.1 {
+            Some(id) => id,
+            None => *run.1.insert(self.font(&runs[run.0])),
         };
-        let kerns = match after.blank {
-            true => fonts.kerns_into_space(glyph.font_id, glyph.glyph_id),
-            false => fonts.kerns_from_break(glyph.font_id, glyph.glyph_id),
-        };
-        if !kerns {
-            return;
-        }
-        // Its run's font, looked up only for a word that kerns into what
-        // follows: most don't.
-        while runs[*run].end <= start {
-            *run += 1;
-        }
-        let id = self.font(&runs[*run]);
         let glyphs = shape.glyphs.len();
         let past = match after.blank {
             true => kept.words.get(at + 2).map_or(text.len(), |(next, _)| *next),

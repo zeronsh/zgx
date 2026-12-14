@@ -529,13 +529,13 @@ pub(crate) fn kerns_from_breaks(font: &FontRef<'_>) -> Arc<[u16]> {
 const BREAKS: &str = "-\u{2010}\u{2013}\u{2014}/";
 
 /// zgx: the bytes a word ending in one of `BREAKS` may end in ('-', '/',
-/// and the last of U+2010's, U+2013's and U+2014's), each
-/// `FontSystem::BROKEN`, the bit it sets in `past_kerning`; 0 for others.
-pub(crate) static BREAK_ENDS: [u8; 256] = {
+/// and the last of U+2010's, U+2013's and U+2014's), each 1; 0 for others
+/// (`may_end_in_break`).
+static BREAK_ENDS: [u8; 256] = {
     let mut ends = [0; 256];
     let mut at = 0;
     while at < 5 {
-        ends[[b'-', b'/', 0x90, 0x93, 0x94][at] as usize] = FontSystem::BROKEN;
+        ends[[b'-', b'/', 0x90, 0x93, 0x94][at] as usize] = 1;
         at += 1;
     }
     ends

@@ -5004,4 +5004,43 @@ mod tests {
             );
         }
     }
+
+    /// A word shaped alone ending in a break its face kerns into nothing
+    /// (ZgxKernComma's hyphen and en dash) leaves texts' words unlooked at
+    /// for one (`FontSystem::broken`): only a break its face kerns
+    /// (ZgxKernBreak's) has them shaped again with the word after it.
+    #[test]
+    fn only_a_break_its_face_kerns_has_words_looked_at_for_one() {
+        let faces: [(&str, &[u8], bool); 2] = [
+            (
+                "ZgxKernComma",
+                include_bytes!("../tests/fonts/ZgxKernComma.ttf"),
+                false,
+            ),
+            (
+                "ZgxKernBreak",
+                include_bytes!("../tests/fonts/ZgxKernBreak.ttf"),
+                true,
+            ),
+        ];
+        for (family, face, kerned) in faces {
+            let mut fonts = FontSystem::new();
+            fonts.db_mut().load_font_data(face.to_vec());
+            let font = FontStyle {
+                family: family.into(),
+                ..FontStyle::default()
+            };
+            let text = "a-a a\u{2013}a";
+            let runs = [words::Run {
+                end: text.len(),
+                font: &font,
+                size: 10.,
+                span: None,
+            }];
+            words::WordCache::default()
+                .words(&mut fonts, text, &runs, &font, 10., &mut Vec::new(), None)
+                .expect("a paragraph laid out from its words");
+            assert_eq!(fonts.broken(), kerned, "{family}");
+        }
+    }
 }

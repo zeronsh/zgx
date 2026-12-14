@@ -285,9 +285,9 @@ pub struct FontSystem {
     /// breaks it kerns.
     last_break_kerned: (fontdb::ID, Arc<[u16]>),
 
-    /// zgx: `SPACE` once `space_kerning`, and `BROKEN` once a word that
-    /// may end in a break has been shaped alone (`ShapeWord::plain`,
-    /// `shaped_alone`): one field for `kerning_past_words`.
+    /// zgx: `SPACE` once `space_kerning`, and `BROKEN` once a word ending
+    /// in a break its face kerns has been shaped alone (`ShapeWord::plain`,
+    /// `shaped_break`): one field for `kerning_past_words`.
     past_kerning: u8,
 
     /// Sorted unique ID's of all Monospace fonts in DB
@@ -1072,23 +1072,32 @@ impl FontSystem {
 
     /// zgx: `past_kerning`'s bit for a face kerning into a space.
     const SPACE: u8 = 1;
-    /// zgx: `past_kerning`'s bit for a word that may end in a break.
+    /// zgx: `past_kerning`'s bit for a word ending in a break its face
+    /// kerns (`shaped_break`).
     pub(crate) const BROKEN: u8 = 2;
 
-    /// zgx: whether a word that may end in a break (a hyphen) has been
-    /// shaped alone (`ShapeWord::plain`): until one has, a caller keeping
-    /// words shaped alone (zgx's word cache) has none to shape again.
+    /// zgx: whether a word shaped alone (`ShapeWord::plain`) has ended in a
+    /// break (a hyphen) its face kerns into a word after it: until one has,
+    /// a caller keeping words shaped alone (zgx's word cache) has none to
+    /// shape again.
     #[inline]
     pub fn broken(&self) -> bool {
         self.past_kerning & Self::BROKEN != 0
     }
 
-    /// zgx: a word ending in byte `last` shaped alone: `BROKEN` where it
-    /// may end in a break, by one table load and no branch, as every word
-    /// a cache shapes is.
-    #[inline(always)]
-    pub(crate) fn shaped_alone(&mut self, last: u8) {
-        self.past_kerning |= super::BREAK_ENDS[usize::from(last)];
+    /// zgx: a word whose last byte may end a break (`may_end_in_break`)
+    /// shaped alone into `glyphs`: `BROKEN` where its last glyph is a break
+    /// its face kerns (`kerns_from_break`). Out of line: most words end in
+    /// no break, and where no face kerns one (Geist, Inter), a text's words
+    /// are never looked at again for one.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn shaped_break(&mut self, glyphs: &[crate::ShapeGlyph]) {
+        if let Some(glyph) = glyphs.last() {
+            if self.kerns_from_break(glyph.font_id, glyph.glyph_id) {
+                self.past_kerning |= Self::BROKEN;
+            }
+        }
     }
 
     /// zgx: whether glyph `glyph` is a break (a hyphen, a dash, a slash)

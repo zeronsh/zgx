@@ -1765,10 +1765,7 @@ impl ShapeWord {
             {
                 font_system.shape_buffer.run_key_line = 0;
             }
-            if let Some(&last) = word.as_bytes().last() {
-                font_system.shaped_alone(last);
-            }
-            return Self::new(
+            let shaped = Self::new(
                 font_system,
                 word,
                 attrs_list,
@@ -1777,13 +1774,19 @@ impl ShapeWord {
                 blank,
                 Shaping::Advanced,
             );
+            if word.as_bytes().last().is_some_and(|&last| crate::may_end_in_break(last)) {
+                font_system.shaped_break(&shaped.glyphs);
+            }
+            return shaped;
         }
         let mut glyphs = Vec::new();
         if let Some(&last) = word.as_bytes().last() {
-            // A word that may end in a break, which may need shaping again
-            // with the word after it (the caller's `respace`).
-            font_system.shaped_alone(last);
             shape_unkept(&mut glyphs, font_system, word, attrs_list);
+            // A word ending in a break its face kerns, which may need
+            // shaping again with the word after it (the caller's `respace`).
+            if crate::may_end_in_break(last) {
+                font_system.shaped_break(&glyphs);
+            }
         }
         Self { blank, glyphs }
     }

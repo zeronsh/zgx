@@ -3,7 +3,8 @@ three pairs: a comma kerned into the space after it (200 units closer), as SF
 kerns its comma, full stop and ellipsis, and a hyphen and an en dash into an
 "a" after them (150 closer), as DejaVu Sans kerns its hyphen into capitals.
 ZgxKernBreak has the hyphen's and en dash's alone: no face kerning into a
-space. Run with fontTools: python3 make_kern_space.py <dir>."""
+space. ZgxKernComma has the comma's alone: a face kerning from no break. Run
+with fontTools: python3 make_kern_space.py <dir>."""
 import sys
 from pathlib import Path
 from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
@@ -37,3 +38,4 @@ def build(family, kerns):
 
 build("ZgxKernSpace", "pos comma space -200; pos hyphen a -150; pos endash a -150;")
 build("ZgxKernBreak", "pos hyphen a -150; pos endash a -150;")
+build("ZgxKernComma", "pos comma space -200;")
