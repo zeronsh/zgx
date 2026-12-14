@@ -10,7 +10,9 @@ native_ime's first field focused:
   --content-hints`),
   purpose 6 (email) with the spellcheck hint (before, never the hint);
 - its context has the caret's place in the root window's
-  pixels (`SetCursorLocation`), where the candidates go;
+  pixels (`SetCursorLocation`), where the candidates go: within a
+  composition its caret, a converted clause's too, none wide, as GTK's IBus
+  module tells it (before, the clause's box, a pixel wide for a caret);
 - styling: "abc" composed, all before the engine's cursor (its background),
   draws one thick underline; Left, thick then thin, the thin after;
   Return commits it;
@@ -22,7 +24,11 @@ native_ime's first field focused:
 - timeout: ibus-daemon stopped (SIGSTOP), keys typed come through untaken
   after D-Bus's 25 s (GTK's wait), not before, the window answering
   meanwhile;
-- idle: the context's thread (`zgx-ibus`) sleeps while nothing happens.
+- idle: the context's thread (`zgx-ibus`) sleeps while nothing happens;
+- focus loss: a composition shown in commit mode (F7) goes into the field
+  it was typed in as the second field is clicked, as GTK's IBus module
+  commits it into its widget (before, IBus committed it as zgx reset the
+  context, into the field focus went to).
 
 Before, zgx composed through XIM only, which carries no surrounding text
 (and, before #3132, no marks on the preedit).
@@ -55,6 +61,11 @@ def underlines(tick):
 
 def first_text(tick):
     model = re.search(r'MODEL \d+ first=(".*?") second=', tick)
+    return json.loads(model[1]) if model else None
+
+
+def second_text(tick):
+    model = re.search(r'MODEL \d+ first=".*?" second=(".*?") focus=', tick)
     return json.loads(model[1]) if model else None
 
 
@@ -192,13 +203,22 @@ def main():
             # under the window's origin.
             info = subprocess.check_output(['xwininfo', '-id', window], env=env, text=True)
             origin = [int(re.search(rf'Absolute upper-left {axis}:\s+(-?\d+)', info)[1]) for axis in 'XY']
-            tick = last_tick(log)
-            caret = re.search(r'CARET first Rect \{ x: ([\d.]+), y: ([\d.]+), width: [\d.]+, height: ([\d.]+) \}', tick)
-            want = (origin[0] + float(caret[1]), origin[1] + float(caret[2]), float(caret[3]))
-            cursors = heard('cursor')
-            if not cursors or abs(cursors[-1]['y'] - want[1]) > 2 or abs(cursors[-1]['h'] - want[2]) > 2 \
-                    or not origin[0] + 30 <= cursors[-1]['x'] <= want[0] + 2:
-                raise AssertionError(f'the caret went to IBus as {cursors[-1:]}, not at {want}')
+            # The composition's caret, though all before it is the clause
+            # it converts (its background), none wide: GTK's. The last frame
+            # against the last place IBus heard, once both have "abc" (the
+            # wait above holds from "ab" on).
+            deadline = time.monotonic() + 3
+            while True:
+                tick = last_tick(log)
+                caret = re.search(r'CARET first Rect \{ x: ([\d.]+), y: ([\d.]+), width: [\d.]+, height: ([\d.]+) \}', tick)
+                want = (origin[0] + float(caret[1]), origin[1] + float(caret[2]), float(caret[3]))
+                cursors = heard('cursor')
+                if cursors and abs(cursors[-1]['y'] - want[1]) <= 2 and abs(cursors[-1]['h'] - want[2]) <= 2 \
+                        and abs(cursors[-1]['x'] - want[0]) <= 2 and cursors[-1]['w'] == 0:
+                    break
+                if time.monotonic() > deadline:
+                    raise AssertionError(f'the caret went to IBus as {cursors[-1:]}, not at {want}, none wide')
+                time.sleep(.05)
             key('Left')
             lines = underlines(wait_for('left', lambda tick: {h for _, _, h in underlines(tick)} == {1, 2}))
             if not max(x for x, _, h in lines if h == 2) < min(x for x, _, h in lines if h == 1):
@@ -268,15 +288,45 @@ def main():
             if woke > 1:
                 raise AssertionError(f'the idle IBus thread woke {woke} times in 3 s')
 
+            # Focus leaving a composition shown in commit mode: into the
+            # field it was typed in, nothing into the one clicked.
+            key('F6')
+            deadline = time.monotonic() + 5
+            while not heard('mode') or heard('mode')[-1].get('direct') is not False:
+                if time.monotonic() > deadline:
+                    raise AssertionError('the engine never turned back from direct')
+                time.sleep(.05)
+            key('F7')
+            deadline = time.monotonic() + 5
+            while not heard('mode') or not heard('mode')[-1].get('commit'):
+                if time.monotonic() > deadline:
+                    raise AssertionError('the engine never took commit mode')
+                time.sleep(.05)
+            key('k', 'a')
+            wait_for('composing in commit mode', lambda tick: first_text(tick) == held + 'xyz' and underlines(tick))
+            second = second_text(last_tick(log))
+            xdo('mousemove', '--window', window, 100, 174, 'click', 1)
+            # Committed (its spelling marked then, the field's spelling
+            # checked: no check of underlines here).
+            wait_for('focus left', lambda tick: first_text(tick) == held + 'xyzka')
+            # A commit IBus made late would land by now.
+            time.sleep(1.5)
+            tick = last_tick(log)
+            if (first_text(tick), second_text(tick)) != (held + 'xyzka', second):
+                raise AssertionError(f'after focus left the fields hold {first_text(tick)!r} and {second_text(tick)!r}, '
+                                     f'not {held + "xyzka"!r} and {second!r}')
+
             subprocess.run(['xdotool', 'windowclose', window], env=env, capture_output=True)
             try:
                 app.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 pass
             result = dict(result='pass', backend='X11 IBus over D-Bus / probe engine',
-                          checks=['the context focused, the caret placed', 'email, spelling checked', 'background thick, underline thin',
+                          checks=['the context focused, the caret placed (the composition\'s, none wide)',
+                                  'email, spelling checked', 'background thick, underline thin',
                                   'surrounding text read and edited', f'{len(burst)} keys in order, the shortcut once',
-                                  f'keys through after IBus stopped ({waited:.1f} s)', 'idle thread asleep'],
+                                  f'keys through after IBus stopped ({waited:.1f} s)', 'idle thread asleep',
+                                  'a commit-mode composition into its field as focus left'],
                           surrounding=said[0], waited=waited, idle_wakes=woke, stages=stages)
             (args.output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
             print('PASS: ' + ', '.join(result['checks']))
