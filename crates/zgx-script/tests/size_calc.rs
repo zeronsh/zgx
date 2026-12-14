@@ -64,3 +64,15 @@ fn what_is_not_a_length_says_why() {
         assert!(error.contains(says), "{error}");
     }
 }
+
+/// A set `basis` wins over `w` along a row (CSS `flex-basis`).
+#[test]
+fn a_set_basis_wins_over_the_width() {
+    let mut h = Harness::inline(
+        r##"return ui.row { w = 400,
+            ui.div { id = "a", w = 200, basis = 80, ui.div { w = 50, h = 10 } },
+        }"##,
+    );
+    assert_eq!(width(&mut h, "a"), 80.);
+    assert_eq!(h.error(), None);
+}
