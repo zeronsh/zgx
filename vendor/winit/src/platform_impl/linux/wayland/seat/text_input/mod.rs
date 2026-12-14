@@ -1,4 +1,5 @@
 use std::ops::Deref;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use sctk::globals::GlobalData;
 use sctk::reexports::client::{Connection, Proxy, QueueHandle};
@@ -73,9 +74,10 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
 
                 if window.ime_allowed() {
                     text_input.enable();
-                    text_input
-                        .set_content_type_by_purpose(window.ime_purpose(), window.ime_spellcheck());
-                    text_input.commit();
+                    // zgx patch: and all the state else (an enable resets
+                    // what the input method was told).
+                    window.send_ime_state(text_input);
+                    text_input.commit_state();
                     state.events_sink.push_window_event(WindowEvent::Ime(Ime::Enabled), window_id);
                 }
 
@@ -86,7 +88,7 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
 
                 // Always issue a disable.
                 text_input.disable();
-                text_input.commit();
+                text_input.commit_state();
 
                 let window_id = wayland::make_wid(&surface);
 
@@ -116,18 +118,54 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                 text_input_data.pending_preedit = None;
                 text_input_data.pending_commit = text;
             },
-            TextInputEvent::Done { .. } => {
+            // zgx patch: deleted around the caret on `done`, before the commit.
+            TextInputEvent::DeleteSurroundingText { before_length, after_length } => {
+                text_input_data.pending_delete = Some((before_length as usize, after_length as usize));
+            },
+            TextInputEvent::Done { serial } => {
                 let window_id = match text_input_data.surface.as_ref() {
                     Some(surface) => wayland::make_wid(surface),
                     None => return,
                 };
 
+                // zgx patch: a `done` that commits, deletes or changes the
+                // preedit's text is answered at once with the state it
+                // leaves, as GTK answers it, if it answers the last state
+                // committed: an older one's answer would move the serial past
+                // updates in flight.
+                let preedit = text_input_data
+                    .pending_preedit
+                    .as_ref()
+                    .map(|preedit| preedit.text.clone())
+                    .unwrap_or_default();
+                let changed = text_input_data.pending_commit.is_some()
+                    || text_input_data.pending_delete.is_some()
+                    || preedit != text_input_data.preedit_text;
+                text_input_data.preedit_text = preedit;
+                if changed && serial == data.commits.load(Ordering::Relaxed) {
+                    if let Some(window) = windows.get(&window_id) {
+                        window.lock().unwrap().answer_ime_done(
+                            text_input_data.pending_delete,
+                            text_input_data.pending_commit.as_deref(),
+                        );
+                    }
+                }
+
                 // Clear preedit, unless all we'll be doing next is sending a new preedit.
                 if text_input_data.pending_commit.is_some()
+                    || text_input_data.pending_delete.is_some()
                     || text_input_data.pending_preedit.is_none()
                 {
                     state.events_sink.push_window_event(
                         WindowEvent::Ime(Ime::Preedit(String::new(), None)),
+                        window_id,
+                    );
+                }
+
+                // zgx patch: deleting first, as the protocol orders it.
+                if let Some((before_bytes, after_bytes)) = text_input_data.pending_delete.take() {
+                    state.events_sink.push_window_event(
+                        WindowEvent::Ime(Ime::DeleteSurrounding { before_bytes, after_bytes }),
                         window_id,
                     );
                 }
@@ -150,9 +188,6 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                     );
                 }
             },
-            TextInputEvent::DeleteSurroundingText { .. } => {
-                // Not handled.
-            },
             _ => {},
         }
     }
@@ -160,6 +195,10 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
 
 pub trait ZwpTextInputV3Ext {
     fn set_content_type_by_purpose(&self, purpose: ImePurpose, spellcheck: bool);
+
+    /// zgx patch: commit the state, counted: a `done` answers the commit
+    /// its serial counts to.
+    fn commit_state(&self);
 }
 
 impl ZwpTextInputV3Ext for ZwpTextInputV3 {
@@ -185,12 +224,23 @@ impl ZwpTextInputV3Ext for ZwpTextInputV3 {
         };
         self.set_content_type(hint, purpose);
     }
+
+    fn commit_state(&self) {
+        if let Some(data) = self.data::<TextInputData>() {
+            data.commits.fetch_add(1, Ordering::Relaxed);
+        }
+        self.commit();
+    }
 }
 
 /// The Data associated with the text input.
 #[derive(Default)]
 pub struct TextInputData {
     inner: std::sync::Mutex<TextInputDataInner>,
+
+    /// zgx patch: the commits made (`commit_state`), which a `done`'s serial
+    /// counts.
+    commits: AtomicU32,
 }
 
 #[derive(Default)]
@@ -203,6 +253,12 @@ pub struct TextInputDataInner {
 
     /// The preedit to submit on `done`.
     pending_preedit: Option<Preedit>,
+
+    /// zgx patch: the bytes to delete before and after the caret on `done`.
+    pending_delete: Option<(usize, usize)>,
+
+    /// zgx patch: the preedit's text as the last `done` left it.
+    preedit_text: String,
 }
 
 /// The state of the preedit.
