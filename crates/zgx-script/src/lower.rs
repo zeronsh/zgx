@@ -8637,7 +8637,7 @@ fn gradient_of(gradient: &crate::node::GradientLit) -> zgx::decoration::Gradient
 #[cold]
 #[inline(never)]
 fn mapped(spec: &crate::node::MapSpec, ty: Ty) -> Option<Lit> {
-    lit(&Value::Num(spec.value() as f64), ty)
+    lit(&Value::Num(spec.value_f64()), ty)
 }
 fn resolve(source: &Owned, ty: Ty, scalar: Option<&Signal<f32>>, vm: &Vm) -> Option<Lit> {
     match source {
