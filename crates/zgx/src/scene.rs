@@ -2401,7 +2401,8 @@ struct Node {
     /// box's own drawing (an icon's artwork, `Scene::set_drawing`): absolute
     /// and unsized, it fills its box. One byte: a node is no larger than a
     /// bool made it.
-    /// `OFF_GRID`: its `bounds` lie off the device pixel grid.
+    /// `OFF_GRID`: its `bounds` lie off the device pixel grid, or its
+    /// translation places it (`Scene::set_placed_by_translation`).
     boxed: u8,
     /// Its lines run right to left (`Scene::set_direction`, its own or its
     /// parent's): `style` is then laid out mirrored (`laid_out_style`).
@@ -2498,6 +2499,11 @@ struct ColdMaps {
     /// at the next frame (`snap_once`: a finished animation's box). A node
     /// gone is let go of as the pass runs: its id can't come back.
     snapping: rustc_hash::FxHashMap<NodeId, bool>,
+    /// Nodes whose translation places them (`set_placed_by_translation`),
+    /// each counted `OFF_GRID` while there is a pixel scale. Empty in most
+    /// scenes, where that costs a length check. Nodes gone are let go as it
+    /// doubles, and never name another node (`NodeId` is generational).
+    placed: rustc_hash::FxHashSet<NodeId>,
     /// Scroll views whose answers took what they hold as their size along
     /// an axis nothing else sized (`scroll_natural`): the question asked
     /// of the content, its answer, and the axes taken (1 width, 2 height).
@@ -2559,8 +2565,8 @@ struct ColdMaps {
     languages: NodeMap<Arc<str>>,
     /// Counts changes to `languages` (`language_revision`).
     language_revision: u64,
-    /// Drop shadows (`set_drop_shadow`).
-    drop_shadows: NodeMap<DropShadow>,
+    /// Drop shadows (`set_drop_shadow`), each as drawn and as given.
+    drop_shadows: NodeMap<select::CastShadow>,
     /// Backdrop colour filters (`set_backdrop_colors`).
     pub(crate) backdrop_colors: NodeMap<BackdropColors>,
     /// Nodes whose layer shaders read what's behind them: as a backdrop
@@ -5322,6 +5328,27 @@ impl Scene {
     /// `layout_bounds`, read by the frame's own work: noted by no mount.
     pub(crate) fn layout_box(&self, id: NodeId) -> Rect {
         self.node(id).bounds
+    }
+    /// The translation that puts `id`, translated by `t`, on whole device
+    /// pixels where it then lies (`device_pixel`), as Blink snaps a caret's
+    /// rect: paint snaps its layout box (`snapped_bounds`) and adds its own
+    /// and its ancestors' translations after, so `t` makes up the rest. From
+    /// the layout as it stands; `t` itself without a pixel scale.
+    pub(crate) fn translation_on_pixels(&self, id: NodeId, t: Transform) -> Transform {
+        let scale = self.pixel_scale;
+        if scale <= 0. {
+            return t;
+        }
+        let node = self.node(id);
+        let (laid, own) = (node.bounds, node.transform);
+        let painted = snap_box(laid, scale);
+        // Its ancestors' translations.
+        let shown = self.world_bounds(id);
+        let (ax, ay) = (shown.x - laid.x - own.x, shown.y - laid.y - own.y);
+        Transform {
+            x: device_pixel(laid.x + ax + t.x, scale) - painted.x - ax,
+            y: device_pixel(laid.y + ay + t.y, scale) - painted.y - ay,
+        }
     }
     /// A read of `id`'s geometry by the observer a mount runs now, if one
     /// is (`geometry_reader`).
@@ -8665,7 +8692,34 @@ impl Scene {
     /// shows under). `None` for a node with no text, or one masked (a
     /// password). Shapes the text: ask only when a reader does.
     pub fn text_lines(&self, id: NodeId) -> Option<Vec<TextLine>> {
-        let mut lines = self.laid_out_lines(id)?;
+        self.placed_lines(id, false)
+    }
+    /// `text_lines` of masked text node `id` (a password) over the bullets
+    /// a reader is told it as, one a character (`U+2022`), each where it
+    /// shows, as AppKit tells where a secure field's characters are. `None`
+    /// for a node not masked, or whose characters aren't each a grapheme
+    /// (each its own caret).
+    #[doc(hidden)]
+    pub fn masked_text_lines(&self, id: NodeId) -> Option<Vec<TextLine>> {
+        use unicode_segmentation::UnicodeSegmentation;
+        let NodeKind::Text { text, .. } = self.kind(id) else {
+            return None;
+        };
+        if !self.font(id).masked || text.graphemes(true).count() != text.chars().count() {
+            return None;
+        }
+        let bullet = |byte: usize| Some(text.get(..byte)?.chars().count() * '\u{2022}'.len_utf8());
+        self.placed_lines(id, true)?
+            .into_iter()
+            .map(|mut line| {
+                line.range = bullet(line.range.start)?..bullet(line.range.end)?;
+                Some(line)
+            })
+            .collect()
+    }
+    /// `text_lines`, of a masked node too where `masked`.
+    fn placed_lines(&self, id: NodeId, masked: bool) -> Option<Vec<TextLine>> {
+        let mut lines = self.laid_out_lines(id, masked)?;
         // One walk of its ancestors for all of it: every caret of the node
         // maps through the same matrix.
         let placement = (self.transformed > 0 && self.contains(id))
@@ -8686,12 +8740,14 @@ impl Scene {
     }
     /// `text_lines` in the space `id` is laid out in (its bounds,
     /// translated), before any transform or zoom.
-    fn laid_out_lines(&self, id: NodeId) -> Option<Vec<TextLine>> {
+    /// Of a masked node (shaped as bullets, each keeping its character's
+    /// bytes) too where `masked`.
+    fn laid_out_lines(&self, id: NodeId, masked: bool) -> Option<Vec<TextLine>> {
         use crate::text_layout::{TextAffinity, TextPosition};
         use unicode_segmentation::UnicodeSegmentation;
         let bounds = self.bounds(id);
         let text: Arc<str> = match self.kind(id) {
-            NodeKind::Text { text, .. } if !self.font(id).masked => text.clone(),
+            NodeKind::Text { text, .. } if masked || !self.font(id).masked => text.clone(),
             NodeKind::RichText { text } => text.text_arc(),
             _ => return None,
         };
@@ -8797,7 +8853,7 @@ impl Scene {
             }
             _ => return None,
         };
-        let lines = self.laid_out_lines(id)?;
+        let lines = self.laid_out_lines(id, false)?;
         let line = lines
             .iter()
             .find(|line| line.range.start <= at && at <= line.range.end)?;
@@ -13347,6 +13403,9 @@ impl Scene {
             false => rect.map(quantized),
         }
     }
+    /// Out of line: `flush` takes it at a dozen places, each a rare path
+    /// that its loop over dirty nodes would otherwise carry.
+    #[inline(never)]
     fn add_damage(&mut self, rect: Rect) {
         self.add_damage_as::<false>(rect);
     }
@@ -15714,6 +15773,192 @@ impl Scene {
         self.node_mut(id).style = own;
         size
     }
+    /// `measure_uncached`'s first round of flex distribution along its
+    /// main axis, out of line: a round that stops no child is the last, and
+    /// one that stops a child goes on in `flex_rounds_clamped`. Its own
+    /// function so that what distribution does changes no measure's hot
+    /// loop (`measured`'s closure), and that loop none of it. `remaining`:
+    /// the room the children leave, over or under (not 0).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn flex_round<const FITTING: bool>(
+        &mut self,
+        (id, horizontal, limit, gaps): (NodeId, bool, f32, f32),
+        remaining: f32,
+        ids: &[NodeId],
+        asked: &mut [Constraints],
+        sizes: &mut [(f32, f32)],
+        kept: &mut [Constraints],
+        allocated: &mut [bool],
+        (bases, frozen): (&mut Vec<f32>, &mut Vec<bool>),
+        (floors, weights): (&mut Vec<Option<f32>>, &mut Vec<f32>),
+    ) {
+        let main = |size: (f32, f32)| if horizontal { size.0 } else { size.1 };
+        let along = |asked: Constraints, size: f32| Constraints {
+            force_width: if horizontal {
+                Some(size)
+            } else {
+                asked.force_width
+            },
+            force_height: if horizontal {
+                asked.force_height
+            } else {
+                Some(size)
+            },
+            ..asked
+        };
+        // No child frozen yet: each weighs its grow, or its shrink times
+        // its base (its size now). A line none of them flexes in ends here.
+        weights.clear();
+        weights.extend(ids.iter().enumerate().map(|(i, child)| {
+            let s = &self.node(*child).style;
+            if remaining > 0.0 {
+                s.flex_grow.max(0.0)
+            } else {
+                s.flex_shrink.max(0.0) * main(sizes[i])
+            }
+        }));
+        let weight: f32 = weights.iter().sum();
+        if weight <= 0.0 {
+            return;
+        }
+        bases.clear();
+        bases.extend(sizes.iter().copied().map(main));
+        frozen.clear();
+        frozen.resize(ids.len(), false);
+        // CSS's automatic minimum (`min-width: auto`): a child
+        // shrinks no further than its min-content size, unless it
+        // clips (a scroll container's is 0) or sets its own.
+        floors.clear();
+        floors.resize(ids.len(), None);
+        // One round: a round that stops no child is the
+        // last, and one that stops a child goes on out of line.
+        'round: {
+            for (i, child) in ids.iter().enumerate() {
+                if weights[i] == 0.0 {
+                    continue;
+                }
+                let wanted = flexed(main(sizes[i]) + remaining * weights[i] / weight);
+                let (own_min, set_elsewhere) = {
+                    let s = &self.node(*child).style;
+                    let options = s.layout_options.as_deref();
+                    if horizontal {
+                        (s.min_width, options.is_some_and(|o| o.min_width.is_some()))
+                    } else {
+                        (
+                            s.min_height,
+                            options.is_some_and(|o| o.min_height.is_some()),
+                        )
+                    }
+                };
+                // A minimum the child sets (in points or as a
+                // percentage) is its own; only an unset one is
+                // automatic.
+                let min = if remaining < 0.0 && own_min.is_none() && !set_elsewhere {
+                    let floor = match floors[i] {
+                        Some(floor) => floor,
+                        None => {
+                            // `measure_fitting`'s takes the cold
+                            // copy: this one keeps one caller.
+                            let floor = match FITTING {
+                                true => self.automatic_minimum::<true>(
+                                    *child, asked[i], horizontal, bases[i],
+                                ),
+                                false => self.automatic_minimum::<false>(
+                                    *child, asked[i], horizontal, bases[i],
+                                ),
+                            };
+                            floors[i] = Some(floor);
+                            floor
+                        }
+                    };
+                    Some(floor)
+                } else {
+                    own_min
+                };
+                let s = &self.node(*child).style;
+                let size = if horizontal {
+                    dimension(wanted, min, s.max_width)
+                } else {
+                    dimension(wanted, min, s.max_height)
+                };
+                if (size - wanted).abs() > 0.001 {
+                    // The others' shares this round are given
+                    // again: out of line, measured once, from
+                    // this child (held there, and marked shrunk,
+                    // as a round that stops it is).
+                    self.flex_rounds_clamped(
+                        FlexRounds {
+                            id,
+                            horizontal,
+                            limit,
+                            gaps,
+                        },
+                        ids,
+                        asked,
+                        sizes,
+                        kept,
+                        allocated,
+                        bases,
+                        frozen,
+                        floors,
+                        weights,
+                        (i, remaining, weight),
+                    );
+                    break 'round;
+                }
+                // Held where it is (a column's text at its
+                // content's height): as laid out, not again.
+                if !allocated[i] && (size - main(sizes[i])).abs() < 0.001 {
+                    continue;
+                }
+                asked[i] = along(asked[i], size);
+                allocated[i] = true;
+                (sizes[i], kept[i]) = self.measure_kept(*child, asked[i]);
+            }
+        }
+    }
+    /// Leaves out of a container's `absolute` children those whose
+    /// containing block is further up, placed by it (`escapes`). Out of
+    /// line, as `place_absolute`.
+    #[inline(never)]
+    fn leave_escaping(&mut self, absolute: &mut Vec<NodeId>) {
+        absolute.retain(|child| !self.escapes(*child));
+    }
+    /// A column's, row's or overlay's absolute children (`absolute`), each
+    /// laid out in its content box (`inner`, inside `padding`) at its
+    /// margins and its place added to `children`. Out of line: most
+    /// containers hold none, and their measures carry none of it. The
+    /// container (`_id`) comes along for a placement that reads its layout
+    /// or style (an alignment): read from it here, they change nothing in
+    /// a measure's hot loop (`measured`'s closure), where passing the
+    /// resolved style kept it in memory (+0.07% of script-update).
+    #[inline(never)]
+    fn place_absolute(
+        &mut self,
+        _id: NodeId,
+        absolute: &[NodeId],
+        padding: Insets,
+        (inner_w, inner_h): (f32, f32),
+        children: &mut Vec<ChildPlacement>,
+    ) {
+        for &child in absolute {
+            let margin = self.tree_node(child).style.margin;
+            let placed = Constraints {
+                width: Some((inner_w - margin.left - margin.right).max(0.0)),
+                height: Some((inner_h - margin.top - margin.bottom).max(0.0)),
+                percent_width: Some(inner_w.max(0.0)),
+                percent_height: Some(inner_h.max(0.0)),
+                ..Constraints::default()
+            };
+            let ((w, h), placed) = self.measure_kept(child, placed);
+            children.push((
+                child,
+                Rect::new(padding.left + margin.left, padding.top + margin.top, w, h),
+                placed,
+            ));
+        }
+    }
     /// `measured`, when nothing kept serves.
     /// A contents or zoomed node goes to `measure_special`, a `FITS` one
     /// to `measure_fitting` (`FITTING`: that copy).
@@ -15861,9 +16106,8 @@ impl Scene {
                         ids.push(child);
                     }
                 }
-                // Those whose containing block is further up are placed by it.
-                if self.relative_count != 0 {
-                    absolute.retain(|child| !self.escapes(*child));
+                if self.relative_count != 0 && !absolute.is_empty() {
+                    self.leave_escaping(&mut absolute);
                 }
                 let horizontal = layout == Layout::Row;
                 // The axes a child fills (stretch), unless it sizes itself
@@ -15964,20 +16208,6 @@ impl Scene {
                     }
                 };
                 let main = |size: (f32, f32)| if horizontal { size.0 } else { size.1 };
-                // `asked` with the main size set to `size`, the cross kept.
-                let along = |asked: Constraints, size: f32| Constraints {
-                    force_width: if horizontal {
-                        Some(size)
-                    } else {
-                        asked.force_width
-                    },
-                    force_height: if horizontal {
-                        asked.force_height
-                    } else {
-                        Some(size)
-                    },
-                    ..asked
-                };
                 let gaps = style.gap * ids.len().saturating_sub(1) as f32;
                 let natural_main = sizes
                     .iter()
@@ -16003,131 +16233,23 @@ impl Scene {
                         ) - vertical_padding,
                     )
                 };
+                // Children that fill the line exactly (most: a container
+                // sized by them) leave nothing to distribute.
                 if layout != Layout::Overlay
                     && let Some(limit) = main_limit
+                    && (limit - natural_main).abs() >= 0.001
                 {
-                    bases.clear();
-                    bases.extend(sizes.iter().copied().map(main));
-                    frozen.clear();
-                    frozen.resize(ids.len(), false);
-                    // CSS's automatic minimum (`min-width: auto`): a child
-                    // shrinks no further than its min-content size, unless it
-                    // clips (a scroll container's is 0) or sets its own.
-                    floors.clear();
-                    floors.resize(ids.len(), None);
-                    // One round: a round that stops no child is the
-                    // last, and one that stops a child goes on out of line.
-                    'round: {
-                        let used: f32 = sizes
-                            .iter()
-                            .enumerate()
-                            .map(|(i, size)| {
-                                main(*size) + main_margin(&self.tree_node(ids[i]).style)
-                            })
-                            .sum::<f32>()
-                            + gaps;
-                        let remaining = limit - used;
-                        if remaining.abs() < 0.001 {
-                            break 'round;
-                        }
-                        weights.clear();
-                        weights.extend(ids.iter().enumerate().map(|(i, child)| {
-                            let s = &self.node(*child).style;
-                            if frozen[i] {
-                                0.0
-                            } else if remaining > 0.0 {
-                                s.flex_grow.max(0.0)
-                            } else {
-                                s.flex_shrink.max(0.0) * bases[i]
-                            }
-                        }));
-                        let weight: f32 = weights.iter().sum();
-                        if weight <= 0.0 {
-                            break 'round;
-                        }
-                        for (i, child) in ids.iter().enumerate() {
-                            if weights[i] == 0.0 {
-                                continue;
-                            }
-                            let wanted = flexed(main(sizes[i]) + remaining * weights[i] / weight);
-                            let (own_min, set_elsewhere) = {
-                                let s = &self.node(*child).style;
-                                let options = s.layout_options.as_deref();
-                                if horizontal {
-                                    (s.min_width, options.is_some_and(|o| o.min_width.is_some()))
-                                } else {
-                                    (
-                                        s.min_height,
-                                        options.is_some_and(|o| o.min_height.is_some()),
-                                    )
-                                }
-                            };
-                            // A minimum the child sets (in points or as a
-                            // percentage) is its own; only an unset one is
-                            // automatic.
-                            let min = if remaining < 0.0 && own_min.is_none() && !set_elsewhere {
-                                let floor = match floors[i] {
-                                    Some(floor) => floor,
-                                    None => {
-                                        // `measure_fitting`'s takes the cold
-                                        // copy: this one keeps one caller.
-                                        let floor = match FITTING {
-                                            true => self.automatic_minimum::<true>(
-                                                *child, asked[i], horizontal, bases[i],
-                                            ),
-                                            false => self.automatic_minimum::<false>(
-                                                *child, asked[i], horizontal, bases[i],
-                                            ),
-                                        };
-                                        floors[i] = Some(floor);
-                                        floor
-                                    }
-                                };
-                                Some(floor)
-                            } else {
-                                own_min
-                            };
-                            let s = &self.node(*child).style;
-                            let size = if horizontal {
-                                dimension(wanted, min, s.max_width)
-                            } else {
-                                dimension(wanted, min, s.max_height)
-                            };
-                            if (size - wanted).abs() > 0.001 {
-                                // The others' shares this round are given
-                                // again: out of line, measured once, from
-                                // this child (held there, and marked shrunk,
-                                // as a round that stops it is).
-                                self.flex_rounds_clamped(
-                                    FlexRounds {
-                                        id,
-                                        horizontal,
-                                        limit,
-                                        gaps,
-                                    },
-                                    &ids,
-                                    &mut asked,
-                                    &mut sizes,
-                                    &mut kept,
-                                    &mut allocated,
-                                    &bases,
-                                    &mut frozen,
-                                    &mut floors,
-                                    &mut weights,
-                                    (i, remaining, weight),
-                                );
-                                break 'round;
-                            }
-                            // Held where it is (a column's text at its
-                            // content's height): as laid out, not again.
-                            if !allocated[i] && (size - main(sizes[i])).abs() < 0.001 {
-                                continue;
-                            }
-                            asked[i] = along(asked[i], size);
-                            allocated[i] = true;
-                            (sizes[i], kept[i]) = self.measure_kept(*child, asked[i]);
-                        }
-                    }
+                    self.flex_round::<FITTING>(
+                        (id, horizontal, limit, gaps),
+                        limit - natural_main,
+                        &ids,
+                        &mut asked,
+                        &mut sizes,
+                        &mut kept,
+                        &mut allocated,
+                        (&mut bases, &mut frozen),
+                        (&mut floors, &mut weights),
+                    );
                 }
                 // A flex item receives a definite main allocation even when
                 // its natural size already consumes exactly the available space.
@@ -16150,7 +16272,17 @@ impl Scene {
                             if !allocated[i] && !percent {
                                 continue;
                             }
-                            asked[i] = along(asked[i], main(sizes[i]));
+                            let size = main(sizes[i]);
+                            asked[i] = match horizontal {
+                                true => Constraints {
+                                    force_width: Some(size),
+                                    ..asked[i]
+                                },
+                                false => Constraints {
+                                    force_height: Some(size),
+                                    ..asked[i]
+                                },
+                            };
                             allocated[i] = true;
                             (sizes[i], kept[i]) = self.measure_kept(*child, asked[i]);
                         }
@@ -16306,21 +16438,8 @@ impl Scene {
                     ));
                     cursor += main(sizes[i]) + main_margin(s) + style.gap + extra_gap;
                 }
-                for &child in &absolute {
-                    let margin = self.tree_node(child).style.margin;
-                    let placed = Constraints {
-                        width: Some((inner_w - margin.left - margin.right).max(0.0)),
-                        height: Some((inner_h - margin.top - margin.bottom).max(0.0)),
-                        percent_width: Some(inner_w.max(0.0)),
-                        percent_height: Some(inner_h.max(0.0)),
-                        ..Constraints::default()
-                    };
-                    let ((w, h), placed) = self.measure_kept(child, placed);
-                    children.push((
-                        child,
-                        Rect::new(padding.left + margin.left, padding.top + margin.top, w, h),
-                        placed,
-                    ));
+                if !absolute.is_empty() {
+                    self.place_absolute(id, &absolute, padding, (inner_w, inner_h), &mut children);
                 }
                 self.scratch.push(Scratch {
                     ids,
@@ -17035,6 +17154,72 @@ impl Scene {
         TextSizes::remember_reach(sizes, limit, revision, measured);
         measured.0
     }
+    /// Plain text `id`'s size, measured (`leaf_size`), where that takes
+    /// more than its measurer: a min-content probe (no room at all), or
+    /// text with options, measured as rich text. Out of line: measuring's
+    /// hot loop (`measured`'s closure) keeps neither.
+    #[inline(never)]
+    fn text_size_unusual(&self, id: NodeId, style: &Style, limit: Option<f32>) -> (f32, f32) {
+        let NodeKind::Text {
+            text, font_size, ..
+        } = &self.node(id).kind
+        else {
+            unreachable!("plain text alone is measured as plain text")
+        };
+        if limit == Some(0.) && style.text_options == Default::default() {
+            // No room at all is a min-content probe: lines break
+            // at every opportunity, as CSS's min-content does,
+            // and never inside a word.
+            let font = &self.node(id).font;
+            return match (&self.font_min_content, &self.font_measurer) {
+                (Some(measure), _) => measure(text, *font_size, font),
+                (None, Some(measure)) => {
+                    measure(&min_content_lines(text).into(), *font_size, None, font)
+                }
+                (None, None) => {
+                    let lines = min_content_lines(text);
+                    self.measure_text_with_font(&lines, *font_size, None, font)
+                }
+            };
+        }
+        // The runs' room made once, in place: a `Vec` was copied.
+        let runs: Arc<[crate::rich_text::TextRun]> = if text.is_empty() {
+            Arc::from([])
+        } else {
+            Arc::from([crate::rich_text::TextRun {
+                range: 0..text.len(),
+                font: self.node(id).font.clone(),
+                font_size: *font_size,
+                ..Default::default()
+            }])
+        };
+        let rich = crate::rich_text::RichText::new(text.clone(), runs)
+            .unwrap()
+            .with_options(style.text_options);
+        self.rich_measurer.measure_mounted(&rich, limit)
+    }
+    /// Rich text `id`'s size at `limit`, its kept size missing
+    /// (`leaf_size`): measured, and kept. Out of line, as `text_size_unusual`.
+    #[inline(never)]
+    fn rich_size_measured(&self, id: NodeId, limit: Option<f32>, revision: u32) -> (f32, f32) {
+        let NodeKind::RichText { text } = &self.node(id).kind else {
+            unreachable!("rich text alone is measured as rich text")
+        };
+        let size = if limit == Some(0.) && text.options() == Default::default() {
+            // A min-content probe, as plain text's: lines
+            // break at every opportunity, never inside a word.
+            match &self.rich_min_content {
+                Some(measure) => measure(text),
+                None => self
+                    .rich_measurer
+                    .measure_mounted(&text.min_content_lines(), None),
+            }
+        } else {
+            self.rich_measurer.measure_mounted(text, limit)
+        };
+        TextSizes::remember(&self.node(id).text_size, limit, revision, size);
+        size
+    }
     /// A leaf's own size: its text's at `available_w` (when it wraps), its
     /// image's pixels, or none. Reads the kind in place: cloning it took an
     /// atomic count on every measure of text, images and decorated paint.
@@ -17048,51 +17233,21 @@ impl Scene {
                     .flatten();
                 let revision = self.text_shaper_revision;
                 if let Some(size) = self.node(id).text_size.get().find(limit, revision) {
-                    size
-                } else {
-                    let size = if limit == Some(0.) && style.text_options == Default::default() {
-                        // No room at all is a min-content probe: lines break
-                        // at every opportunity, as CSS's min-content does,
-                        // and never inside a word.
-                        let font = &self.node(id).font;
-                        match (&self.font_min_content, &self.font_measurer) {
-                            (Some(measure), _) => measure(text, *font_size, font),
-                            (None, Some(measure)) => {
-                                measure(&min_content_lines(text).into(), *font_size, None, font)
-                            }
-                            (None, None) => {
-                                let lines = min_content_lines(text);
-                                self.measure_text_with_font(&lines, *font_size, None, font)
-                            }
-                        }
-                    } else if style.text_options != Default::default() {
-                        // The runs' room made once, in place: a `Vec` was copied.
-                        let runs: Arc<[crate::rich_text::TextRun]> = if text.is_empty() {
-                            Arc::from([])
-                        } else {
-                            Arc::from([crate::rich_text::TextRun {
-                                range: 0..text.len(),
-                                font: self.node(id).font.clone(),
-                                font_size: *font_size,
-                                ..Default::default()
-                            }])
-                        };
-                        let rich = crate::rich_text::RichText::new(text.clone(), runs)
-                            .unwrap()
-                            .with_options(style.text_options);
-                        self.rich_measurer.measure_mounted(&rich, limit)
-                    } else if let (Some(reach), Some(_)) = (&self.font_reach, limit) {
-                        return self.reach_size(reach, id, text, *font_size, limit, revision);
-                    } else {
-                        let font = &self.node(id).font;
-                        match &self.font_measurer {
-                            Some(measure) => measure(text, *font_size, limit, font),
-                            None => self.measure_text_with_font(text, *font_size, limit, font),
-                        }
-                    };
-                    TextSizes::remember(&self.node(id).text_size, limit, revision, size);
-                    size
+                    return size;
                 }
+                let size = if limit == Some(0.) || style.text_options != Default::default() {
+                    self.text_size_unusual(id, style, limit)
+                } else if let (Some(reach), Some(_)) = (&self.font_reach, limit) {
+                    return self.reach_size(reach, id, text, *font_size, limit, revision);
+                } else {
+                    let font = &self.node(id).font;
+                    match &self.font_measurer {
+                        Some(measure) => measure(text, *font_size, limit, font),
+                        None => self.measure_text_with_font(text, *font_size, limit, font),
+                    }
+                };
+                TextSizes::remember(&self.node(id).text_size, limit, revision, size);
+                size
             }
             NodeKind::RichText { text } => {
                 let limit = (style.text_wrap || text.options() != Default::default())
@@ -17101,23 +17256,9 @@ impl Scene {
                 // Same cache as plain text: colour-only changes keep layout
                 // (see `set_kind`), so they keep this size too.
                 let revision = self.text_shaper_revision;
-                if let Some(size) = self.node(id).text_size.get().find(limit, revision) {
-                    size
-                } else {
-                    let size = if limit == Some(0.) && text.options() == Default::default() {
-                        // A min-content probe, as plain text's: lines
-                        // break at every opportunity, never inside a word.
-                        match &self.rich_min_content {
-                            Some(measure) => measure(text),
-                            None => self
-                                .rich_measurer
-                                .measure_mounted(&text.min_content_lines(), None),
-                        }
-                    } else {
-                        self.rich_measurer.measure_mounted(text, limit)
-                    };
-                    TextSizes::remember(&self.node(id).text_size, limit, revision, size);
-                    size
+                match self.node(id).text_size.get().find(limit, revision) {
+                    Some(size) => size,
+                    None => self.rich_size_measured(id, limit, revision),
                 }
             }
             NodeKind::Rect(_) | NodeKind::Quad(_) | NodeKind::Canvas(_) => (0.0, 0.0),
@@ -18321,6 +18462,61 @@ impl Scene {
             cold.snapping.remove(&id);
         }
     }
+    /// Whether `id`'s translation places it, as its layout would, rather
+    /// than moving it: with a pixel scale, each edge of its box as
+    /// translated is painted on its nearest device pixel, as Blink snaps a
+    /// box laid out between pixels. Unmarked, the walk snaps its layout box
+    /// and adds its translation after, so a box in motion glides between
+    /// pixels; one placed that way (a slider's thumb at 30%, a
+    /// translation of 38.625 pixels from a box at 22.5) landed a pixel
+    /// from Chrome's and a pixel narrower. For parts a control places
+    /// itself each time its value changes, without laying out again.
+    /// Plumbing for zgx's controls, not a stable API.
+    #[doc(hidden)]
+    pub fn set_placed_by_translation(&mut self, id: NodeId, places: bool) {
+        if self.placed_by_translation(id) == places {
+            return;
+        }
+        if places {
+            // Those gone let go of as it doubles.
+            let held = self.cold.as_ref().map_or(0, |cold| cold.placed.len());
+            if held >= 16 && held.is_power_of_two() {
+                let gone: Vec<NodeId> = self.cold.as_ref().map_or(Vec::new(), |cold| {
+                    cold.placed
+                        .iter()
+                        .copied()
+                        .filter(|id| !self.contains(*id))
+                        .collect()
+                });
+                for gone in gone {
+                    self.cold.get_or_insert_default().placed.remove(&gone);
+                }
+            }
+            self.cold.get_or_insert_default().placed.insert(id);
+        } else if let Some(cold) = &mut self.cold {
+            cold.placed.remove(&id);
+        }
+        let scale = self.pixel_scale;
+        let node = self.node_mut(id);
+        let off = scale > 0. && (snap_box(node.bounds, scale) != node.bounds || places);
+        let was = node.boxed & OFF_GRID != 0;
+        node.boxed = node.boxed & !OFF_GRID | if off { OFF_GRID } else { 0 };
+        if off != was {
+            match off {
+                true => self.off_grid_count += 1,
+                false => self.off_grid_count -= 1,
+            }
+        }
+        self.invalidate(id, PAINT);
+    }
+    /// Whether `id`'s translation places it (`set_placed_by_translation`):
+    /// a length check where no node's does.
+    #[inline]
+    fn placed_by_translation(&self, id: NodeId) -> bool {
+        self.cold
+            .as_ref()
+            .is_some_and(|cold| !cold.placed.is_empty() && cold.placed.contains(&id))
+    }
     /// Whether `id`'s translation stays on whole device pixels
     /// (`set_pixel_snap`).
     pub(crate) fn snaps_to_pixels(&self, id: NodeId) -> bool {
@@ -18445,12 +18641,23 @@ impl Scene {
         self.pixel_scale = scale;
         self.adjusts_fonts = self.languages || rounds_lines(scale);
         self.watch_kinds();
+        if self.has_drop_shadows() {
+            self.place_drop_shadows();
+        }
         // Which boxes lie off the new grid (`off_grid`), each node's.
         self.off_grid_count = 0;
         for node in self.slots.iter_mut().filter_map(|slot| slot.node.as_mut()) {
             let off_grid = scale > 0. && snap_box(node.bounds, scale) != node.bounds;
             node.boxed = node.boxed & !OFF_GRID | if off_grid { OFF_GRID } else { 0 };
             self.off_grid_count += usize::from(off_grid);
+        }
+        // Those their translations place, on or off it.
+        if self
+            .cold
+            .as_ref()
+            .is_some_and(|cold| !cold.placed.is_empty())
+        {
+            self.count_placed_off_grid();
         }
         // What scrolled before is put on the new grid, and borders on it
         // (`round_border`), from the widths they were given.
@@ -19911,6 +20118,37 @@ impl Scene {
                 }
             }
         }
+        if self
+            .cold
+            .as_ref()
+            .is_some_and(|cold| !cold.placed.is_empty())
+        {
+            self.count_placed_off_grid();
+        }
+    }
+    /// Each node its translation places (`set_placed_by_translation`)
+    /// counted `OFF_GRID`, wherever layout put its box, so a snapping walk
+    /// reaches it (`snapped_bounds`). Only scenes holding one get here.
+    #[cold]
+    #[inline(never)]
+    fn count_placed_off_grid(&mut self) {
+        if self.pixel_scale <= 0. {
+            return;
+        }
+        let Some(cold) = &self.cold else {
+            return;
+        };
+        let ids: Vec<NodeId> = cold.placed.iter().copied().collect();
+        for id in ids {
+            if !self.contains(id) {
+                continue;
+            }
+            let node = self.tree_node_mut(id);
+            if node.boxed & OFF_GRID == 0 {
+                node.boxed |= OFF_GRID;
+                self.off_grid_count += 1;
+            }
+        }
     }
     /// Whether a paint walk from `root` puts its boxes' edges on whole
     /// device pixels (`snapped_bounds`): with a pixel scale, from the window or
@@ -19961,8 +20199,23 @@ impl Scene {
         }
         // Items share their clips, most in runs: the last one's, snapped.
         let mut last = SnappedClip::NONE;
-        for item in items {
-            self.snap_item(item.id, &mut item.bounds, &mut item.clip, &mut last);
+        // Most scenes place no box by its translation
+        // (`set_placed_by_translation`): their items aren't asked.
+        match self
+            .cold
+            .as_ref()
+            .is_some_and(|cold| !cold.placed.is_empty())
+        {
+            false => {
+                for item in items {
+                    self.snap_item::<false>(item.id, &mut item.bounds, &mut item.clip, &mut last);
+                }
+            }
+            true => {
+                for item in items {
+                    self.snap_item::<true>(item.id, &mut item.bounds, &mut item.clip, &mut last);
+                }
+            }
         }
     }
     /// An item's box (`snapped_bounds`) and its clip on whole device
@@ -19974,9 +20227,10 @@ impl Scene {
     /// the box's own pixel each way, or the part of a pixel its edge
     /// covers past the clip's. A walk leaves out such an item only where
     /// its ink misses its clip, so the walks that leave it out and those
-    /// that keep it paint alike.
+    /// that keep it paint alike. `PLACED`: some node's translation may
+    /// place it (`set_placed_by_translation`).
     #[inline]
-    fn snap_item(
+    fn snap_item<const PLACED: bool>(
         &self,
         id: NodeId,
         bounds: &mut Rect,
@@ -20000,7 +20254,7 @@ impl Scene {
         #[cfg(debug_assertions)]
         assert_eq!(
             node.boxed & OFF_GRID != 0,
-            self.off_grid(node.bounds),
+            self.off_grid(node.bounds) || self.pixel_scale > 0. && self.placed_by_translation(id),
             "off_grid stale for {:?} at {}",
             node.bounds,
             self.pixel_scale
@@ -20024,7 +20278,13 @@ impl Scene {
             *clip = Some(last.snapped);
         }
         if moves {
-            *bounds = self.snapped_bounds(node, *bounds);
+            // (One call of `snapped_bounds`, inlined here as it always was:
+            // a placed box's own snap is out of line.)
+            *bounds = match PLACED && self.placed_by_translation(id) {
+                true => self.placed_bounds(node, *bounds),
+                false => None,
+            }
+            .unwrap_or_else(|| self.snapped_bounds(node, *bounds));
         }
     }
     /// Whether a kept frame's item (`item_in`, `box_in`) is snapped: as
@@ -20032,6 +20292,20 @@ impl Scene {
     /// the walk's root's.
     fn kept_snaps(&self, id: NodeId) -> bool {
         self.snap_needed() && self.walk_snaps(Some(id))
+    }
+    /// `snapped_bounds` for a box its translation places
+    /// (`set_placed_by_translation`): each edge of its box as translated on
+    /// its nearest device pixel, as Blink snaps a box laid out there. None
+    /// for a transformed node, or one that isn't a box: `snapped_bounds`
+    /// has it.
+    #[cold]
+    #[inline(never)]
+    fn placed_bounds(&self, node: &Node, shown: Rect) -> Option<Rect> {
+        let boxed = matches!(
+            node.kind,
+            NodeKind::Rect(_) | NodeKind::Quad(_) | NodeKind::Panel { .. }
+        );
+        (boxed && !node.transformed()).then(|| snap_box(shown, self.pixel_scale))
     }
     /// `node`'s box `shown` (its layout box moved by its translations),
     /// off the grid or perhaps off it, as a walk that snaps paints it: its
@@ -20358,7 +20632,7 @@ extern "C" fn snap_kept_entry(
     clip: &mut Option<Rect>,
 ) {
     if scene.kept_snaps(id) {
-        scene.snap_item(id, bounds, clip, &mut SnappedClip::fresh());
+        scene.snap_item::<true>(id, bounds, clip, &mut SnappedClip::fresh());
     }
 }
 /// `snap_kept_entry`, unwinding, in a debug build.
@@ -20366,7 +20640,7 @@ extern "C" fn snap_kept_entry(
 #[inline(never)]
 fn snap_kept_entry(scene: &Scene, id: NodeId, bounds: &mut Rect, clip: &mut Option<Rect>) {
     if scene.kept_snaps(id) {
-        scene.snap_item(id, bounds, clip, &mut SnappedClip::fresh());
+        scene.snap_item::<true>(id, bounds, clip, &mut SnappedClip::fresh());
     }
 }
 /// The last clip a snapping pass met (`Scene::snap_item`), by its bits,
@@ -20841,15 +21115,52 @@ fn clip_axes(style: &Style) -> (bool, bool) {
         options.and_then(|o| o.clip_y).unwrap_or(style.clip),
     )
 }
-/// `rect` with its edges out to whole points (see `Scene::add_damage`).
+/// `rect` with its edges out to whole points (see `Scene::add_damage`):
+/// its near edges floored, its far ones ceiled as `-floor(-v)`, the four at
+/// once (`floored`).
 #[inline(always)]
 fn quantized(rect: Rect) -> Rect {
-    Rect::new(
-        rect.x.floor(),
-        rect.y.floor(),
-        (rect.x + rect.width).ceil() - rect.x.floor(),
-        (rect.y + rect.height).ceil() - rect.y.floor(),
-    )
+    let [x, y, right, bottom] = floored([
+        rect.x,
+        rect.y,
+        -(rect.x + rect.width),
+        -(rect.y + rect.height),
+    ]);
+    Rect::new(x, y, -right - x, -bottom - y)
+}
+/// Each of `v` floored, equal to `f32::floor` (if not in a zero's sign:
+/// -0.5 to 0 here, -0 there; an edge either way). On x86-64's baseline,
+/// where `floor` is a call into libm (damage quantizes four edges a
+/// rectangle: a terminal's frame, thousands), the four in SSE2 at once:
+/// truncated, one down where that rose above; from 2^23 on (and NaN and
+/// the infinities) as they are, whole already.
+#[cfg(all(target_arch = "x86_64", not(target_feature = "sse4.1")))]
+#[inline(always)]
+fn floored(v: [f32; 4]) -> [f32; 4] {
+    use core::arch::x86_64::*;
+    // SAFETY: SSE2 is x86-64's baseline: every x86-64 processor has it.
+    // `__m128` is 16 bytes, as four `f32`s are, every bit pattern of each
+    // valid.
+    unsafe {
+        let value = _mm_setr_ps(v[0], v[1], v[2], v[3]);
+        let whole = _mm_cvttps_epi32(value);
+        let above = _mm_cmpgt_ps(_mm_cvtepi32_ps(whole), value);
+        // A mask is -1: the step down.
+        let floor = _mm_cvtepi32_ps(_mm_add_epi32(whole, _mm_castps_si128(above)));
+        // No comparison holds for NaN: it is kept.
+        let small = _mm_cmplt_ps(
+            _mm_andnot_ps(_mm_set1_ps(-0.), value),
+            _mm_set1_ps(8_388_608.),
+        );
+        let out = _mm_or_ps(_mm_and_ps(small, floor), _mm_andnot_ps(small, value));
+        core::mem::transmute::<__m128, [f32; 4]>(out)
+    }
+}
+/// `floored` where `floor` is an instruction.
+#[cfg(not(all(target_arch = "x86_64", not(target_feature = "sse4.1"))))]
+#[inline(always)]
+fn floored(v: [f32; 4]) -> [f32; 4] {
+    v.map(f32::floor)
 }
 /// Whether `node` has never held a child: its list has no room, so the
 /// first one appended grows it (`append_as`), where a translucent parent
@@ -21556,6 +21867,76 @@ impl<'a> Iterator for PaintIter<'a> {
 
 #[cfg(test)]
 mod tests {
+    /// `floored` equals libm's `floor`, and `quantized` rounds a rectangle's
+    /// edges as `floor` and `ceil` do: either side of zero, at and past
+    /// 2^23, at the last fraction below a whole, and at NaN and the
+    /// infinities.
+    #[test]
+    fn quantized_edges_are_libms_floor_and_ceil() {
+        use super::{Rect, floored, quantized};
+        let mut values = vec![
+            0.,
+            -0.,
+            0.5,
+            -0.5,
+            1.,
+            -1.,
+            f32::MIN_POSITIVE,
+            -f32::MIN_POSITIVE,
+            8_388_607.5,
+            -8_388_607.5,
+            8_388_608.,
+            -8_388_608.,
+            16_777_217.,
+            f32::MAX,
+            f32::MIN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        for i in -2000..2000 {
+            let v = i as f32 / 16.;
+            values.extend([v, v + 0.01, f32::from_bits(v.to_bits() + 1), v - 0.01]);
+        }
+        values.extend([1., 7., 100., 4096., 1e6].map(|v: f32| f32::from_bits(v.to_bits() - 1)));
+        let same = |a: f32, b: f32| a == b || a.is_nan() && b.is_nan();
+        for (i, &v) in values.iter().enumerate() {
+            // Each lane on its own: its neighbours some other value.
+            let others = [values[(i + 1) % values.len()], -v, values[i / 2]];
+            for lane in 0..4 {
+                let mut four = [0.; 4];
+                four[lane] = v;
+                for (at, other) in (0..4).filter(|&at| at != lane).zip(others) {
+                    four[at] = other;
+                }
+                let floor = floored(four);
+                for at in 0..4 {
+                    assert!(
+                        same(floor[at], four[at].floor()),
+                        "floor {:?}: {:?}",
+                        four[at],
+                        floor[at]
+                    );
+                }
+            }
+            let size = values[(i * 7 + 3) % values.len()].abs();
+            let rect = Rect::new(v, -v, size, v.abs());
+            let (x, y) = (rect.x.floor(), rect.y.floor());
+            let libm = [
+                x,
+                y,
+                (rect.x + rect.width).ceil() - x,
+                (rect.y + rect.height).ceil() - y,
+            ];
+            let out = quantized(rect);
+            for (got, want) in [out.x, out.y, out.width, out.height].into_iter().zip(libm) {
+                assert!(
+                    same(got, want),
+                    "quantized {rect:?}: {out:?}, libm {libm:?}"
+                );
+            }
+        }
+    }
     /// `snap_box` rounds each edge as `floor(v * scale + 0.5)` would,
     /// without the call: below zero, at halves (up, as Blink rounds), on
     /// whole pixels, at 1x and 2x.
@@ -28938,6 +29319,8 @@ mod nonfinite_transform_tests {
 mod advanced_layout;
 #[path = "scene_select.rs"]
 mod select;
+#[doc(hidden)]
+pub use select::device_pixel;
 pub use select::{DropShadow, HighlightPiece, TextHighlight, TextLeaf, TextMark, TextShadow};
 #[path = "scene_view.rs"]
 mod view;
@@ -31651,6 +32034,38 @@ mod text_lines_tests {
             }
             assert_eq!(line.rect, scene.window_rect(node, was.rect));
         }
+    }
+    /// A password's lines are withheld from `text_lines`, but a reader is
+    /// told where its bullets show (`masked_text_lines`): one a character,
+    /// over the bullets' bytes, each with its place, as an
+    /// NSSecureTextField tells AppKit's bounds.
+    #[test]
+    fn masked_text_lines_are_over_its_bullets() {
+        let mut scene = Scene::new(400., 300.);
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Text {
+                text: "pé ss".into(),
+                color: Color(0, 0, 0, 255),
+                font_size: 10.,
+            },
+            Style::default(),
+        );
+        let mut font = scene.font(node).clone();
+        font.masked = true;
+        scene.set_font(node, font);
+        scene.flush();
+        assert!(scene.text_lines(node).is_none(), "withheld");
+        let lines = scene.masked_text_lines(node).expect("lines");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].range, 0..5 * '\u{2022}'.len_utf8());
+        assert_eq!(lines[0].carets.len(), 6, "five bullets, six edges");
+        assert!(lines[0].carets.windows(2).all(|w| w[1] > w[0]));
+        let mut font = scene.font(node).clone();
+        font.masked = false;
+        scene.set_font(node, font);
+        scene.flush();
+        assert!(scene.masked_text_lines(node).is_none(), "not masked");
     }
     #[test]
     fn text_lines_give_each_visual_lines_bytes_box_and_grapheme_edges() {

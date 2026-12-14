@@ -1,10 +1,14 @@
 //! Layers, kept frames, blurs and partial-damage passes. One test binary for
 //! the area (see AGENTS.md): a test file goes in the group for its area,
 //! listed here.
+#[path = "../blur_kept.rs"]
+mod blur_kept;
 #[path = "../colour_filters.rs"]
 mod colour_filters;
 #[path = "../colour_layers.rs"]
 mod colour_layers;
+#[path = "../keep_refused.rs"]
+mod keep_refused;
 #[path = "../kept_frames.rs"]
 mod kept_frames;
 #[path = "../kept_lists.rs"]
