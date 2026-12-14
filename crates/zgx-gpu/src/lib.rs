@@ -1265,6 +1265,48 @@ fn push_draw(
         start = end;
     }
 }
+/// How much smaller a backdrop blur of `sigma` device pixels runs: the
+/// fewest halvings that leave sigma at most 4 texels, as Skia's blur
+/// (`SkShaderBlurAlgorithm`'s `kMaxLinearBlurSigma`) shrinks before it
+/// blurs, at most an eighth. A 16 px blur on a 2x display (sigma 32) runs
+/// at an eighth of the size, sigma 8 at half, sigma 4 at the full size.
+/// Shrunk further (sigma 1.5 to 3 texels, as before), its edges came out
+/// flatter than Chrome's: `blur_edges`' glass had a third of its pixels
+/// more than 2 levels off.
+fn backdrop_factor(sigma: f32) -> f32 {
+    (sigma / 4.).log2().ceil().clamp(0., 3.).exp2()
+}
+/// A whole area's slot at `factor` as Skia shrinks a mirrored backdrop
+/// (`FilterResult::rescale`): about the area's centre, halving at a time,
+/// its last step rounded out to whole texels, so 130 px at half the size is
+/// 66 texels (each 130/66 px), not 65; sigma is that axis's in texels. Each
+/// texel is one bilinear sample of the step before (`fs_reduce`), the
+/// halvings' grids lying on the centre. At factor 1, the area as it is.
+fn skia_grid(area: [f32; 4], factor: f32, sigma: f32, owner: u32) -> (SlotRecord, (u32, u32)) {
+    let extent = [area[2] - area[0], area[3] - area[1]];
+    let texels = extent.map(|e| match factor > 1. {
+        true => (2. * (e / (2. * factor) - 1e-3).ceil()).max(2.),
+        false => e,
+    });
+    let size = (texels[0] as u32, texels[1] as u32);
+    let record = SlotRecord {
+        atlas: [0., 0., texels[0], texels[1]],
+        region: [
+            area[0],
+            area[1],
+            extent[0] / texels[0],
+            extent[1] / texels[1],
+        ],
+        owner: [owner, 0, 0, 0],
+        grid: [
+            (area[0] + area[2]) * 0.5,
+            (area[1] + area[3]) * 0.5,
+            factor,
+            sigma,
+        ],
+    };
+    (record, size)
+}
 /// A sharp box shadow's quad (`sigma` the least, 0.001; not a transformed
 /// one): drawn by the corners module (`push_sharp`).
 fn sharp_shadow_quad(quad: &Quad) -> bool {
@@ -4157,6 +4199,7 @@ struct SlotRecord {
     atlas: [f32; 4],
     region: [f32; 4],
     owner: [u32; 4],
+    grid: [f32; 4],
 }
 /// The window's last backdrop blur, left in the blur atlas by its passes
 /// (`GpuRenderer::blur_kept`): what it was worked out from, to tell a later
@@ -17270,7 +17313,7 @@ impl GpuRenderer {
     ) -> bool {
         if !slots
             .iter()
-            .any(|(record, _, blurred)| *blurred && record.region[2] == 8.)
+            .any(|(record, _, blurred)| *blurred && record.grid[2] == 8.)
         {
             return true;
         }
@@ -17457,29 +17500,28 @@ impl GpuRenderer {
             ];
             let first = slots.len() as u32;
             for (k, &level) in levels.iter().enumerate() {
-                // Blurred where sigma spans 1.5 to 3 texels: a 16 px blur on a
-                // 2x display (sigma 32) runs at an eighth of the size (4
-                // texels), sigma 4 at half. Below sigma 3, the full size.
-                let factor = (level / 1.5).log2().floor().clamp(0., 3.).exp2();
-                // The pixels whose sigma lies within an octave of this
-                // level's (see `blurred`), and as far again as its taps reach.
-                let region = if levels.len() == 1 {
-                    Some(area)
+                let factor = backdrop_factor(level);
+                // A whole area shrinks as Skia's does (`skia_grid`).
+                if levels.len() == 1 {
+                    let (record, size) = skia_grid(area, factor, level, index);
+                    slots.push((record, size, true));
+                    continue;
+                }
+                // Under a fade, the pixels whose sigma lies within an octave
+                // of this level's (see `blurred`), and as far again as its
+                // taps reach. Sigma at distance d in: sigma * (d / fade)^2.
+                let at = |octaves: i32| fade * 2_f32.powi(-octaves).sqrt();
+                let near = if k + 1 == levels.len() {
+                    0.
                 } else {
-                    // Sigma at distance d in: sigma * (d / fade)^2.
-                    let at = |octaves: i32| fade * 2_f32.powi(-octaves).sqrt();
-                    let near = if k + 1 == levels.len() {
-                        0.
-                    } else {
-                        at(k as i32 + 1)
-                    };
-                    let far = if k == 0 {
-                        f32::INFINITY
-                    } else {
-                        at(k as i32 - 1)
-                    };
-                    band(area, edges, near, far)
+                    at(k as i32 + 1)
                 };
+                let far = if k == 0 {
+                    f32::INFINITY
+                } else {
+                    at(k as i32 - 1)
+                };
+                let region = band(area, edges, near, far);
                 // Past the area too, its pixels mirrored there (`fs_reduce`):
                 // the blur mirrors at the area's edges, not at its slot's.
                 let reach = ((3. * level / factor).ceil() + 1.) * factor;
@@ -17498,8 +17540,9 @@ impl GpuRenderer {
                 slots.push((
                     SlotRecord {
                         atlas: [0., 0., size.0 as f32, size.1 as f32],
-                        region: [x0, y0, factor, level / factor],
+                        region: [x0, y0, factor, factor],
                         owner: [index, 0, 0, 0],
+                        grid: [x0, y0, factor, level],
                     },
                     size,
                     true,
@@ -17511,8 +17554,9 @@ impl GpuRenderer {
                 slots.push((
                     SlotRecord {
                         atlas: [0., 0., aw as f32, ah as f32],
-                        region: [area[0], area[1], 1., 0.],
+                        region: [area[0], area[1], 1., 1.],
                         owner: [index, 0, 0, 0],
+                        grid: [area[0], area[1], 1., 0.],
                     },
                     (aw, ah),
                     false,
@@ -23111,7 +23155,7 @@ fn halved(slots: &[(SlotRecord, (u32, u32), bool)]) -> Vec<Option<Scissor>> {
     slots
         .iter()
         .map(|(record, (w, h), blurred)| {
-            (*blurred && record.region[2] == 8. && *w > 0 && *h > 0).then(|| {
+            (*blurred && record.grid[2] == 8. && *w > 0 && *h > 0).then(|| {
                 let (x, y) = (record.atlas[0] as u32, record.atlas[1] as u32);
                 (x * 2, y * 2, w * 2, h * 2)
             })
