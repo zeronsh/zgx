@@ -642,6 +642,15 @@ CJK character falls back to WenQuanYi Zen Hei, whose one face is medium,
 ahead of Droid Sans Fallback's regular. By default (`false`) a common
 family is taken only at the weight asked for, as before.
 
+## A word's glyphs in room of their own size
+
+`shape_fallback` reserves room for a run's glyphs exactly (`reserve_exact`)
+when the list it shapes into is empty: a word shaped alone
+(`ShapeWord::plain`), which zgx's word cache boxes. `reserve` rounded a word
+of one to three glyphs up to four, and boxing it moved it again. A list
+already holding glyphs (a line's later runs) still grows as `reserve` grows
+it.
+
 ## Linux glyph masks as Skia fills them (zgx-cosmic-text 0.20.1)
 
 On Linux (`unix`, not Apple, not Android) `Hinted::image` fills a glyph's
@@ -698,3 +707,41 @@ whose graph fails, is swash's as before. Both `swash_image` and
 `swash_image_transformed` take it, fake italic slant included. The 0.11
 tiny-skia dev-dependency, unused, is dropped for the 0.12 one zgx-gpu
 already has.
+
+## A slanted glyph, unhinted (zgx-cosmic-text 0.20.1)
+
+A glyph slanted for italic asked of a face without one (`FAKE_ITALIC`) is
+drawn from its unhinted outline (`hinted_glyph`; under a transform too,
+`swash_image_transformed`), as Skia hints no glyph
+that isn't axis aligned (its FreeType typeface's `onFilterRec`: fake
+italic's skew counts). Hinted then slanted, DejaVu Sans's x-height at 15 px
+snapped to 9 whole rows; Chrome's is 8.2, its top row part covered.
+
+## Synthetic bold, stroked (zgx-cosmic-text 0.20.1)
+
+Bold asked of a face without one (weight above 500, the face below 600) is
+drawn stroked, as Skia synthesizes it (`SkScalerContextRec::
+useStrokeForFakeBold`): shaping sets `CacheKeyFlags::FAKE_BOLD`, and
+`LayoutGlyph::physical` the stroke's level for the text's size
+(`FAKE_BOLD_LEVEL`, `fake_bold_ratio`: 1/24 of the size at 9 px to 1/32 at
+36). swash emboldens by half the stroke on each side, centred, before any
+slant; advances stay the face's. A face's `bold` says whether it is bold at
+the weight it is instanced at.
+
+## Tab stops as Chrome's (zgx-cosmic-text 0.20.1)
+
+A tab goes to the next stop at least half a space past where it starts, as
+Chrome 158's Blink does (a nearer stop is skipped; a later Chrome's
+`TabStopThresholdCh` takes half a "0"), and a tracked face's
+stops are measured in its untracked space, as Chrome's tab size is.
+
+## Advances as Chrome takes them on macOS (zgx-cosmic-text 0.20.1)
+
+`skia_advance`: on macOS a glyph's advance in pixels is truncated to a
+whole 65536th of a pixel, as Blink takes Skia's into HarfBuzz's 16.16
+positions (`SkiaScalarToHarfBuzzPosition`: a float times 65536 cast to an
+int). `layout_to_buffer` and `ShapeGlyph::width` take it, and so does
+zgx-text's own placement of prepared words. A glyph whose exact place is a
+quarter pixel's edge (15 px Geist's often are: 25 units is 0.375 px) then
+lies a hair under it and is drawn in the quarter below, as Chrome draws it.
+Elsewhere advances are as before.
