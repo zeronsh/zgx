@@ -823,6 +823,33 @@ declare_class!(
             });
         }
 
+        // zgx patch: an outline's row says whether it is disclosed and how
+        // deep it is (AXDisclosing, settable, and AXDisclosureLevel, from
+        // 0), as an NSOutlineView's row does, rather than AXExpanded: the
+        // attributes VoiceOver reads and sets (VO-\) on a row
+        // (ZGX_PATCH.md).
+        #[method(isAccessibilityDisclosed)]
+        fn is_disclosed(&self) -> bool {
+            self.resolve(|node| node.data().is_expanded().unwrap_or(false))
+                .unwrap_or(false)
+        }
+
+        #[method(setAccessibilityDisclosed:)]
+        fn set_disclosed(&self, disclosed: bool) {
+            self.resolve_with_context(|node, tree, context| {
+                let action = if disclosed { Action::Expand } else { Action::Collapse };
+                if node.data().is_expanded() == Some(!disclosed) && node.supports_action(action, &filter) {
+                    expand_or_collapse(node, tree, context, action);
+                }
+            });
+        }
+
+        #[method(accessibilityDisclosureLevel)]
+        fn disclosure_level(&self) -> NSInteger {
+            self.resolve(|node| node.level().map_or(0, |level| level.saturating_sub(1)) as NSInteger)
+                .unwrap_or(0)
+        }
+
         #[method(accessibilityPerformShowMenu)]
         fn show_menu(&self) -> bool {
             self.resolve_with_context(|node, tree, context| {
@@ -1620,13 +1647,20 @@ fn allows(node: &Node, selector: Sel) -> bool {
         return (NodeWrapper(node).has_text() && !node.is_read_only()) || node.supports_action(Action::SetValue, &filter);
     }
     // zgx patch: see `is_expanded`.
+    let row = node.role() == Role::TreeItem;
     if selector == sel!(isAccessibilityExpanded) {
-        return node.data().is_expanded().is_some() && node.role() != Role::Menu;
+        return node.data().is_expanded().is_some() && node.role() != Role::Menu && !row;
     }
-    if selector == sel!(setAccessibilityExpanded:) {
+    if selector == sel!(setAccessibilityExpanded:) || selector == sel!(setAccessibilityDisclosed:) {
         return node.data().is_expanded().is_some()
+            && (selector == sel!(setAccessibilityDisclosed:)) == row
             && (node.supports_action(Action::Expand, &filter)
                 || node.supports_action(Action::Collapse, &filter));
+    }
+    // See `is_disclosed`: a row of an outline, every one of which AppKit
+    // gives both.
+    if selector == sel!(isAccessibilityDisclosed) || selector == sel!(accessibilityDisclosureLevel) {
+        return row;
     }
     if selector == sel!(accessibilityPerformShowMenu) {
         return node.supports_action(Action::Expand, &filter)
@@ -1761,6 +1795,7 @@ fn gated(selector: Sel) -> bool {
         || selector == sel!(setAccessibilityValue:)
         || selector == sel!(setAccessibilitySelected:)
         || selector == sel!(setAccessibilityExpanded:)
+        || selector == sel!(setAccessibilityDisclosed:)
 }
 
 // zgx patch: what an NSSecureTextField doesn't tell of its text, which a

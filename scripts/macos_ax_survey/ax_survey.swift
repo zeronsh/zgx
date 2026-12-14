@@ -319,8 +319,10 @@ step("expand the combo box", "Survey combo", set("AXExpanded", kCFBooleanTrue))
 if let combo = byName["Survey combo"] { steps[steps.count - 1]["expanded after"] = describe(attribute(combo, "AXExpanded")) }
 step("collapse the combo box", "Survey combo", set("AXExpanded", kCFBooleanFalse))
 if let combo = byName["Survey combo"] { steps[steps.count - 1]["expanded after"] = describe(attribute(combo, "AXExpanded")) }
-step("expand the tree's row", "Fruits", set("AXExpanded", kCFBooleanTrue))
-step("collapse the tree's row", "Fruits", set("AXExpanded", kCFBooleanFalse))
+step("expand the tree's row", "Fruits", set("AXDisclosing", kCFBooleanTrue))
+if let row = byName["Fruits"] { steps[steps.count - 1]["disclosing after"] = describe(attribute(row, "AXDisclosing")) }
+step("collapse the tree's row", "Fruits", set("AXDisclosing", kCFBooleanFalse))
+if let row = byName["Fruits"] { steps[steps.count - 1]["disclosing after"] = describe(attribute(row, "AXDisclosing")) }
 // Close what opened: Escape's AXCancel on the open menu.
 // The open menu: the one AXMenuOpened told of, `owner`'s child (AppKit's
 // drop-down's), or the focused item's ancestor, looked for until it shows.
