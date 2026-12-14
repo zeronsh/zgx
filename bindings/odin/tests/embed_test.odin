@@ -4,6 +4,7 @@
 // engine says so. A session runs a real shell's command.
 package zgx_test
 
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -193,4 +194,67 @@ a_page_takes_scripts_schemes_and_a_navigation_policy :: proc(t: ^testing.T) {
 	ui.web_print(page)
 	ui.web_clear_find(page)
 	ui.web_go_to_history(page, -1)
+}
+
+// What one page or terminal heard, handed back to its own handlers.
+Embed_Heard :: struct {
+	name:    string,
+	heard:   [dynamic]string,
+	replies: int,
+}
+hear_web_as :: proc(e: ui.Web_Event, h: ^Embed_Heard) {
+	append(&h.heard, fmt.tprintf("%s %v %s", h.name, e.kind, e.text))
+}
+hear_term_as :: proc(e: ui.Term_Event, h: ^Embed_Heard) {
+	append(&h.heard, fmt.tprintf("%s %v %s", h.name, e.kind, e.text))
+}
+hear_reply_as :: proc(ok: bool, _: string, h: ^Embed_Heard) {if !ok {h.replies += 1}}
+hear_found_as :: proc(found: bool, _: int, h: ^Embed_Heard) {if !found {h.replies += 1}}
+hear_snapshot_as :: proc(ok: bool, _: ui.Pixels, _: string, h: ^Embed_Heard) {if !ok {h.replies += 1}}
+allow_as :: proc(_: ui.Navigation, h: ^Embed_Heard) -> bool {return h.name != ""}
+save_as :: proc(_: ui.Download, _: ^Embed_Heard) {}
+read_clipboard_as :: proc(_: ui.Clipboard_Request, _: ^Embed_Heard) {}
+
+// Each page's and terminal's handlers hear their own data with each event
+// and reply: two pages sharing one handler tell which one spoke.
+@(test)
+web_and_terminal_handlers_hear_their_own_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	first, second := ui.web({profile = "ephemeral"}), ui.web({profile = "ephemeral"})
+	defer ui.release_web(first)
+	defer ui.release_web(second)
+	shell := ui.term({command = "true"})
+	defer ui.release_term(shell)
+	a, b, s := Embed_Heard{name = "first"}, Embed_Heard{name = "second"}, Embed_Heard{name = "shell"}
+	defer delete(a.heard)
+	defer delete(b.heard)
+	defer delete(s.heard)
+	ui.on_web_event(first, hear_web_as, &a)
+	ui.on_web_event(second, hear_web_as, &b)
+	ui.on_term_event(shell, hear_term_as, &s)
+	ui.web_tell(second, {kind = .Title, text = "Docs"})
+	ui.web_tell(first, {kind = .Message, text = "{}"})
+	ui.term_tell(shell, {kind = .Title, text = "vim"})
+	testing.expect_value(t, len(a.heard), 1)
+	testing.expect_value(t, len(b.heard), 1)
+	testing.expect_value(t, len(s.heard), 1)
+	if len(a.heard) == 1 {testing.expect_value(t, a.heard[0], "first Message {}")}
+	if len(b.heard) == 1 {testing.expect_value(t, b.heard[0], "second Title Docs")}
+	if len(s.heard) == 1 {testing.expect_value(t, s.heard[0], "shell Title vim")}
+	// Replies needing an engine come back failed at once, to their data.
+	ui.web_find(first, "zgx", hear_found_as, &a, backwards = true)
+	ui.web_clear_site_data(first, "https://example.com/", hear_reply_as, &a)
+	ui.web_snapshot(first, hear_snapshot_as, &a)
+	testing.expect_value(t, a.replies, 3)
+	testing.expect_value(t, b.replies, 0)
+	// Taken, for an engine to run or ask.
+	ui.web_eval(second, "1 + 1", hear_reply_as, &b)
+	ui.web_navigation_policy(second, allow_as, &b)
+	ui.on_web_download(second, save_as, &b)
+	ui.on_term_clipboard_read(shell, read_clipboard_as, &s)
+	// Let go: the plain handlers still take nil.
+	ui.on_web_event(first, nil)
+	ui.web_tell(first, {kind = .Title, text = "gone"})
+	testing.expect_value(t, len(a.heard), 1)
 }

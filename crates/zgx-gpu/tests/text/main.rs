@@ -74,12 +74,21 @@ mod physical_at;
 mod rtl_editors;
 #[path = "../rtl_fallback_runs.rs"]
 mod rtl_fallback_runs;
+#[path = "../rtl_word_runs.rs"]
+mod rtl_word_runs;
 #[path = "../span_box.rs"]
 mod span_box;
 #[path = "../span_corners.rs"]
 mod span_corners;
 #[path = "../strike_scaled.rs"]
 mod strike_scaled;
+#[cfg(target_os = "macos")]
+#[path = "../synthetic_bold.rs"]
+mod synthetic_bold;
+#[path = "../synthetic_bold_key.rs"]
+mod synthetic_bold_key;
+#[path = "../tab_stops.rs"]
+mod tab_stops;
 #[path = "../text_scripts.rs"]
 mod text_scripts;
 #[path = "../text_selection.rs"]

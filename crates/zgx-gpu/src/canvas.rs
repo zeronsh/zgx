@@ -21,6 +21,9 @@ struct Entry {
     decoration: Option<zgx::scene::QuadStyle>,
     /// What `decoration`'s corners were drawn on.
     curve: zgx::decoration::CornerCurve,
+    /// The box as laid out its backgrounds' boxes were laid from
+    /// (`Scene::background_laid_out`).
+    laid_out: Option<zgx::scene::Rect>,
     width: f32,
     height: f32,
     scale: f32,
@@ -1025,9 +1028,10 @@ impl CanvasCache {
     }
     /// `get_decoration`, its corners on `curve` if given (for frames of
     /// scenes with continuous corners; `forget_curved` drops what it drew on
-    /// another curve, for `get_decoration` once none are left), and a layer
+    /// another curve, for `get_decoration` once none are left), a layer
     /// laid over the window or its scroll content laid over `scene`'s
-    /// (`attached_area`).
+    /// (`attached_area`), and its backgrounds' boxes laid from the box as
+    /// `scene` laid it out (`Scene::background_laid_out`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_decoration_on(
         &mut self,
@@ -1040,9 +1044,12 @@ impl CanvasCache {
         scene: Option<&Scene>,
     ) -> Result<Raster, GpuError> {
         self.clock = self.clock.wrapping_add(1);
+        // Its backgrounds' boxes laid from the box as laid out.
+        let laid_out = scene.and_then(|scene| scene.background_laid_out(node));
         if let Some(entry) = self.entries.get_mut(&node)
             && entry.decoration.as_ref() == Some(style)
             && curve.is_none_or(|curve| entry.curve == curve)
+            && entry.laid_out == laid_out
             && entry.width == width
             && entry.height == height
             && entry.scale == scale
@@ -1054,13 +1061,14 @@ impl CanvasCache {
         let attached = attached_area(scene, node, style);
         let curve = curve.unwrap_or_default();
         let canvas = Arc::new(crate::decoration::canvas_on(
-            style, curve, width, height, scale, attached,
+            style, curve, width, height, scale, attached, laid_out,
         )?);
         let image = self.get(node, &canvas, width, height, scale)?;
         if let Some(entry) = self.entries.get_mut(&node) {
             entry.decoration = Some(style.clone());
             entry.curve = curve;
             entry.attached = attached;
+            entry.laid_out = laid_out;
         }
         match attached {
             Some(area) => self.attached.insert(node, area),
@@ -1629,6 +1637,7 @@ impl CanvasCache {
                 canvas: Arc::downgrade(canvas),
                 decoration: None,
                 curve: Default::default(),
+                laid_out: None,
                 width,
                 height,
                 scale,
@@ -2000,7 +2009,10 @@ fn gradient_tile(
                     ((p.x - from.x) * along.0 + (p.y - from.y) * along.1) / span
                 }
                 Gradient::Radial(_) => (p.x * p.x + p.y * p.y).sqrt(),
-                Gradient::Conic(_) => (p.y.atan2(p.x) / std::f32::consts::TAU).rem_euclid(1.),
+                Gradient::Conic(_) => match seam(p) {
+                    true => 1.,
+                    false => (p.y.atan2(p.x) / std::f32::consts::TAU).rem_euclid(1.),
+                },
             };
             let [r, g, b, a] = dithered(&colors, offset, (ox + dx, oy + dy));
             pixels[(y * tw + x) as usize] = sk::PremultipliedColorU8::from_rgba(r, g, b, a)
@@ -2008,6 +2020,11 @@ fn gradient_tile(
         }
     }
     Ok(Some(((x0, y0), tile)))
+}
+/// Whether `at` lies on a sweep's seam, its start's ray, within what
+/// mapping it there rounds by: it takes the sweep's end, as Chrome's does.
+fn seam(at: sk::Point) -> bool {
+    at.x > 0. && at.y.abs() <= at.x * 1e-5
 }
 /// The colour at `offset` along a gradient's ramp (`ramp`), dithered at
 /// device pixel `at` (`dither`) and rounded: premultiplied RGBA, as Skia's
@@ -3573,6 +3590,9 @@ fn paint_commands<'a>(
                 slash_shader((*background, *foreground), (*spacing, *width), transform)?
             }
         };
+        // Blended in floats, as Chrome's GPU blends: tiny-skia's 8-bit
+        // pipeline rounds a translucent gradient's blend a level off.
+        paint.force_hq_pipeline = true;
         match command {
             Draw::Fill { rule, .. } => pixmap.fill_path(
                 &path,
