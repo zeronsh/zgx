@@ -70,6 +70,12 @@ pub(crate) struct Search {
     needle: Vec<char>,
     /// Case doesn't count: the needle has no capital (smart case).
     fold: bool,
+    /// For a needle of 2 to 255 ASCII characters: Horspool's skips
+    /// (`Skips`).
+    skips: Option<Box<Skips>>,
+    /// The needle is spaces alone: it matches past a row's last written
+    /// cell, where nothing else does (`Row::occupied`).
+    blank: bool,
     /// Matches in lines wholly in the history, oldest first.
     history: VecDeque<Hit>,
     /// Matches in lines on the screen (or wrapping onto it), found again
@@ -85,8 +91,10 @@ impl Search {
     /// A search for `needle`, case-insensitive unless it has a capital.
     pub(crate) fn new(needle: &str) -> Self {
         let fold = !needle.chars().any(char::is_uppercase);
-        let needle = needle.chars().map(|c| fold_char(c, fold)).collect();
+        let needle: Vec<char> = needle.chars().map(|c| fold_char(c, fold)).collect();
         Self {
+            skips: Skips::of(&needle, fold),
+            blank: needle.iter().all(|&c| c == ' '),
             needle,
             fold,
             history: VecDeque::new(),
@@ -176,14 +184,25 @@ impl Search {
         let mut number = first;
         let mut from = 0;
         while number <= last {
-            let cells = &row(term, number)[..Column(columns)];
+            let row = row(term, number);
+            let cells = &row[..Column(columns)];
+            // Where a match can start: in the cells written, past which
+            // every one is a space, unless the needle is spaces alone.
+            let starts = match self.blank {
+                true => columns,
+                false => row.occupied().min(columns),
+            };
             let mut at = from;
             from = 0;
             let mut next = number + 1;
-            while let Some(skipped) = cells[at..]
-                .iter()
-                .position(|cell| cell.c == lead || cell.c == other)
-            {
+            if let Some(skips) = &self.skips {
+                at = self.find_in_row(skips, (lead, other), cells, starts, at, number, found);
+            }
+            while let Some(skipped) = cells.get(at..starts).and_then(|cells| {
+                cells
+                    .iter()
+                    .position(|cell| cell.c == lead || cell.c == other)
+            }) {
                 let start = at + skipped;
                 // Most candidates differ at the second character: where it's
                 // the next cell on this row (no spacer between), it's read
@@ -224,6 +243,68 @@ impl Search {
             }
             number = next;
         }
+    }
+
+    /// The matches of an ASCII needle wholly in a row and clear of its last
+    /// cell, from column `at`, onto `found` (Horspool's: the cell under the
+    /// needle's last character read, and a skip past every start that
+    /// character rules out). Such a match is a run of cells: a spacer
+    /// follows a wide character, which no ASCII one matches, but the one
+    /// before a wide character wrapped (`LEADING_WIDE_CHAR_SPACER`), in a
+    /// row's last cell. Starts from `starts` on are left (they can't match).
+    /// Where the next start to try is: one whose match would reach the last
+    /// cell, and maybe the next row, for `find`.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn find_in_row(
+        &self,
+        skips: &Skips,
+        (lead, other): (char, char),
+        cells: &[alacritty_terminal::term::cell::Cell],
+        starts: usize,
+        at: usize,
+        number: u64,
+        found: &mut Vec<Hit>,
+    ) -> usize {
+        let needle = &self.needle[..];
+        let length = needle.len();
+        let skip = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        let clear = cells.len().saturating_sub(length).min(starts);
+        if at >= clear {
+            return at;
+        }
+        // The cell under the needle's last character, by where it starts.
+        let under_last = &cells[length - 1..][..clear];
+        // Where a match may start: past the last one found.
+        let (mut start, mut past) = (at, at);
+        loop {
+            start = skips.next(under_last, start, self.fold);
+            let Some(under) = under_last.get(start) else {
+                break;
+            };
+            // The needle's last character under its last: the first as
+            // `find` takes it (either case, not folded: a Kelvin sign is no
+            // `k` there), the rest folded.
+            if !under.flags.intersects(skip)
+                && matches!(cells[start].c, c if c == lead || c == other)
+                && !cells[start].flags.intersects(skip)
+                && needle[1..length - 1]
+                    .iter()
+                    .zip(&cells[start + 1..])
+                    .all(|(&c, cell)| {
+                        fold_char(cell.c, self.fold) == c && !cell.flags.intersects(skip)
+                    })
+            {
+                found.push(Hit::new((number, start), (number, start + length - 1)));
+                start += length;
+                past = start;
+                continue;
+            }
+            start += usize::from(skips.last);
+        }
+        // Past the last start it ruled out, but not past one that reaches
+        // the last cell, nor into the last match.
+        start.min(clear).max(past)
     }
 
     /// Where the needle ends if it starts at line `number`, `column` (a
@@ -386,6 +467,85 @@ fn row(
 ) -> &alacritty_terminal::grid::Row<alacritty_terminal::term::cell::Cell> {
     let grid = term.grid();
     &grid[Line((number as i64 - grid.pushed() as i64) as i32)]
+}
+
+/// Horspool's skips for a needle of 2 to 255 ASCII characters: how far the
+/// next start a match may have is past one whose last cell holds a given
+/// character, read from that character (either case when case doesn't
+/// count) alone.
+pub(crate) struct Skips {
+    /// By an ASCII character: 0 for the needle's last, which is a start to
+    /// check, else the skip.
+    by: [u8; 128],
+    /// The skip past a start checked and not matched: the needle's last
+    /// character's, by where it is before the end.
+    last: u8,
+    /// The needle's last character, folded when case doesn't count.
+    wanted: char,
+    length: u8,
+}
+impl Skips {
+    fn of(needle: &[char], fold: bool) -> Option<Box<Self>> {
+        if needle.len() < 2 || !needle.iter().all(char::is_ascii) {
+            return None;
+        }
+        let length = u8::try_from(needle.len()).ok()?;
+        let wanted = needle[needle.len() - 1];
+        // The skip of each character (folded), as Horspool has it.
+        let mut skip = [length; 128];
+        for (i, &c) in needle[..needle.len() - 1].iter().enumerate() {
+            skip[c as usize] = length - 1 - i as u8;
+        }
+        let mut by = [length; 128];
+        for (c, by) in by.iter_mut().enumerate() {
+            let folded = fold_char(char::from(c as u8), fold);
+            *by = match folded == wanted {
+                true => 0,
+                false => skip[folded as usize],
+            };
+        }
+        Some(Box::new(Self {
+            by,
+            last: skip[wanted as usize],
+            wanted,
+            length,
+        }))
+    }
+    /// From `start`, the first start whose cell under the needle's last
+    /// character (`under_last`, by start) holds it, past every one whose
+    /// cell rules it out: `under_last`'s length or more if none. Apart from
+    /// `find`, whose state would be kept on the stack across each step.
+    #[inline(never)]
+    fn next(
+        &self,
+        under_last: &[alacritty_terminal::term::cell::Cell],
+        mut start: usize,
+        fold: bool,
+    ) -> usize {
+        while let Some(under) = under_last.get(start) {
+            let skipped = match u8::try_from(u32::from(under.c)) {
+                Ok(c) if c < 128 => self.by[usize::from(c)],
+                _ => self.of_other(under.c, fold),
+            };
+            if skipped == 0 {
+                break;
+            }
+            start += usize::from(skipped);
+        }
+        start
+    }
+    /// `by` for a character past ASCII: what it folds to, if ASCII (a
+    /// Kelvin sign is a `k`), else the needle's length.
+    #[cold]
+    #[inline(never)]
+    fn of_other(&self, c: char, fold: bool) -> u8 {
+        let folded = fold_char(c, fold);
+        match folded.is_ascii() {
+            true if folded == self.wanted => 0,
+            true => self.by[folded as usize],
+            false => self.length,
+        }
+    }
 }
 
 /// `c` in the other case, if it has one (itself, if not).
@@ -581,6 +741,93 @@ mod tests {
         session.term().scroll_display(Scroll::Delta(1));
         let view = found.in_view(&session.term());
         assert_eq!(view.iter().map(|h| h.row).collect::<Vec<_>>(), [1, 4]);
+    }
+
+    /// Horspool's skips find what reading every cell finds: in text of
+    /// words, capitals, wide characters (and their spacers, a row's last cell
+    /// one before a wrapped wide character), a Kelvin sign (which folds to
+    /// an ASCII `k`), matches across wraps, and rows written over, erased to
+    /// their end and back, for needles of every kind. Read through every
+    /// cell of every row, not to its last written one, matches are the same:
+    /// only a needle of spaces matches past it.
+    #[test]
+    fn skipping_finds_every_match_reading_each_cell_does() {
+        for seed in [11, 23, 37, 41, 53] {
+            skipping_finds_what_reading_finds(seed);
+        }
+    }
+    fn skipping_finds_what_reading_finds(mut seed: u64) {
+        let mut next = |below: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        let pieces = [
+            "error",
+            "err",
+            "or",
+            "rr",
+            "a b",
+            "ab",
+            "  ",
+            "Error",
+            "ERROR",
+            "日本",
+            "日",
+            "x",
+            "kk",
+            "\u{212a}k",
+            "e",
+            "rre",
+            "abab",
+            "xx",
+            "\x1b[K",
+            "\rab",
+            "\x1b[2K\rerror",
+            "\x1b[5Dab   ",
+        ];
+        let mut output = String::new();
+        for _ in 0..400 {
+            for _ in 0..next(12) {
+                output.push_str(pieces[next(pieces.len())]);
+                if next(3) == 0 {
+                    output.push(' ');
+                }
+            }
+            output.push_str("\r\n");
+        }
+        let session = session(1000, &output);
+        for needle in [
+            "error",
+            "rr",
+            "ab",
+            "a b",
+            "abab",
+            "Err",
+            "kk",
+            "k",
+            "xx",
+            "xxx",
+            "e r",
+            "rre",
+            "aaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ab   ",
+            "   ",
+        ] {
+            let skipping = search(&session, needle);
+            assert!(needle.len() < 2 || skipping.skips.is_some(), "{needle}");
+            let mut reading = Search::new(needle);
+            reading.skips = None;
+            reading.blank = true;
+            reading.update(&session.term());
+            assert_eq!(skipping.history, reading.history, "{needle:?}");
+            assert_eq!(skipping.screen, reading.screen, "{needle:?}");
+            assert!(
+                needle.len() > 20 || skipping.total() > 0,
+                "{needle:?} found"
+            );
+        }
     }
 
     /// A match keeps 16 bytes: a history matched at every cell keeps fewer
