@@ -74,10 +74,20 @@ caches as they were.
    `TaffyTree::layout_in_grid` reads it with its layout (`src/tree/taffy_tree.rs`), so that zgx
    lays the item out with its area and keeps none of its own. A 10% padding in an 80 track was 10% of
    the grid's 200; it is 8, as Chrome's, with a margin as without one.
+10. In `src/tree/taffy_tree.rs`, a leaf with a measure function lays out
+    through `MeasuredBox`, its style without padding or border, because
+    zgx's measure sizes the whole box. Its style keeps them for the layout
+    around it, so a flex line floors a flex base at them and weighs a
+    shrinking leaf by its content alone, as CSS does. Before, zgx gave its
+    leaves no padding: `basis = 0` with 50 of padding grew from 0, not 50.
+    In `src/compute/grid/types/grid_item.rs`, a grid item's known size is
+    no smaller than its padding and border, so a 2-high item with 10 of
+    padding gives its row 20, as in CSS.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
-layout, measures an automatic minimum only, does not reuse
+layout, measures an automatic minimum only, lets a measure function size
+a leaf's whole box, does not reuse
 constrained-axis cache entries for pinned dimensions, and takes a stretched
 item's line size as its hypothetical cross size, and tells a grid item's
 area (the zgx tests are
