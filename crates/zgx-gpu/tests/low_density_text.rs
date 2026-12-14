@@ -379,7 +379,6 @@ fn chromes_text_contrast_on_linux_follows_skias_table() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_flat_top_lands_on_a_whole_row_on_linux() {
-    use std::sync::Arc;
     let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
     let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
     let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
@@ -391,7 +390,7 @@ fn a_flat_top_lands_on_a_whole_row_on_linux() {
     let mut swash = cosmic_text::SwashCache::new();
     let mut faint = Vec::new();
     for size in [12f32, 13., 14., 15., 16.] {
-        let text: Arc<str> = "ETZz".into();
+        let text: zgx::TextStr = "ETZz".into();
         let (places, ..) = zgx_gpu::plain_glyph_places(
             &mut fonts, &mut cache, &text, size, &font, 10_000., 100., 1., 0.,
         )

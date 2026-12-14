@@ -67,9 +67,9 @@ fn generic_families_are_chromes_on_windows() {
             family,
             ..Default::default()
         };
-        let text: Arc<str> = text.into();
+        let text: zgx::TextStr = text.into();
         let (places, ..) = zgx_gpu::plain_glyph_places(
-            &mut fonts, &mut cache, &text, 14., &font, 1_000., 100., 1.,
+            &mut fonts, &mut cache, &text, 14., &font, 1_000., 100., 1., 0.,
         )
         .expect("plain text");
         let mut names: Vec<String> = places
