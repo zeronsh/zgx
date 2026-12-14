@@ -118,7 +118,8 @@ pub mod extra {
     pub const SELECTION_COLOR: u16 = AT + 12;
     /// Its selected text's colour: as `SELECTION_COLOR`.
     pub const SELECTED_TEXT_COLOR: u16 = AT + 13;
-    /// Its selection highlight's corner radius in points.
+    /// Its selection highlight's corner radius in points, or followed:
+    /// `tag::STATE_NUM` or `tag::STATE_F32`.
     pub const SELECTION_RADIUS: u16 = AT + 14;
     /// A virtual list's row text for copying (a [`super::RowTextFn`]).
     pub const ROW_TEXT: u16 = AT + 15;
@@ -834,6 +835,15 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
                     unsafe { std::mem::transmute::<usize, LinkOpenFn>(p.a as usize) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 view = link_guarded(view, f, data, user);
+            }
+            // Following a state (SAFETY, each: the caller's live state).
+            extra::SELECTION_RADIUS if p.tag == tag::STATE_NUM && p.a != 0 => {
+                let r = unsafe { crate::native::held::<f64>(p.a) };
+                view = view.selection_radius_when(move || r.get() as f32);
+            }
+            extra::SELECTION_RADIUS if p.tag == tag::STATE_F32 && p.a != 0 => {
+                let r = unsafe { crate::native::held::<f32>(p.a) };
+                view = view.selection_radius_when(move || r.get());
             }
             extra::SELECTION_RADIUS => {
                 if let Some(r) = number(p) {
