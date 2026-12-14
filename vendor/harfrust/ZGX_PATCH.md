@@ -59,6 +59,13 @@ kerning pairs and mark anchors work their deltas out again the same way.
    keeps it, and Chrome shapes with Core Text's advances on macOS:
    zgx-cosmic-text adds it there. Elsewhere a slot holds the advance alone,
    and the advances harfrust shapes with are the same as before everywhere.
+9. `src/hb/aat/layout_trak_table.rs`: what the tracking table's (`trak`)
+   adjustment was rounded off by (SF's is 11.5 units at 25 points, added
+   as 12), kept with it (`Shaper::zgx_tracking_fraction`), and each glyph
+   it was added to marked in its position's spare byte
+   (`GlyphPosition::zgx_tracked`, hidden; zgx-harfrust 0.5.7). HarfBuzz
+   scales the interpolated value to the font's scale unrounded, which is
+   Chrome's 16.16 pixels: zgx-cosmic-text adds the fraction on macOS.
 
 A shaper's instance is fixed for its life, so a glyph's advance and a delta
 set's delta are too, and so is its point size: no cache changes a glyph, offset or advance.
