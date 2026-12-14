@@ -4272,11 +4272,10 @@ fn template(lua: &Lua, text: &str) -> mlua::Result<Text> {
 /// `to_string_lossy`): valid text (nearly every string) read where it lies,
 /// not scanned for invalid sequences into a `String` first.
 fn lossy<R>(string: &mlua::LuaString, f: impl FnOnce(&str) -> R) -> R {
-    let bytes = string.as_bytes();
-    match std::str::from_utf8(&bytes) {
+    string.with_bytes(|bytes| match std::str::from_utf8(bytes) {
         Ok(text) => f(text),
         Err(_) => f(&string.to_string_lossy()),
-    }
+    })
 }
 /// `literal`: a string is shown as it is, braces and all (data: code,
 /// titles, messages), not read as a template.

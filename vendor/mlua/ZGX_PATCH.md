@@ -170,3 +170,11 @@ the collector's work for that many kilobytes, as if the VM had allocated
 them. zgx-script's nodes keep most of their bytes in Rust behind a
 pointer-sized userdata, which Luau's pacing doesn't count; it steps the
 collector by what they hold.
+
+## A string's bytes without a shared reference (zgx-mlua 0.12.12)
+
+`LuaString::with_bytes` (`src/string.rs`) passes a string's bytes to a
+closure, borrowed for the call, where `as_bytes` returns a `BorrowedBytes`
+holding a clone of the string's reference. A first clone allocates the
+reference's shared count (16 bytes): zgx-script read each text a script
+gives a node this way, one allocation per text node mounted.
