@@ -203,14 +203,24 @@ release_records :: proc(r: ^Records($T)) {
 // written is re-placed alone, `less` asked of a few others (a binary
 // search), as Luau's re-places only the rows written; it is all sorted
 // again, in compiled code, as a state `less` or `keep` reads changes, or a
-// record moves. An `each` or a list over it moves rows with their records.
+// record moves. With no `less` they stay in the list's order: a filter
+// alone (a mailbox's mails, a search's). An `each` or a list over it moves rows with their records.
 // `less` and `keep` read the values they are given as they are (not
-// `read_record`). `release_sorted_records` stops it, before its records'
-// `release_records`.
+// `read_record`). `before`, if given, is called once ahead of each pass of
+// them, sorting all or re-placing one: where the states they compare with
+// are read (followed while sorting all), once rather than per record, as
+// a Rust or Luau closure captures them. `release_sorted_records` stops it,
+// before its records' `release_records`.
 //
 //	by_date := ui.sorted_records(mails, proc(a, b: ^Mail) -> bool {return a.date > b.date})
 //	ui.list({count = by_date.count, key = ui.record_key, row = mail_row, data = by_date})
 //	// The row: ui.record(by_date.records, row.key)
+//
+//	// A search: the query read once a pass, not once a mail.
+//	needle: string
+//	found := ui.sorted_records(mails, keep = proc(m: ^Mail) -> bool {
+//		return strings.contains(m.subject, needle)
+//	}, before = proc() {needle = ui.get(query)})
 Sorted_Records :: struct($T: typeid) {
 	// (First: `record_key` reads it.)
 	items:      Items,
@@ -218,14 +228,15 @@ Sorted_Records :: struct($T: typeid) {
 	records:    ^Records(T),
 	less:       proc(a, b: ^T) -> bool,
 	keep:       proc(value: ^T) -> bool,
+	before:     proc(),
 	descending: bool,
 	effect:     Effect,
 	// What `items` holds.
 	shown:      [dynamic]u64,
 }
-sorted_records :: proc(r: ^Records($T), less: proc(a, b: ^T) -> bool, keep: proc(value: ^T) -> bool = nil, descending := false) -> ^Sorted_Records(T) {
+sorted_records :: proc(r: ^Records($T), less: proc(a, b: ^T) -> bool = nil, keep: proc(value: ^T) -> bool = nil, descending := false, before: proc() = nil) -> ^Sorted_Records(T) {
 	s := new(Sorted_Records(T))
-	s^ = {items = items_of(), count = state(0), records = r, less = less, keep = keep, descending = descending}
+	s^ = {items = items_of(), count = state(0), records = r, less = less, keep = keep, before = before, descending = descending}
 	append(&r.views, s)
 	again: proc(s: ^Sorted_Records(T)) = sort_records_again
 	s.effect = effect(again, s)
@@ -236,6 +247,7 @@ sorted_records :: proc(r: ^Records($T), less: proc(a, b: ^T) -> bool, keep: proc
 // one at a time).
 @(private)
 sort_records_again :: proc(s: ^Sorted_Records($T)) {
+	if s.before != nil {s.before()}
 	ids := ids_now(s.records.ids)
 	kept := make([]^Record(T), len(ids), context.temp_allocator)
 	n := 0
@@ -250,11 +262,13 @@ sort_records_again :: proc(s: ^Sorted_Records($T)) {
 	// Last first, equal ones still in the list's order: sorted reversed,
 	// and turned back.
 	if s.descending {slice.reverse(kept)}
-	context.user_ptr = s
-	slice.stable_sort_by(kept, proc(a, b: ^Record(T)) -> bool {
-		return (^Sorted_Records(T))(context.user_ptr).less(&a.value, &b.value)
-	})
-	if s.descending {slice.reverse(kept)}
+	if s.less != nil {
+		context.user_ptr = s
+		slice.stable_sort_by(kept, proc(a, b: ^Record(T)) -> bool {
+			return (^Sorted_Records(T))(context.user_ptr).less(&a.value, &b.value)
+		})
+		if s.descending {slice.reverse(kept)}
+	}
 	sorted := make([]u64, n, context.temp_allocator)
 	for rec, i in kept {sorted[i] = rec.id}
 	if slice.equal(sorted, s.shown[:]) {return}
@@ -275,8 +289,21 @@ place_record :: proc(s: ^Sorted_Records($T), rec: ^Record(T), gone := false) {
 		}
 	}
 	if was >= 0 {ordered_remove(&s.shown, was)}
+	// Read, not followed: whatever is running now doesn't follow them.
+	if !gone && s.before != nil {untracked(s.before)}
 	now := -1
-	if !gone && (s.keep == nil || s.keep(&rec.value)) {
+	if !gone && (s.keep == nil || s.keep(&rec.value)) && s.less == nil {
+		// In the list's order: after those shown before it there (the
+		// shown are in that order), last first descending.
+		now = 0
+		order := ids_now(s.records.ids)
+		if s.descending {slice.reverse(order)}
+		for id in order {
+			if id == rec.id {break}
+			if now < len(s.shown) && s.shown[now] == id {now += 1}
+		}
+		inject_at(&s.shown, now, rec.id)
+	} else if !gone && (s.keep == nil || s.keep(&rec.value)) {
 		// Where it goes: after every record it doesn't go before.
 		order: []u64 // The list's order, read once a tie asks it.
 		lo, hi := 0, len(s.shown)

@@ -639,7 +639,7 @@ unsafe fn split_of<const COMPOSED: bool>(
 }
 
 /// Whether a `show` shows `then` (its data and its user's word).
-type WhenFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void) -> bool;
+pub(super) type WhenFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void) -> bool;
 
 /// # Safety
 /// As [`crate::native::build`]'s.

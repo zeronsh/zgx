@@ -958,6 +958,9 @@ pub struct Headless {
     window: windows::WindowId,
     /// A refresh's length (`zgx_headless_frames`; 60 a second unless set).
     interval: std::time::Duration,
+    /// What it mounted: where targets (`zgx_headless_click_target`) are
+    /// found by the names elements were given.
+    mounted: Vec<zgx::compose::ViewHandle>,
 }
 impl Drop for Headless {
     fn drop(&mut self) {
@@ -1110,6 +1113,7 @@ pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
         clock,
         window,
         interval: std::time::Duration::from_secs_f64(1. / 60.),
+        mounted: Vec::new(),
     }))
 }
 
@@ -1209,7 +1213,8 @@ pub unsafe extern "C" fn zgx_headless_mount(headless: *mut Headless, view: *mut 
             zgx::compose::provide(platform, areas::reactive::hosted(view)),
         ),
     ));
-    areas::text::mounted(handle);
+    areas::text::mounted(handle.clone());
+    headless.mounted.push(handle);
     headless.settle();
 }
 
@@ -1315,6 +1320,89 @@ pub unsafe extern "C" fn zgx_headless_click_button(
     headless.ui.input.note_gesture();
     headless.ui.dispatch(InputEvent::PointerUp { x, y, button });
     headless.settle();
+    true
+}
+
+impl Headless {
+    /// The node `target` names in what it mounted, the last first: an
+    /// element's `id`, or a target as a test's (`role=button "Archive"`,
+    /// `#messages >> text=…`). None if it names none, or several.
+    fn target(&mut self, target: &str) -> Option<zgx::scene::NodeId> {
+        self.settle();
+        self.mounted.retain(zgx::compose::ViewHandle::is_mounted);
+        // What it mounted, and what took a tree's place as it was built
+        // again (`native::kept_mounts`: a first animation's), the last
+        // first.
+        let mut mounted = zgx_script::native::kept_mounts();
+        mounted.extend(self.mounted.iter().cloned());
+        let mounted = mounted.iter().rev();
+        // An id by the names elements were given, as a Luau test's; else
+        // a target.
+        mounted.clone().find_map(|handle| handle.find(target)).or_else(|| {
+            mounted
+                .clone()
+                .find_map(|handle| zgx_script::driver::find(&self.ui, handle, target).ok())
+        })
+    }
+    /// A person's click at the middle of `node`, then laid out.
+    fn click_node(&mut self, node: zgx::scene::NodeId) {
+        let bounds = self.ui.scene.borrow().hit_bounds(node);
+        self.ui.input.note_gesture();
+        zgx_script::driver::click_at(&mut self.ui, bounds);
+        self.settle();
+    }
+}
+
+/// Clicks the middle of what `target` names (an element's `id`, or a
+/// target as a Luau test's: `role=button "Archive"`, `#list >> text=Ada`),
+/// then lays out. False if it names nothing mounted, or several.
+///
+/// # Safety
+/// `headless` is live; `target_at` holds `len` bytes of UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_click_target(
+    headless: *mut Headless,
+    target_at: *const u8,
+    len: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(target)) = (unsafe { &mut *headless }, unsafe { text(target_at, len) })
+    else {
+        return false;
+    };
+    let Some(node) = headless.target(target) else {
+        return false;
+    };
+    headless.click_node(node);
+    true
+}
+
+/// Clicks the middle of row `n` (from 1, top to bottom) of the rows list
+/// `list` (a target, as `zgx_headless_click_target`'s) has mounted, then
+/// lays out: a row by where it shows, whatever it holds (Luau's
+/// `click_row`). False if there is no such list or row.
+///
+/// # Safety
+/// As `zgx_headless_click_target`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_click_row(
+    headless: *mut Headless,
+    list_at: *const u8,
+    len: usize,
+    n: u32,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(list)) = (unsafe { &mut *headless }, unsafe { text(list_at, len) }) else {
+        return false;
+    };
+    let Some(list) = headless.target(list) else {
+        return false;
+    };
+    let rows = zgx_script::driver::rows(&headless.ui.scene.borrow(), list);
+    let Some(row) = (n as usize).checked_sub(1).and_then(|i| rows.get(i).copied()) else {
+        return false;
+    };
+    headless.click_node(row);
     true
 }
 

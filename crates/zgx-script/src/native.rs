@@ -735,7 +735,12 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
             let again = keep(again, copy, (now.0 || built.0, now.1 || built.1));
             let runtime = ui.runtime.clone();
             runtime.untracked(|| {
-                let mounted = ui.mount(again).node();
+                let handle = ui.mount(again);
+                let mounted = handle.node();
+                KEPT_MOUNTS.with_borrow_mut(|kept| {
+                    kept.retain(zgx::compose::ViewHandle::is_mounted);
+                    kept.push(handle);
+                });
                 // In the old tree's place among the document's.
                 let mut scene = ui.scene.borrow_mut();
                 if let Some(parent) = scene.parent(node) {
@@ -757,10 +762,25 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
 }
 
 thread_local! {
+    /// What took kept trees' places, mounted apart: where their named
+    /// elements are found (`kept_mounts`).
+    static KEPT_MOUNTS: std::cell::RefCell<Vec<zgx::compose::ViewHandle>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     /// While a kept tree's first build goes for the one in its place: the
     /// tree's own `on_cleanup` calls, which that build makes again and calls
     /// as it goes (`carried`).
     static CARRIED: std::cell::Cell<Vec<(u64, u64, u64)>> = const { std::cell::Cell::new(Vec::new()) };
+}
+/// The trees mounted on this thread in kept trees' places (a first
+/// animation built them again), still mounted: their elements' ids are
+/// found through these, not the handle that mounted the first build (a
+/// headless test's `click_target`).
+#[doc(hidden)]
+pub fn kept_mounts() -> Vec<zgx::compose::ViewHandle> {
+    KEPT_MOUNTS.with_borrow_mut(|kept| {
+        kept.retain(zgx::compose::ViewHandle::is_mounted);
+        kept.clone()
+    })
 }
 /// Whether cleanup `call` (function, data, user) goes with a kept tree's
 /// build that another took the place of: the data it lets go of is that
@@ -1179,15 +1199,16 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
             }
         }
     }
+    // What `View::id` finds (a menu's `open_over` item, a test's target),
+    // as a script's `id`: the element's own, inside what wraps it.
+    if COMPOSED && raw.flags & flag::NAMED != 0 && tree.ids {
+        // SAFETY: the caller's.
+        view = unsafe { with_id(view, own) };
+    }
     // After its children: what wraps it (a tooltip) wraps it whole.
     if raw.flags & flag::AREA != 0 {
         // SAFETY: the caller's.
         view = unsafe { areas::apply(view, own, raw.kind) };
-    }
-    // What `View::id` finds (a menu's `open_over` item), as a script's `id`.
-    if COMPOSED && raw.flags & flag::NAMED != 0 && tree.ids {
-        // SAFETY: the caller's.
-        view = unsafe { with_id(view, own) };
     }
     // What animations find by its ID and classes.
     if COMPOSED

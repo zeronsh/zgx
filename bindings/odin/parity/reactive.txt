@@ -59,10 +59,10 @@ Ref.count                         count
 Ref.element                       luau-only: Odin acts on a ref's first mounted element through the ref itself (focus(r), bounds(r)): no element handle to get
 Ref.elements                      luau-only: Odin acts on a ref's elements through the ref itself (count(r), and the first's bounds, focus and selection): no element handles to list
 Ref.get                           luau-only: Odin acts on a ref's first mounted element through the ref itself (focus(r), bounds(r)): no element handle to get
-Ref.height                        ref_bounds
+Ref.height                        ref_size
 Ref.mounted                       mounted
 Ref.peek                          luau-only: Odin acts on a ref's first mounted element through the ref itself (focus(r), bounds(r)): no element handle to get
-Ref.width                         ref_bounds
+Ref.width                         ref_size
 SortedSpec.by                     sorted_items.less
 SortedSpec.descending             sorted_items.descending
 SortedSpec.filter                 sorted_items.keep

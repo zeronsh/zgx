@@ -180,7 +180,10 @@ What's the same:
   record: `ui.each({items = mails.ids, …})`, or a virtual list's
   `{count = mails.count, key = ui.record_key, data = mails}`.
   `ui.sorted_records` keeps them in order (Luau's `ui.sorted`: a record
-  written is re-placed alone, by a binary search), and
+  written is re-placed alone, by a binary search), or filtered alone in
+  the list's order with no `less` (a mailbox's mails, a search's); its
+  `before` proc reads the states `keep` compares with once a pass, as a
+  closure would capture them, rather than once a record. And
   `ui.record_list` follows every record (a count of the unread).
 - **What a build owns.** `ui.use_state`, `ui.use_effect`, `ui.use_computed`
   and `ui.use_new(T)` (a `T` on the heap) made in a component's build, a

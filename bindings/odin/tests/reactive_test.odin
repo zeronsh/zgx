@@ -861,3 +861,63 @@ a_computed_text_follows_and_tells_only_of_a_change :: proc(t: ^testing.T) {
 	ui.wait(h, 0)
 	testing.expect_value(t, seen.runs, 2)
 }
+
+// The test below's: the element measured, the width it is given, and the
+// layout a computed makes of the width measured.
+@(private = "file")
+sized_ref: ui.Ref
+@(private = "file")
+given_width: ui.Num
+
+@(test)
+a_computed_follows_a_refs_size_as_a_container_query_does :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	sized_ref = ui.ref()
+	defer ui.release_ref(sized_ref)
+	given_width = ui.state(f64(800))
+	wide := ui.computed(proc() -> bool {
+		width, _, ok := ui.ref_size(sized_ref)
+		return ok && width >= 600
+	})
+	// Nothing measured before it mounts.
+	_, _, ok := ui.ref_size(sized_ref)
+	testing.expect(t, !ok)
+	ui.mount(h, ui.column({ui.div({ui.ref(sized_ref), ui.w(given_width), ui.h(40)})}))
+	ui.wait(h, 16)
+	width, height, measured := ui.ref_size(sized_ref)
+	testing.expect(t, measured)
+	testing.expect_value(t, width, 800)
+	testing.expect_value(t, height, 40)
+	testing.expect(t, ui.get(wide))
+	// Narrower: laid out, and what reads its width asked again.
+	ui.set(given_width, 400)
+	ui.wait(h, 16)
+	width, _, _ = ui.ref_size(sized_ref)
+	testing.expect_value(t, width, 400)
+	testing.expect(t, !ui.get(wide))
+}
+
+// The test below's: how often the effect reading a scroll state ran.
+@(private = "file")
+peeked_runs: int
+@(private = "file")
+peeked_scroll: ui.Scroll
+
+@(test)
+a_scroll_state_is_peeked_without_being_followed :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	peeked_scroll = ui.scroll()
+	peeked_runs = 0
+	ui.set(peeked_scroll, 120)
+	testing.expect_value(t, ui.peek(peeked_scroll), 120)
+	ui.effect(proc() {
+		_ = ui.peek(peeked_scroll)
+		peeked_runs += 1
+	})
+	ui.set(peeked_scroll, 240)
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.peek(peeked_scroll), 240)
+	testing.expect_value(t, peeked_runs, 1)
+}

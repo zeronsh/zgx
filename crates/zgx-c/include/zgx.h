@@ -248,6 +248,11 @@ bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t
 /* Clicks it with mouse button `button`: 0 the primary, 1 the middle, 2 the
  * secondary, 4 back, 5 forward. */
 bool zgx_headless_click_button(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t button);
+/* Clicks what `target` names: an element's id, or a target as a Luau
+ * test's (`role=button "Archive"`). False if it names none, or several. */
+bool zgx_headless_click_target(zgx_headless *headless, const uint8_t *target, size_t len);
+/* Clicks row `n` (from 1, top to bottom) of those list `list` mounted. */
+bool zgx_headless_click_row(zgx_headless *headless, const uint8_t *list, size_t len, uint32_t n);
 bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);
 /* Turns the wheel over the middle of the text showing exactly `text` by
  * `dx`, `dy` points (positive `dy` scrolls content up), then lays out. */

@@ -26,6 +26,9 @@ const void *zgx_ref_new(const zgx_runtime *runtime);
 void zgx_ref_release(const void *ref);
 uint32_t zgx_ref_count(const void *ref);
 bool zgx_ref_bounds(const void *ref, float *out);
+/* Its first node's laid-out width and height, followed (a container
+   query): an effect or computed reading it runs again as it resizes. */
+bool zgx_ref_size(const void *ref, float *out);
 bool zgx_ref_hold_out(const void *ref);
 bool zgx_ref_focus(const void *ref);
 void zgx_ref_blur(const void *ref);
@@ -84,6 +87,7 @@ const void *zgx_ref_snapshot(const void *r, uint32_t max_width);
 int64_t zgx_state_int_peek(const void *state);
 double zgx_state_num_peek(const void *state);
 bool zgx_state_bool_peek(const void *state);
+float zgx_state_f32_peek(const void *state);
 size_t zgx_state_str_peek(const void *state, uint8_t *out, size_t cap);
 /* Bytes `from` to `to` (not included) of a text state's text, only those
  * copied; their length returned. Followed as zgx_state_str_get is. */

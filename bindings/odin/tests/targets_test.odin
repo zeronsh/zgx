@@ -1,0 +1,56 @@
+// Finding elements as a Luau test does: by id, by target, by a list's row.
+package zgx_test
+
+import "core:fmt"
+import "core:testing"
+import ui "lib:zgx"
+
+@(private = "file")
+clicked: [dynamic]string
+@(private = "file")
+flipped: ui.Bool
+@(private = "file")
+opened: ui.Int
+
+@(private = "file")
+pressed :: proc(name: ^string) {append(&clicked, name^)}
+@(private = "file")
+names := [3]string{"first", "second", "third"}
+@(private = "file")
+named_row :: proc(r: ui.Row) -> ui.Node {
+	return ui.row({ui.h(30), ui.on_click(pressed, &names[r.index]), ui.text({names[r.index]})})
+}
+
+@(test)
+a_test_clicks_an_element_by_its_id_and_a_lists_row_by_place :: proc(t: ^testing.T) {
+	h := ui.headless(ids = true)
+	defer ui.destroy(h)
+	defer delete(clicked)
+	flipped = ui.state(false)
+	opened = ui.state(0)
+	ui.mount(h, ui.column({
+		ui.button({ui.id("go"), ui.on_click(proc() {append(&clicked, "go")}), "Go"}),
+		ui.button({ui.id("tipped"), ui.tooltip("Says what it does"), ui.on_click(proc() {append(&clicked, "tipped")}), "Tipped"}),
+		ui.show(proc() -> bool {return ui.get(flipped)}, proc() -> ui.Node {return ui.text({"on"})}, proc() -> ui.Node {return ui.text({"off"})}),
+		ui.list({count = 3, row = named_row, height = 30}, {ui.id("rows"), ui.h(200)}),
+		ui.presence({value = opened, content = proc(v: int) -> ui.Node {return ui.text({ui.id("shown"), fmt.tprintf("opened %d", v)})}}),
+	}))
+	testing.expect(t, ui.click_target(h, "go"))
+	testing.expect(t, ui.click_row(h, "rows", 2))
+	testing.expect(t, ui.click_row(h, "rows", 3))
+	testing.expect(t, !ui.click_row(h, "rows", 4), "no fourth row")
+	testing.expect(t, !ui.click_target(h, "nothing"))
+	testing.expect(t, ui.click_target(h, "tipped"), "an element with a tooltip keeps its id")
+	// What a branch shown in another's place takes out leaves the others'
+	// names as they were.
+	ui.set(flipped, true)
+	testing.expect(t, ui.has_text(h, "on"))
+	testing.expect(t, ui.click_target(h, "go"), "found after a branch changed")
+	testing.expect(t, ui.click_row(h, "rows", 1))
+	// And what a presence shows in place of what it showed.
+	ui.set(opened, 1)
+	testing.expect(t, ui.has_text(h, "opened 1"))
+	testing.expect(t, ui.click_target(h, "shown"), "the presence's own")
+	testing.expect(t, ui.click_target(h, "go"), "found after a presence changed")
+	testing.expect_value(t, fmt.tprint(clicked[:]), `["go", "second", "third", "tipped", "go", "first", "go"]`)
+}

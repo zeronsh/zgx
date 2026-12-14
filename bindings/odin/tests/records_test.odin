@@ -329,3 +329,70 @@ sorted_records_hold_what_a_sort_from_scratch_would_through_every_change :: proc(
 		testing.expect_value(t, ui.peek(down.count), len(want_down))
 	}
 }
+
+@(private = "file")
+filtered: ^ui.Records(Mail)
+@(private = "file")
+wanted: ui.Str
+// What the filter compares with, read once a pass (`before`).
+@(private = "file")
+wanted_now: string
+@(private = "file")
+befores, keeps: int
+
+@(test)
+a_filter_alone_keeps_the_lists_order_reading_its_states_once_a_pass :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	filtered = ui.records(Mail)
+	defer ui.release_records(filtered)
+	for i in 0 ..< 100 {ui.add_record(filtered, Mail{subject = "even" if i % 2 == 0 else "odd", date = i})}
+	wanted = ui.state("even")
+	befores, keeps = 0, 0
+	keep :: proc(m: ^Mail) -> bool {
+		keeps += 1
+		return m.subject == wanted_now
+	}
+	before :: proc() {
+		befores += 1
+		wanted_now = ui.get(wanted)
+	}
+	// In the list's order: what it keeps, as it is (reversed, descending).
+	expected :: proc(descending: bool) -> []u64 {
+		out := make([dynamic]u64, context.temp_allocator)
+		for rec in ui.record_list(filtered) {
+			if ui.peek_record(rec).subject == ui.peek(wanted) {append(&out, rec.id)}
+		}
+		if descending {slice.reverse(out[:])}
+		return out[:]
+	}
+	shown := ui.sorted_records(filtered, keep = keep, before = before)
+	defer ui.release_sorted_records(shown)
+	down := ui.sorted_records(filtered, keep = keep, descending = true, before = before)
+	defer ui.release_sorted_records(down)
+	// Each read the state once, and asked of every record once.
+	testing.expect_value(t, befores, 2)
+	testing.expect_value(t, keeps, 200)
+	testing.expect_value(t, ui.peek(shown.count), 50)
+	testing.expect(t, slice.equal(shown.shown[:], expected(false)))
+	testing.expect(t, slice.equal(down.shown[:], expected(true)))
+	// The state it reads changes: each filtered again, reading it once.
+	ui.set(wanted, "odd")
+	ui.wait(h, 16)
+	testing.expect_value(t, befores, 4)
+	testing.expect_value(t, keeps, 400)
+	testing.expect(t, slice.equal(shown.shown[:], expected(false)))
+	testing.expect(t, slice.equal(down.shown[:], expected(true)))
+	// A record written to be kept: placed alone where the list has it,
+	// the state read once more for it, by each.
+	{
+		m := ui.edit_record(ui.record_at(filtered, 10))
+		m.subject = "odd"
+	}
+	ui.wait(h, 16)
+	testing.expect_value(t, befores, 6)
+	testing.expect_value(t, keeps, 402)
+	testing.expect_value(t, ui.peek(shown.count), 51)
+	testing.expect(t, slice.equal(shown.shown[:], expected(false)))
+	testing.expect(t, slice.equal(down.shown[:], expected(true)))
+}
