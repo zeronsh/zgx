@@ -55,6 +55,9 @@ pub struct Font {
     id: fontdb::ID,
     monospace_fallback: Option<FontMonospaceFallback>,
     pub(crate) italic_or_oblique: bool,
+    /// zgx: `CacheKeyFlags::SYSTEM_FACE` for a face from a file, none for
+    /// one from bytes, each glyph's flags given it as it's shaped.
+    pub(crate) face_flags: crate::CacheKeyFlags,
     /// zgx: whether it is bold at the weight it is instanced at, 600 or
     /// more: a static face's own weight, a variable face's `wght` as far as
     /// its axis reaches. Text asking more than 500 of a face that isn't is
@@ -400,6 +403,11 @@ impl Font {
             .ok()?,
             data: FontData::new(Blob::new(data), info.index),
             italic_or_oblique: info.style == Style::Italic || info.style == Style::Oblique,
+            face_flags: match info.source {
+                fontdb::Source::Binary(_) => crate::CacheKeyFlags::empty(),
+                #[cfg(feature = "std")]
+                _ => crate::CacheKeyFlags::SYSTEM_FACE,
+            },
             bold,
         })
     }
