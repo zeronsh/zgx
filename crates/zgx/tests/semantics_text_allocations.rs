@@ -170,7 +170,6 @@ fn text_metadata_updates_reuse_storage_and_only_advance_changed_revisions() {
 
 #[test]
 fn warmed_editor_selection_and_policy_refresh_do_not_copy_the_document() {
-    use std::sync::Arc;
     use zgx::{
         scene::{NodeId, NodeKind},
         widgets::Ui,
@@ -178,7 +177,7 @@ fn warmed_editor_selection_and_policy_refresh_do_not_copy_the_document() {
 
     // The node showing its text (a text area's lines show apart: its one
     // line, here).
-    fn text_node(scene: &Scene, node: NodeId) -> Option<(NodeId, Arc<str>)> {
+    fn text_node(scene: &Scene, node: NodeId) -> Option<(NodeId, zgx::TextStr)> {
         if let NodeKind::Text { text, .. } = scene.kind(node)
             && !text.is_empty()
         {
@@ -236,7 +235,7 @@ fn warmed_editor_selection_and_policy_refresh_do_not_copy_the_document() {
     else {
         panic!("retained text node changed kind");
     };
-    assert!(Arc::ptr_eq(&original_paint, current_paint));
+    assert!(original_paint.ptr_eq(current_paint));
     assert_eq!(current_paint.as_ref(), document);
     let semantics = ui.semantics.borrow();
     let metadata = semantics.get(editor.node).unwrap();

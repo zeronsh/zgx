@@ -4,14 +4,12 @@ name: Changelog
 # request. This fails one that makes such an edit (a release, which turns
 # Unreleased into a version's section, passes), and any malformed entry. A pull
 # request correcting an entry already there takes the changelog-edit label.
+# It runs on every pull request, not only those touching changelog files: a
+# batch's merge needs its result on the batch's head, and a path filter left a
+# batch with no entry with no check at all.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
-    paths:
-      - "CHANGELOG.md"
-      - "changelog.d/**"
-      - "scripts/changelog.py"
-      - ".github/workflows/changelog.yml"
 permissions:
   contents: read
 # A new push to a pull request cancels the check still waiting for its old head.
