@@ -2865,6 +2865,9 @@ struct TextSizes([Option<TextSize>; 3]);
 /// size.
 type TextSize = (Option<f32>, u32, f32, (f32, f32));
 impl TextSizes {
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
+    }
     fn find(&self, limit: Option<f32>, revision: u32) -> Option<(f32, f32)> {
         self.0
             .iter()
@@ -12511,6 +12514,7 @@ impl Scene {
         stop: NodeId,
     ) {
         let layers = self.isolation_count + self.promoted_count > 0;
+        let alone_pending = self.alone_pending;
         let mut current = id;
         let mut first = true;
         let mut marked = 0u64;
@@ -12525,6 +12529,16 @@ impl Scene {
             } else {
                 self.tree_node_mut(current)
             };
+            // Past `id`, an ancestor a walk this pass marked as this one
+            // would: it marked every node above it as well, so this walk
+            // ends here (a row mounted walks the same ancestors once per
+            // node). Not while a walk stopped below its ancestors to lay one
+            // out alone: this one goes past that node.
+            if !first && !alone_pending && Self::walk_marked(node, keep_reads) {
+                #[cfg(debug_assertions)]
+                self.check_marked_above(current);
+                return;
+            }
             // The node it starts from as well, where that is the stop: its
             // children changed, its own size did not
             // (`invalidate_children_layout`).
@@ -12596,6 +12610,38 @@ impl Scene {
                 }
                 parent = node.parent;
             }
+        }
+    }
+    /// Whether `node` holds what a walk marking it would leave: its layout
+    /// marked and queued, its bounds unknown and, unless the walk keeps them
+    /// (`keep_reads`), what its layout read and its text sizes cleared. Not
+    /// one a walk stopped at to lay it out alone (`READS_KEPT`), whose
+    /// ancestors it left unmarked.
+    #[inline(always)]
+    fn walk_marked(node: &Node, keep_reads: bool) -> bool {
+        node.dirty & LAYOUT != 0
+            && node.queued
+            && node.bounds_valid.get() == 0
+            && match keep_reads {
+                true => node.reads.get() & READS_KEPT == 0,
+                false => node.reads.get() == 0 && node.text_size.get().is_empty(),
+            }
+    }
+    /// A walk ending at `id`, marked already (`walk_marked`): every node
+    /// above it, up to the boundary that walk stopped at, is marked too.
+    #[cfg(debug_assertions)]
+    fn check_marked_above(&self, id: NodeId) {
+        let mut at = Some(id);
+        while let Some(current) = at {
+            let node = self.node(current);
+            debug_assert!(
+                node.dirty & LAYOUT != 0 && node.queued,
+                "a walk ended at {id:?}, marked, but {current:?} above it isn't"
+            );
+            if Self::is_layout_boundary(node) {
+                break;
+            }
+            at = node.parent;
         }
     }
     /// Whether the walk up from a change stops at `id`, a child of a plain
