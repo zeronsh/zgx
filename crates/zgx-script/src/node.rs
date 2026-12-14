@@ -838,12 +838,12 @@ pub(crate) fn install_map(lua: &Lua, ui: &Table) -> mlua::Result<()> {
                 };
                 Ok([end(range.get(1)?, what)?, end(range.get(2)?, what)?])
             };
-            let spec = MapSpec {
+            let spec = MapSpec::Range(MapRange {
                 source,
                 from: range("from")?,
                 to: range("to")?,
                 clamp: opts.get::<Option<bool>>("clamp")?.unwrap_or(false),
-            };
+            });
             lua.create_userdata(MapUd(Rc::new(spec)))
         })?,
     )?;
@@ -3043,8 +3043,13 @@ pub(crate) struct AnimUd(pub Rc<Anim>);
 /// another (`from` to `to`) in Rust, so a style that follows it runs no
 /// script as the state changes (a scrollbar thumb's `top` following an
 /// offset). Each end is a number, a state or a function, kept current as
-/// what it reads changes (`computed`).
-pub(crate) struct MapSpec {
+/// what it reads changes (`computed`). Or arithmetic on states and such
+/// values, or `@video`'s curves of a frame (`crate::derived`).
+pub(crate) enum MapSpec {
+    Range(MapRange),
+    Expr(crate::derived::Expr),
+}
+pub(crate) struct MapRange {
     pub source: Signal<Value>,
     pub from: [MapEnd; 2],
     pub to: [MapEnd; 2],
@@ -3067,6 +3072,16 @@ impl MapEnd {
     }
 }
 impl MapSpec {
+    /// Its value now, unrounded: what a script's function would give
+    /// (`resolve` makes the style's number of it as of a function's).
+    pub(crate) fn value_f64(&self) -> f64 {
+        match self {
+            MapSpec::Range(range) => range.value() as f64,
+            MapSpec::Expr(expr) => expr.value(),
+        }
+    }
+}
+impl MapRange {
     /// The mapped value now: `to`'s start where the source sits at `from`'s
     /// start, its end at `from`'s end, in a line between, held within `to`
     /// with `clamp`. A range of no width (or any end not a finite number)
@@ -3107,7 +3122,14 @@ pub(crate) fn map_number(
     }
 }
 pub(crate) struct MapUd(pub Rc<MapSpec>);
-impl UserData for MapUd {}
+impl UserData for MapUd {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        crate::derived::add_arithmetic(methods);
+        // Called, its value now: what `@video`'s `f:map` gave before it
+        // was worked out in Rust (a function).
+        methods.add_meta_method(mlua::MetaMethod::Call, |_, spec, ()| Ok(spec.0.value_f64()));
+    }
+}
 impl UserData for AnimUd {}
 pub(crate) struct ActionUd(pub Action);
 impl UserData for ActionUd {}

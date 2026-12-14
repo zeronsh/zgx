@@ -9,6 +9,8 @@ mod api;
 mod audio;
 #[path = "../clip.rs"]
 mod clip;
+#[path = "../frame_curves.rs"]
+mod frame_curves;
 #[path = "../heard.rs"]
 mod heard;
 #[cfg(target_os = "macos")]
