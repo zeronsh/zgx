@@ -5664,6 +5664,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "zgx",
+ "zgx-components",
  "zgx-script",
 ]
 
@@ -5724,6 +5725,7 @@ dependencies = [
  "winit",
  "x11rb",
  "zgx",
+ "zgx-components",
  "zgx-cosmic-text",
  "zgx-fx",
  "zgx-harfrust",
@@ -5804,7 +5806,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-resvg"
-version = "0.51.0"
+version = "0.51.1"
 dependencies = [
  "filtra",
  "log",
@@ -5812,6 +5814,7 @@ dependencies = [
  "rgb",
  "svgtypes",
  "tiny-skia 0.12.0",
+ "wide",
  "zgx-usvg",
 ]
 
@@ -5934,7 +5937,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-usvg"
-version = "0.51.0"
+version = "0.51.1"
 dependencies = [
  "data-url",
  "filtra_types",

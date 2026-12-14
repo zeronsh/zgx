@@ -16,6 +16,9 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
   editable  The entry is AT-SPI's EditableText, as GTK's is, and inserts,
             deletes, copies, cuts, pastes and sets its text through it, the
             app's own text changing each time (before, no EditableText).
+  activate  The entry's and the password field's one action is
+            "activate", as a GtkEntry's is, and does what Return in it
+            does (before, no action).
   drop-down The drop-down tells its choice (its `valuetext`, as GTK4's
             does), which Orca says on focus ("combo box, Apple", as for
             GTK3's), and opens by its one action, as GTK's press does
@@ -33,7 +36,8 @@ Checks (each says what GTK3 and GTK4 do, from `atspi_text_survey.py`):
             bold span weight 700 over its four characters, the struck one
             strikethrough (before, the text had no attributes at all).
   heading   The heading tells its level (`level` 1), as a browser's does,
-            which Orca says as "heading level 1" (before, no level).
+            which Orca says as "heading level 1" (before, no level), and
+            has its text as Text, as a browser's (before, none).
   states    Controls' states and relations as GTK's: the slider, progress
             bar and stepper horizontal; the stepper a field (Text and
             EditableText) moving by its step (1); a radio button a member
@@ -57,7 +61,8 @@ import sys
 import time
 from platform_smoke import private_runtime, stop, wait_for_wm
 
-CHECKS = ("password", "text", "editable", "drop-down", "combo", "attributes", "rich", "heading", "states", "orca-keys")
+CHECKS = ("password", "text", "editable", "activate", "drop-down", "combo", "attributes", "rich", "heading", "controls", "states", "list",
+          "orca-keys")
 
 
 class Session:
@@ -73,7 +78,7 @@ class Session:
         self.events = []
         env = os.environ
         with (self.out / "xvfb.log").open("w") as log:
-            xvfb = subprocess.Popen(["Xvfb", "-r", "-noreset", "-displayfd", "1", "-screen", "0", "900x700x24", "-ac"],
+            xvfb = subprocess.Popen(["Xvfb", "-r", "-noreset", "-displayfd", "1", "-screen", "0", "1280x960x24", "-ac"],
                                     stdout=subprocess.PIPE, stderr=log, text=True)
         self.owned.append(xvfb)
         if not select.select([xvfb.stdout], [], [], 30)[0]:
@@ -127,7 +132,7 @@ class Session:
         self.context = GLib.MainContext.default()
         self.listener = Atspi.EventListener.new(self.record)
         for kind in ("object:state-changed", "object:text-changed", "object:text-caret-moved", "object:text-selection-changed",
-                     "window:activate", "window:deactivate"):
+                     "object:selection-changed", "window:activate", "window:deactivate"):
             assert self.listener.register(kind), kind
         self.app_log = self.out / "application.log"
         with self.app_log.open("w") as log:
@@ -349,6 +354,28 @@ def check_editable(s, report):
     assert not failures, "; ".join(failures)
 
 
+def check_activate(s, report):
+    """GTK4 and GTK3: an entry's and a password entry's one action is
+    "activate", which does what Return in it does."""
+    Atspi, failures, names = s.Atspi, [], {}
+    for name, which in (("Survey entry", "entry"), ("Survey password", "password")):
+        node = s.find(name)
+        actions = ([Atspi.Action.get_action_name(node, i) for i in range(Atspi.Action.get_n_actions(node))]
+                   if "Action" in node.get_interfaces() else [])
+        names[which] = actions
+        if actions != ["activate"]:
+            failures.append(f"the {which}'s actions are {actions}, not ['activate']")
+            continue
+        s.step(lambda node=node: Atspi.Action.do_action(node, 0))
+        try:
+            s.wait_for(lambda: f"FIELD activated {which}" in s.app_log.read_text(errors="replace"),
+                       f"the {which} activated", 5)
+        except AssertionError as error:
+            failures.append(str(error))
+    report.update(field_actions=names)
+    assert not failures, "; ".join(failures)
+
+
 def check_drop_down(s, report):
     """GTK3: Orca says "Survey drop down, combo box, Apple." and its press
     action opens it; GTK4: its valuetext is "Apple"."""
@@ -449,12 +476,59 @@ def check_rich(s, report):
 
 
 def check_heading(s, report):
-    """Chrome and WebKit: a heading's `level` object attribute."""
+    """Chrome and WebKit: a heading's `level` object attribute, and its
+    text as Text, which Orca reads a character or word at a time."""
     heading = next((node for node in s.nodes() if node.get_role_name() == "heading"), None)
     assert heading is not None, "no heading on the AT-SPI desktop"
     attributes = s.Atspi.Accessible.get_attributes(heading) or {}
-    report.update(heading_attributes=dict(attributes))
-    assert attributes.get("level") == "1", f"the heading's level is {attributes.get('level')!r}, not '1': {dict(attributes)}"
+    text = (s.Atspi.Text.get_text(heading, 0, -1)
+            if "Text" in heading.get_interfaces() else None)
+    report.update(heading_attributes=dict(attributes), heading_text=text)
+    failures = []
+    if attributes.get("level") != "1":
+        failures.append(f"the heading's level is {attributes.get('level')!r}, not '1': {dict(attributes)}")
+    if not text or text != heading.get_name():
+        failures.append(f"the heading's Text is {text!r}, not its name {heading.get_name()!r}")
+    assert not failures, "; ".join(failures)
+
+
+def check_controls(s, report):
+    """GTK4: a notebook's tab is controller-for its page, and the page
+    controlled-by the tab, which Orca follows (GTK3 and Chrome's
+    `aria-controls` alike). zgx points at the page that shows, as Chrome
+    does: GTK4 at the hidden one too."""
+    Atspi, failures, seen = s.Atspi, [], {}
+
+    def related(name, kind):
+        node = s.find(name)
+        if node is None:
+            return None
+        return sorted(f"{target.get_role_name()}:{target.get_name()}"
+                      for relation in node.get_relation_set()
+                      if relation.get_relation_type() == getattr(Atspi.RelationType, kind)
+                      for target in (relation.get_target(i) for i in range(relation.get_n_targets())))
+
+    def expect(name, kind, targets):
+        got = related(name, kind)
+        seen[f"{name} {kind.lower()}"] = got
+        if got != targets:
+            failures.append(f"{name} is {kind.lower()} {got}, not {targets}")
+
+    expect("Tab one", "CONTROLLER_FOR", ["scroll pane:Page 1"])
+    expect("Tab two", "CONTROLLER_FOR", [])
+    expect("Page 1", "CONTROLLED_BY", ["page tab:Tab one"])
+    two = s.find("Tab two")
+    s.step(lambda: Atspi.Action.do_action(two, 0))
+    try:
+        s.wait_for(lambda: s.find("Page 2"), "page 2 shown", 5)
+    except AssertionError as error:
+        failures.append(str(error))
+    expect("Tab two", "CONTROLLER_FOR", ["scroll pane:Page 2"])
+    expect("Tab one", "CONTROLLER_FOR", [])
+    expect("Page 2", "CONTROLLED_BY", ["page tab:Tab two"])
+    s.step(lambda: Atspi.Action.do_action(s.find("Tab one"), 0))
+    report.update(controls=seen)
+    assert not failures, "; ".join(failures)
 
 
 def check_states(s, report):
@@ -488,6 +562,41 @@ def check_states(s, report):
     if [gained for gained, _ in focus[:2]] != [0, 1]:
         failures.append(f"Tab said focus moved as {focus}, not the old node's loss before the new one's gain")
     report.update(states_focus_events=focus)
+    assert not failures, "; ".join(failures)
+
+
+def check_list(s, report):
+    """GTK4: a list view's rows are a list's, which has the Selection
+    interface, says which row is chosen, and tells `selection-changed` as
+    the arrows choose another; a scrolled window is a scroll pane."""
+    Atspi, failures = s.Atspi, []
+    lst, scrolled = s.find("Survey list"), s.find("Survey scrolled")
+    if lst.get_role_name() != "list":
+        failures.append(f"the list is {lst.get_role_name()!r} to AT-SPI, not 'list'")
+    if scrolled.get_role_name() != "scroll pane":
+        failures.append(f"the scrolled area is {scrolled.get_role_name()!r} to AT-SPI, not 'scroll pane'")
+
+    def chosen():
+        if "Selection" not in lst.get_interfaces():
+            return None
+        lst.clear_cache()
+        return [Atspi.Selection.get_selected_child(lst, i).get_name() for i in range(Atspi.Selection.get_n_selected_children(lst))]
+    first = next((lst.get_child_at_index(i) for i in range(lst.get_child_count())
+                  if lst.get_child_at_index(i).get_name() == "Row 1"), None)
+    seen = {}
+    if first is None:
+        failures.append("the list has no Row 1")
+    else:
+        s.click(first)
+        seen["click"] = chosen()
+        events, _ = s.keys("Down")
+        seen["Down"] = chosen()
+        told = [e for e in events if e["type"] == "object:selection-changed" and e["source"] == "list:Survey list"]
+        if seen["click"] != ["Row 1"] or seen["Down"] != ["Row 2"]:
+            failures.append(f"the list's chosen rows are {seen}, not Row 1 on the click and Row 2 after Down")
+        if not told:
+            failures.append(f"Down told no selection-changed from the list: {[e['type'] for e in events]}")
+    report.update(list=seen)
     assert not failures, "; ".join(failures)
 
 
