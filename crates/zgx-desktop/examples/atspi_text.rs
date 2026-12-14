@@ -374,6 +374,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     printed.3.get()
                 );
             });
+            // Each key as the window has it, for the survey's log.
+            let keys = cx.ui.input.listen(root.node(), |cx| {
+                if cx.phase == zgx::input::EventPhase::Capture
+                    && let zgx::input::InputEvent::KeyDown { key, modifiers, .. } = &cx.event
+                {
+                    println!("KEY {key:?} {modifiers:?}");
+                }
+            });
+            std::mem::forget(keys);
             if smoke {
                 let window = cx.window.clone();
                 cx.tasks.spawn(async move {

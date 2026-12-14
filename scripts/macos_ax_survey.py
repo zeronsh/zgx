@@ -45,6 +45,9 @@ control gives (exit 1 on a failure):
             closes it with AXMenuClosed. The combo box's AXExpanded is set
             open and closed, as an NSComboBox's is, and reads back so
             (before, no AXMenuOpened, no AXCancel and no AXExpanded).
+  rows      A tree's row expanded and collapsed by its AXExpanded says
+            AXRowExpanded and AXRowCollapsed, and its outline
+            AXRowCountChanged, as an NSOutlineView's do (before, neither).
   font      Each style run names its face as an NSTextField's does: family
             .AppleSystemUIFont, AXFontName and AXVisibleName ("System Font
             Regular") from AppKit's font (before, family "Sans", no names).
@@ -303,6 +306,19 @@ def check_menu(zgx):
     return failures
 
 
+def check_rows(zgx):
+    steps = {s["step"]: s for s in zgx["steps"]}
+    failures = []
+    for name, said in (("expand the tree's row", "AXRowExpanded"), ("collapse the tree's row", "AXRowCollapsed")):
+        step = steps.get(name, {})
+        heard = {(h["notification"], h.get("role")) for h in step.get("heard", [])}
+        names = {n for n, _ in heard}
+        if step.get("error") or step.get("result") != 0 or said not in names or "AXRowCountChanged" not in names:
+            failures.append(f"{name}: {step.get('error') or step.get('result')}, said {sorted(names)}, not {said} "
+                            "and AXRowCountChanged")
+    return failures
+
+
 def check_font(zgx):
     """Every style run names its face as AppKit's text does: the system
     font's family, PostScript name and visible name (an NSTextField's run is
@@ -529,7 +545,7 @@ def check_echo(zgx):
     return failures
 
 
-CHECKS = {"attributes": check_attributes, "echo": check_echo, "font": check_font, "names": check_names, "heading": check_heading, "menu": check_menu, "secure": check_secure, "stepper": check_stepper,
+CHECKS = {"attributes": check_attributes, "echo": check_echo, "font": check_font, "names": check_names, "heading": check_heading, "menu": check_menu, "rows": check_rows, "secure": check_secure, "stepper": check_stepper,
           "text": check_text, "values": check_values}
 
 

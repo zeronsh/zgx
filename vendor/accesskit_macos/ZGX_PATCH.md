@@ -144,4 +144,9 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
     range into view, as NSTextView's `scrollRangeToVisible:`, sent as
     `ScrollIntoView` with the range as its `SetTextSelection` data.
 
+16. A tree's row expanding or collapsing (`src/event.rs`, `node_updated`)
+    posts `AXRowExpanded` or `AXRowCollapsed` on itself and
+    `AXRowCountChanged` on its outline, as an NSOutlineView's do; before,
+    only its expanded state changed, unannounced.
+
 Drop the patch when an upstream release does the same.
