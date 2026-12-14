@@ -4109,23 +4109,36 @@ fn source_linted(
             };
             let lit = match written {
                 Some(color) => Lit::Color(color),
-                None => {
-                    let value = lua.unpack::<Value>(other)?;
-                    match lit(&value, ty) {
-                        // `"normal"` is `line_height`'s alone.
-                        Some(Lit::Str(_)) if matches!(ty, Ty::Num) && name != "line_height" => {
-                            refused_lit(&value, ty, name)?
-                        }
-                        Some(lit) => lit,
-                        None => refused_lit(&value, ty, name)?,
-                    }
-                }
+                None => literal_lit(&lua.unpack::<Value>(other)?, ty, name)?,
             };
             if !raw {
                 lint_literal(lua, name, &lit, lint)?;
             }
             Ok(Source::Lit(lit))
         }
+    }
+}
+/// A literal a script wrote, as `source_linted` reads it: checked by the
+/// design lint.
+fn literal(
+    lua: &Lua,
+    ty: Ty,
+    name: &str,
+    value: &Value,
+    lint: Option<crate::DesignLint>,
+) -> mlua::Result<Source> {
+    let lit = literal_lit(value, ty, name)?;
+    lint_literal(lua, name, &lit, lint)?;
+    Ok(Source::Lit(lit))
+}
+fn literal_lit(value: &Value, ty: Ty, name: &str) -> mlua::Result<Lit> {
+    match lit(value, ty) {
+        // `"normal"` is `line_height`'s alone.
+        Some(Lit::Str(_)) if matches!(ty, Ty::Num) && name != "line_height" => {
+            refused_lit(value, ty, name)
+        }
+        Some(lit) => Ok(lit),
+        None => refused_lit(value, ty, name),
     }
 }
 /// The design lint's check of a literal `name` is set to (`source_linted`).
@@ -5408,6 +5421,35 @@ fn svg_code(code: &[u8]) -> Option<crate::Str> {
         Some(src)
     })
 }
+/// A boolean literal, as `StackNumber` reads a number.
+struct StackBool(Option<bool>);
+impl FromLua for StackBool {
+    fn from_lua(value: mlua::Value, _: &Lua) -> mlua::Result<Self> {
+        Ok(Self(value.as_boolean()))
+    }
+    unsafe fn from_stack(idx: std::ffi::c_int, lua: &mlua::state::RawLua) -> mlua::Result<Self> {
+        use mlua::ffi;
+        let state = lua.state();
+        // SAFETY: as `StackNumber`'s.
+        let boolean = unsafe {
+            (ffi::lua_type(state, idx) == ffi::LUA_TBOOLEAN)
+                .then(|| ffi::lua_toboolean(state, idx) != 0)
+        };
+        Ok(Self(boolean))
+    }
+}
+/// A string or boolean literal where it lies, as `Value`: what the general
+/// conversion gives it, without the reference it makes first. `None` for
+/// the rest, and for a long string (a text of its own).
+fn stack_scalar(value: &mlua::StackValue) -> mlua::Result<Option<Value>> {
+    Ok(match value.as_bytes() {
+        Some(bytes) if bytes.len() <= zgx::text::LONG => {
+            Some(Value::Str(crate::value::str_of(bytes)))
+        }
+        Some(_) => None,
+        None => value.get::<StackBool>()?.0.map(Value::Bool),
+    })
+}
 /// As `fill`, in place (a node is large to move), keeping a text's own
 /// fields in `text`.
 fn fill_from(
@@ -5467,7 +5509,12 @@ fn fill_from(
                     lint_literal(lua, prop.name(), &lit, lint)?;
                     Source::Lit(lit)
                 }
-                None => source_linted(lua, prop.ty(), prop.name(), value.to_value()?, lint)?,
+                // Strings and booleans (`align = "center"`, `w_full =
+                // true`) as they lie too.
+                None => match stack_scalar(&value)? {
+                    Some(scalar) => literal(lua, prop.ty(), prop.name(), &scalar, lint)?,
+                    None => source_linted(lua, prop.ty(), prop.name(), value.to_value()?, lint)?,
+                },
             };
             node.props.push((prop, source));
             return Ok(());
@@ -9147,10 +9194,15 @@ mod tests {
                 mlua::Value::Number(4.),
                 mlua::Value::Number(0.5),
                 mlua::Value::Boolean(true),
+                mlua::Value::Boolean(false),
             ];
-            for text in ["#336699", "12", "center", "$accent"] {
+            // Strings read where they lie, UTF-8 or not.
+            for text in ["#336699", "12", "center", "$accent", "cent\u{fffd}r"] {
                 values.push(mlua::Value::String(lua.create_string(text).unwrap()));
             }
+            values.push(mlua::Value::String(
+                lua.create_string(b"cent\xffr").unwrap(),
+            ));
             values.push(mlua::Value::Table(
                 lua.create_sequence_from([2., 3.]).unwrap(),
             ));
