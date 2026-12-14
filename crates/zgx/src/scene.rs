@@ -15981,6 +15981,43 @@ impl Scene {
         (inner_w, inner_h): (f32, f32),
         children: &mut Vec<ChildPlacement>,
     ) {
+        // Asked first, so that the loop is main's to the instruction,
+        // nothing of the container kept across it; the static places are
+        // a cold copy's. Asked after, it cost heavy-stream 27K and terminal
+        // 31K more.
+        let style = &self.tree_node(id).style;
+        if !places_at_start(style.justify, style.align)
+            || (self.self_aligned && self.any_self_aligned(absolute))
+        {
+            return self.place_absolute_static(id, absolute, padding, (inner_w, inner_h), children);
+        }
+        self.place_absolute_at_start(absolute, padding, (inner_w, inner_h), children);
+    }
+    /// `place_absolute` where the container's alignment or a child's own
+    /// moves them from the start (`static_places`).
+    #[cold]
+    #[inline(never)]
+    fn place_absolute_static(
+        &mut self,
+        id: NodeId,
+        absolute: &[NodeId],
+        padding: Insets,
+        (inner_w, inner_h): (f32, f32),
+        children: &mut Vec<ChildPlacement>,
+    ) {
+        self.place_absolute_at_start(absolute, padding, (inner_w, inner_h), children);
+        let from = children.len() - absolute.len();
+        self.static_places(id, (inner_w, inner_h), &mut children[from..]);
+    }
+    /// `place_absolute`'s children, each at its margins in the content box.
+    #[inline(always)]
+    fn place_absolute_at_start(
+        &mut self,
+        absolute: &[NodeId],
+        padding: Insets,
+        (inner_w, inner_h): (f32, f32),
+        children: &mut Vec<ChildPlacement>,
+    ) {
         for &child in absolute {
             let margin = self.tree_node(child).style.margin;
             let placed = Constraints {
@@ -15996,13 +16033,6 @@ impl Scene {
                 Rect::new(padding.left + margin.left, padding.top + margin.top, w, h),
                 placed,
             ));
-        }
-        let style = &self.tree_node(id).style;
-        if !places_at_start(style.justify, style.align)
-            || (self.self_aligned && self.any_self_aligned(absolute))
-        {
-            let from = children.len() - absolute.len();
-            self.static_places(id, (inner_w, inner_h), &mut children[from..]);
         }
     }
     /// `measured`, when nothing kept serves.
