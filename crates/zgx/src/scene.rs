@@ -2457,8 +2457,8 @@ struct ColdMaps {
     languages: NodeMap<Arc<str>>,
     /// Counts changes to `languages` (`language_revision`).
     language_revision: u64,
-    /// Drop shadows (`set_drop_shadow`).
-    drop_shadows: NodeMap<DropShadow>,
+    /// Drop shadows (`set_drop_shadow`), each as drawn and as given.
+    drop_shadows: NodeMap<select::CastShadow>,
     /// Nodes whose layer shaders read what's behind them: as a backdrop
     /// blur, what they show depends on that. (Here, cold: few scenes have
     /// any, and the scene's own layout is what every frame's walk reads.)
@@ -5218,6 +5218,27 @@ impl Scene {
     /// `layout_bounds`, read by the frame's own work: noted by no mount.
     pub(crate) fn layout_box(&self, id: NodeId) -> Rect {
         self.node(id).bounds
+    }
+    /// The translation that puts `id`, translated by `t`, on whole device
+    /// pixels where it then lies (`device_pixel`), as Blink snaps a caret's
+    /// rect: paint snaps its layout box (`snapped_bounds`) and adds its own
+    /// and its ancestors' translations after, so `t` makes up the rest. From
+    /// the layout as it stands; `t` itself without a pixel scale.
+    pub(crate) fn translation_on_pixels(&self, id: NodeId, t: Transform) -> Transform {
+        let scale = self.pixel_scale;
+        if scale <= 0. {
+            return t;
+        }
+        let node = self.node(id);
+        let (laid, own) = (node.bounds, node.transform);
+        let painted = snap_box(laid, scale);
+        // Its ancestors' translations.
+        let shown = self.world_bounds(id);
+        let (ax, ay) = (shown.x - laid.x - own.x, shown.y - laid.y - own.y);
+        Transform {
+            x: device_pixel(laid.x + ax + t.x, scale) - painted.x - ax,
+            y: device_pixel(laid.y + ay + t.y, scale) - painted.y - ay,
+        }
     }
     /// A read of `id`'s geometry by the observer a mount runs now, if one
     /// is (`geometry_reader`).
@@ -18457,6 +18478,9 @@ impl Scene {
         self.pixel_scale = scale;
         self.adjusts_fonts = self.languages || rounds_lines(scale);
         self.watch_kinds();
+        if self.has_drop_shadows() {
+            self.place_drop_shadows();
+        }
         // Which boxes lie off the new grid (`off_grid`), each node's.
         self.off_grid_count = 0;
         for node in self.slots.iter_mut().filter_map(|slot| slot.node.as_mut()) {
@@ -29229,6 +29253,8 @@ mod nonfinite_transform_tests {
 mod advanced_layout;
 #[path = "scene_select.rs"]
 mod select;
+#[doc(hidden)]
+pub use select::device_pixel;
 pub use select::{DropShadow, HighlightPiece, TextHighlight, TextLeaf, TextMark, TextShadow};
 #[path = "scene_view.rs"]
 mod view;

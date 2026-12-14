@@ -270,8 +270,13 @@ def main():
             assert trace.count('COMMIT ') == 2, trace
             for token in ('zwp_text_input_v3', '.enable()', '.set_cursor_rectangle(', 'preedit_string("ni hao"', 'commit_string("你好"', 'commit_string("世界"'):
                 assert token in protocol, 'Missing protocol evidence: '+token
+            # The caret none wide, as GTK's GtkEntry and GtkTextView tell
+            # it (`linux_ime_survey.py`; before, a pixel).
+            rectangles=re.findall(r'\.set_cursor_rectangle\((-?\d+), (-?\d+), (-?\d+), (-?\d+)\)', protocol)
+            assert rectangles and all(int(w) == 0 for _, _, w, _ in rectangles), rectangles
             result=dict(result='pass', backend='native Wayland text-input-v3 / Sway / Fcitx5 Pinyin', client_display_unset=True,
-                        checks=['native preedit','Unicode commits','Escape cancellation','focus switch cancellation','separate editor models'], snapshots=snapshots,
+                        checks=['native preedit','Unicode commits','Escape cancellation','focus switch cancellation','separate editor models',
+                                'the caret none wide'], snapshots=snapshots,
                         limitations=['Does not test external model replacement or read-only changes.', 'Does not test rapid-input delivery, delayed stale done serials, or guarantee serial-based cancellation.'])
             (args.output/'result.json').write_text(json.dumps(result,indent=2)+'\n')
             print('PASS: '+', '.join(result['checks']))
