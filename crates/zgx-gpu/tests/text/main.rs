@@ -5,6 +5,8 @@
 mod aat_caches_lazy;
 #[path = "../ascii_breaks.rs"]
 mod ascii_breaks;
+#[path = "../caret_place.rs"]
+mod caret_place;
 #[cfg(target_os = "macos")]
 #[path = "../cjk_cascade.rs"]
 mod cjk_cascade;
@@ -22,6 +24,9 @@ mod direct_write_glyphs;
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
 mod editor_selection;
+#[cfg(target_os = "macos")]
+#[path = "../emoji_face.rs"]
+mod emoji_face;
 #[path = "../emoji_presentation.rs"]
 mod emoji_presentation;
 #[path = "../fallback_baseline.rs"]
@@ -30,6 +35,8 @@ mod fallback_baseline;
 mod fallback_per_character;
 #[path = "../fallback_span_strut.rs"]
 mod fallback_span_strut;
+#[path = "../field_normal_line.rs"]
+mod field_normal_line;
 #[path = "../first_font.rs"]
 mod first_font;
 #[cfg(target_os = "macos")]

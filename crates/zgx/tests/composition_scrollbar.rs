@@ -45,9 +45,11 @@ fn scrollbar_track_paging_thumb_capture_resize_and_cancel() {
     let bar = bar(&ui);
     let bounds = ui.scene.borrow().bounds(bar);
     // At the content's right edge, in the platform's track: zgx's 11 (its
-    // thumb 2 in from the edge, as Chrome's on macOS), and Windows' and
-    // GNOME's 12.
-    let track = if cfg!(any(windows, target_os = "linux")) {
+    // thumb 2 in from the edge, as Chrome's on macOS), Windows' 15 (as
+    // Chrome's classic one there) and GNOME's 12.
+    let track = if cfg!(windows) {
+        15.
+    } else if cfg!(target_os = "linux") {
         12.
     } else {
         11.
@@ -67,7 +69,8 @@ fn scrollbar_track_paging_thumb_capture_resize_and_cancel() {
     });
     assert_eq!(offset.get(), 300.);
     offset.set(100.);
-    down(&mut ui, 186., 40.);
+    // On the thumb on every platform.
+    down(&mut ui, 186., 50.);
     assert_eq!(ui.input.captured(), Some(bar));
     height.set(220.);
     ui.prepare_frame();
