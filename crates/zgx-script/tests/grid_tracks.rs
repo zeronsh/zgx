@@ -145,3 +145,29 @@ fn a_bad_computed_list_is_reported_not_dropped() {
     let error = h.error().unwrap_or_default();
     assert!(error.contains("needs a fixed size"), "{error:?}");
 }
+
+/// `auto_rows` and `auto_cols` size the tracks past `rows`' and `cols`',
+/// in turn: a track list, or a number of points.
+#[test]
+fn auto_tracks_size_the_tracks_past_the_template() {
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.div { grid = true, w = 200, cols = 2, auto_rows = "30 min-content",
+                ui.div { id = "a" }, ui.div { id = "b" },
+                ui.div { id = "c", h = 70 }, ui.div { id = "d" },
+                ui.div { id = "e" },
+            },
+            ui.div { grid = true, flow = "column", rows = "20 20", auto_cols = 40,
+                ui.div { id = "f" }, ui.div { id = "g" }, ui.div { id = "h" },
+            },
+        }"##,
+    );
+    h.frames(1);
+    near(h.tracks_rect("a").height, 30.);
+    near(h.tracks_rect("d").height, 70.);
+    near(h.tracks_rect("e").y - h.tracks_rect("a").y, 100.);
+    near(h.tracks_rect("e").height, 30.);
+    near(h.tracks_rect("h").x, 40.);
+    near(h.tracks_rect("h").width, 40.);
+    assert_eq!(h.error(), None);
+}

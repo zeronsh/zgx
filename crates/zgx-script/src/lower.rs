@@ -8586,6 +8586,11 @@ fn refused(value: &Value, ty: Ty, vm: &Vm, from: Option<&mlua::Function>) -> Opt
     if ty == Ty::Len
         && let Value::Str(text) = value
     {
+        // `basis` takes it (and the sizing keywords, size math below); any
+        // other length ignores it.
+        if &**text == "content" {
+            return Some(Lit::Str(text.clone()));
+        }
         return match text.parse::<zgx::size_calc::SizeCalc>() {
             Ok(_) => crate::node::size_math(value),
             Err(why) => {
@@ -10924,13 +10929,32 @@ fn align(v: &str) -> Align {
     }
 }
 
+/// Every auto track `size` points. Out of line, as an arm of `apply` that
+/// holds `s` across a call of its own (the text made here) made every prop's
+/// apply keep `s` in a saved register.
+#[cold]
+#[inline(never)]
+fn auto_tracks<S: Styled>(s: S, prop: Prop, size: f32) -> S {
+    track_list(s, prop, &size.max(0.).to_string())
+}
+/// Out of line, as an arm of `apply` that holds `s` across a call of its own
+/// (the text's comparison) made every prop's apply keep `s` in a saved
+/// register.
+#[cold]
+#[inline(never)]
+fn box_sizing<S: Styled>(s: S, value: &str) -> S {
+    s.box_sizing(match value {
+        "content-box" => zgx::layout::BoxSizing::ContentBox,
+        _ => zgx::layout::BoxSizing::BorderBox,
+    })
+}
 /// A grid's tracks, areas or flow, an item's area or lines, or `display`,
 /// checked as they came in (`node::lit`).
 #[cold]
 #[inline(never)]
 fn grid_text<S: Styled>(s: S, prop: Prop, text: &str) -> S {
     match prop {
-        Prop::Cols | Prop::Rows => track_list(s, prop, text),
+        Prop::Cols | Prop::Rows | Prop::AutoCols | Prop::AutoRows => track_list(s, prop, text),
         Prop::Areas => match text.parse() {
             Ok(areas) => s.grid_template_areas(areas),
             Err(_) => s,
@@ -10960,8 +10984,20 @@ fn grid_text<S: Styled>(s: S, prop: Prop, text: &str) -> S {
 fn track_list<S: Styled>(s: S, prop: Prop, list: &str) -> S {
     match list.parse() {
         Ok(tracks) if prop == Prop::Cols => s.grid_template_columns(tracks),
+        Ok(tracks) if prop == Prop::AutoCols => s.grid_auto_columns(tracks),
+        Ok(tracks) if prop == Prop::AutoRows => s.grid_auto_rows(tracks),
         Ok(tracks) => s.grid_template_rows(tracks),
         Err(_) => s,
+    }
+}
+/// A basis of one of its content's sizes (`"content"`, `"max-content"`,
+/// `"min-content"`, `"fit-content"`), checked as it came in (`node::lit`).
+#[cold]
+#[inline(never)]
+fn basis_text<S: Styled>(s: S, text: &str) -> S {
+    match zgx::layout::BasisContent::parse(text) {
+        Some(content) => s.flex_basis_sized(content),
+        None => s,
     }
 }
 /// A size worked out from the containing block, checked as it came in
@@ -11075,7 +11111,9 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (WFull, Lit::Bool(true)) => s.w_full(),
         (HFull, Lit::Bool(true)) => s.h_full(),
         (Aspect, Lit::Num(v)) => s.aspect_ratio(*v),
+        (BoxSizing, Lit::Str(v)) => box_sizing(s, v),
         (Absolute, Lit::Bool(true)) => s.absolute(),
+        (Fixed, Lit::Bool(true)) => s.fixed(),
         (Relative, Lit::Bool(true)) => s.relative(),
         (Gap, Lit::Num(v)) => s.gap(*v),
         (Direction, Lit::Str(v)) => match &**v {
@@ -11085,6 +11123,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             _ => s.flex_col(),
         },
         (Grow, Lit::Num(v)) => s.flex_grow(*v),
+        (Order, Lit::Num(v)) => s.order(*v as i32),
         (Shrink, Lit::Num(v)) => s.flex_shrink(*v),
         (FlexWrap, Lit::Bool(true)) => s.flex_wrap(),
         (WrapReverse, Lit::Bool(true)) => s.flex_wrap_reverse(),
@@ -11117,12 +11156,16 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (Grid, Lit::Bool(true)) => s.grid(),
         (Cols, Lit::Num(v)) => s.grid_cols(v.max(1.) as u16),
         (Rows, Lit::Num(v)) => s.grid_rows(v.max(1.) as u16),
+        (AutoCols | AutoRows, Lit::Num(v)) => auto_tracks(s, prop, *v),
         // One arm for the layout texts few nodes set: an arm more makes the
         // match, and every prop's apply, cost more.
-        (Cols | Rows | Areas | Flow | Area | GridColumn | GridRow | Display, Lit::Str(text)) => {
-            grid_text(s, prop, text)
-        }
+        (
+            Cols | Rows | AutoCols | AutoRows | Areas | Flow | Area | GridColumn | GridRow
+            | Display,
+            Lit::Str(text),
+        ) => grid_text(s, prop, text),
         (W | H | MinW | MaxW | MinH | MaxH, Lit::Str(size)) => size_math(s, prop, size),
+        (Basis, Lit::Str(text)) => basis_text(s, text),
         (Z, Lit::Num(v)) => s.z(*v as i32),
         (StickyTop, Lit::Num(v)) => s.sticky_top(*v),
         (ColStart, Lit::Num(v)) => s.col_start(*v as i16),
@@ -11507,6 +11550,7 @@ const BOX: &[Prop] = &[
     Prop::Shrink,
     Prop::Basis,
     Prop::AlignSelf,
+    Prop::Order,
     Prop::ColStart,
     Prop::RowStart,
     Prop::ColSpan,

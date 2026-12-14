@@ -30,6 +30,43 @@ pub enum Display {
     /// Out of layout and interaction (CSS `display: none`).
     None,
 }
+/// Which of its content's sizes a flex item's basis is (CSS `flex-basis`'s
+/// keywords), passing over its own width or height.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BasisContent {
+    /// `content`: its content's size, as a box sized by its content.
+    Content,
+    /// `max-content`: as wide (or tall) as its content lays out unbounded.
+    MaxContent,
+    /// `min-content`: as narrow as its content goes (its longest word).
+    MinContent,
+    /// `fit-content`: its max-content size within the room, at least its
+    /// min-content size.
+    FitContent,
+}
+impl BasisContent {
+    /// The CSS keyword.
+    pub fn css(self) -> &'static str {
+        match self {
+            Self::Content => "content",
+            Self::MaxContent => "max-content",
+            Self::MinContent => "min-content",
+            Self::FitContent => "fit-content",
+        }
+    }
+    /// The keyword's: `"content"`, `"max-content"`, `"min-content"` or
+    /// `"fit-content"`.
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "content" => Self::Content,
+            "max-content" => Self::MaxContent,
+            "min-content" => Self::MinContent,
+            "fit-content" => Self::FitContent,
+            _ => return None,
+        })
+    }
+}
 /// Whether a flex container's children wrap onto more lines (CSS
 /// `flex-wrap`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,6 +78,17 @@ pub enum FlexWrap {
     Wrap,
     /// More lines as needed, each before the last (`wrap-reverse`).
     Reverse,
+}
+/// What a box's width and height measure (CSS `box-sizing`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoxSizing {
+    /// The box to its border's outer edge, zgx's (`border-box`).
+    #[default]
+    BorderBox,
+    /// Its content alone, its padding and border outside them
+    /// (`content-box`).
+    ContentBox,
 }
 /// How a container spaces its lines across its axis (CSS
 /// `align-content`).
@@ -206,6 +254,12 @@ pub struct LayoutOptions {
     pub min_height: Option<Length>,
     /// The largest height (CSS `max-height`); unset, the style's.
     pub max_height: Option<Length>,
+    /// Whether it has an `order` (`Styled::order`), which the scene holds
+    /// (`Scene::set_order`): here, so that its parent, finding options on
+    /// a child, lays them out as a flex or grid, asking the scene nothing
+    /// of every container. In a byte the options had spare.
+    #[doc(hidden)]
+    pub ordered: Option<bool>,
 }
 /// The grid lines a placement reaches at most, either way (`normalized`).
 const GRID_LINES: i16 = 10_000;
@@ -355,7 +409,8 @@ impl LayoutOptions {
             min_width,
             max_width,
             min_height,
-            max_height
+            max_height,
+            ordered
         );
         self.inset.merge(other.inset);
         self.margin.merge(other.margin);

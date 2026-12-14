@@ -2133,7 +2133,8 @@ fn apply_resolved(
     // Read again past a barrier, not kept from the test above: the
     // compiler would merge the two reads, and a value live across all of a
     // style's application spilled others on x86 at every node (#1276).
-    if let Some(rare) = std::hint::black_box(resolved).rare_set() {
+    let again = std::hint::black_box(resolved);
+    if let Some(rare) = again.rare_set() {
         let cold = rare.cold.as_deref();
         if let Some(uniforms) = cold.and_then(|cold| cold.shader_uniforms.as_ref()) {
             scene.set_shader_uniforms(node, *uniforms);
@@ -2153,8 +2154,59 @@ fn apply_resolved(
         if let Some(mode) = rare.blend {
             scene.set_blend(node, mode);
         }
+        if cold.is_some_and(|cold| cold.box_sizing == Some(crate::layout::BoxSizing::ContentBox)) {
+            // `again`: `resolved` live here spilled the rest of the effect.
+            content_box(&mut scene, node, again, &mut style);
+        }
     }
     style
+}
+/// `node`'s sizes `resolved` gives, which measure its content (CSS
+/// `box-sizing: content-box`), made sizes of its whole box as zgx lays it
+/// out: its padding and border (its kind's, set by now) added. Sizes it
+/// takes from what it holds already have them (`intrinsic_size`), and
+/// percentages stay what they are.
+#[cold]
+#[inline(never)]
+fn content_box(
+    scene: &mut crate::scene::Scene,
+    node: NodeId,
+    resolved: &Styles,
+    style: &mut crate::scene::Style,
+) {
+    use crate::layout::Length;
+    let pad = style
+        .padding_edges
+        .unwrap_or(crate::scene::Insets::all(style.padding));
+    let border = scene.layout_border(node);
+    let across = pad.left.max(0.) + pad.right.max(0.) + border.left + border.right;
+    let down = pad.top.max(0.) + pad.bottom.max(0.) + border.top + border.bottom;
+    let rare = resolved.rare();
+    let grow = |given: bool, size: &mut Option<f32>, by: f32| {
+        if given && let Some(size) = size {
+            *size += by;
+        }
+    };
+    grow(resolved.width.is_some(), &mut style.width, across);
+    grow(rare.min_width.is_some(), &mut style.min_width, across);
+    grow(rare.max_width.is_some(), &mut style.max_width, across);
+    grow(resolved.height.is_some(), &mut style.height, down);
+    grow(rare.min_height.is_some(), &mut style.min_height, down);
+    grow(rare.max_height.is_some(), &mut style.max_height, down);
+    if let Some(options) = style.layout_options.as_mut() {
+        let options = std::sync::Arc::make_mut(options);
+        for (length, by) in [
+            (&mut options.min_width, across),
+            (&mut options.max_width, across),
+            (&mut options.min_height, down),
+            (&mut options.max_height, down),
+        ] {
+            if let Some(Length::Px(size)) = length {
+                *size += by;
+            }
+        }
+    }
+    scene.set_style(node, style.clone());
 }
 /// What a style with rare properties sets as it's applied, or clears from
 /// `node` having lost them.
@@ -2184,6 +2236,16 @@ fn apply_rare(
         scene.set_z(node, cold.and_then(|cold| cold.z).unwrap_or(0));
         scene.set_display_contents(node, cold.is_some_and(|cold| cold.display_contents));
         scene.set_sticky(node, cold.and_then(|cold| cold.sticky_top));
+        // A style with none, on a scene with none, has none to let go.
+        let order = cold.and_then(|cold| cold.order).filter(|order| *order != 0);
+        if order.is_some() || scene.any_order() {
+            scene.set_order(node, order);
+        }
+        // A style holding none, on a scene holding none, has none to let go.
+        let fixed = cold.is_some_and(|cold| cold.fixed);
+        if fixed || scene.any_fixed() {
+            scene.set_fixed(node, fixed);
+        }
         scene.set_size_calcs(node, cold.and_then(|cold| cold.size_calcs.as_ref()));
         if scene.set_text_balance(node, cold.and_then(|cold| cold.text_balance)) {
             // Lines moved in boxes that did not: what follows their geometry

@@ -1245,3 +1245,126 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+/// A grid's auto tracks are CSS's `grid-auto-rows` and `grid-auto-columns`.
+#[wasm_bindgen_test]
+fn grid_auto_tracks_reach_css() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .grid()
+            .grid_auto_rows("30px min-content".parse().unwrap())
+            .grid_auto_columns("40px".parse().unwrap())
+            .child(text("a")),
+    );
+    let style = (web_sys::window().unwrap().get_computed_style(&first(&host)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        style.get_property_value("grid-auto-rows").unwrap(),
+        "30px min-content"
+    );
+    assert_eq!(
+        style.get_property_value("grid-auto-columns").unwrap(),
+        "40px"
+    );
+}
+
+/// `box_sizing` is CSS's; zgx's own default is `border-box`.
+#[wasm_bindgen_test]
+fn box_sizing_reaches_css() {
+    use zgx::layout::BoxSizing;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(column().w(100.).p(10.).box_sizing(BoxSizing::ContentBox))
+            .child(column().w(100.).p(10.)),
+    );
+    let view = first(&host);
+    let width = |at: u32| {
+        let element = view.children().item(at).unwrap();
+        element.get_bounding_client_rect().width()
+    };
+    assert_eq!(width(0), 120.);
+    assert_eq!(width(1), 100.);
+}
+
+/// `order` is CSS's.
+#[wasm_bindgen_test]
+fn order_reaches_css() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row()
+            .child(column().w(10.).h(10.))
+            .child(column().w(20.).h(10.).order(-1)),
+    );
+    let view = first(&host);
+    let x = |at: u32| {
+        view.children()
+            .item(at)
+            .unwrap()
+            .get_bounding_client_rect()
+            .x()
+    };
+    assert_eq!(x(1), x(0) - 20.);
+}
+
+/// `fixed` is CSS's `position: fixed`.
+#[wasm_bindgen_test]
+fn fixed_reaches_css() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column().child(column().w(10.).h(10.).fixed().top(3.).left(4.)),
+    );
+    let view = first(&host);
+    let element = view.children().item(0).unwrap();
+    let position = (web_sys::window().unwrap().get_computed_style(&element))
+        .unwrap()
+        .unwrap()
+        .get_property_value("position")
+        .unwrap();
+    assert_eq!(position, "fixed");
+}
+
+/// A basis of `content` is CSS's `flex-basis: content`, and the sizing
+/// keywords theirs.
+#[wasm_bindgen_test]
+fn a_content_basis_reaches_css() {
+    use zgx::layout::BasisContent::{FitContent, MinContent};
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row()
+            .child(column().w(200.).flex_basis_content())
+            .child(column().w(200.).flex_basis(30.))
+            .child(column().w(200.).flex_basis_sized(MinContent))
+            .child(column().w(200.).flex_basis_sized(FitContent)),
+    );
+    let view = first(&host);
+    let basis = |at: u32| {
+        let element = view.children().item(at).unwrap();
+        (web_sys::window().unwrap().get_computed_style(&element))
+            .unwrap()
+            .unwrap()
+            .get_property_value("flex-basis")
+            .unwrap()
+    };
+    assert_eq!(basis(0), "content");
+    assert_eq!(basis(1), "30px");
+    assert_eq!(basis(2), "min-content");
+    assert_eq!(basis(3), "fit-content");
+}

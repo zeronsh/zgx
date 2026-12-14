@@ -74,6 +74,10 @@ caches as they were.
    `TaffyTree::layout_in_grid` reads it with its layout (`src/tree/taffy_tree.rs`), so that zgx
    lays the item out with its area and keeps none of its own. A 10% padding in an 80 track was 10% of
    the grid's 200; it is 8, as Chrome's, with a margin as without one.
+9. In `src/tree/taffy_tree.rs`, `TaffyTree::set_children` is
+   `#[inline(always)]`. zgx sets a tree's children where it maps them and,
+   for CSS `order`, where it sorts them: at two calls the compiler kept it
+   out of line, which cost every container mapping its children a call.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
