@@ -1,6 +1,7 @@
 //! Scrollbar scenes: scrolled views' overlay scrollbars as they show once
 //! scrolled, zgx's after a wheel scroll and Chrome's after a script's
-//! (macOS hides both at rest). Chrome's fade once its view stops: its
+//! (macOS hides both at rest; on Linux and Windows `run.py` asks Chrome
+//! for its overlay ones, `cdp.scrollbar_flags`). Chrome's fade once its view stops: its
 //! views scroll at 1.9 s, the screenshot at 2 (`run.py`'s virtual time),
 //! while they show in full.
 use super::{PAPER, Scene, css, scene};
@@ -83,11 +84,12 @@ fn scrollers(
 }
 
 /// Overlay scrollbars (as macOS shows them, and Chrome there: hidden until
-/// their view scrolls), then each of `scrollers` wheeled as far as it is
+/// their view scrolls), or with `overlay` false classic ones, always shown
+/// beside their content; then each of `scrollers` wheeled as far as it is
 /// scrolled, each its own gesture. (As DOM, the page's script scrolls
 /// them, each found by its id.)
-fn scrolled(ui: &mut zgx::widgets::Ui, scrollers: &[Scroller]) {
-    ui.set_overlay_scrollbars(true);
+fn scrolled(ui: &mut zgx::widgets::Ui, scrollers: &[Scroller], overlay: bool) {
+    ui.set_overlay_scrollbars(overlay);
     ui.prepare_frame();
     for (i, &(across, _, by, _)) in scrollers.iter().enumerate() {
         let (x, y) = (left(i) + W / 2., 10. + H / 2.);
@@ -103,20 +105,47 @@ fn scrolled(ui: &mut zgx::widgets::Ui, scrollers: &[Scroller]) {
 }
 
 /// On a dark ground: Chrome draws its thumb light there, by the ground's
-/// lightness; zgx in its theme's colour whatever is under it (a known
-/// difference, not yet matched: `docs/validation.md`).
+/// lightness, as zgx does. On Linux and Windows Chrome's overlay thumb is
+/// its Fluent one and zgx's the desktop's own (GNOME's, WinUI's): the rest
+/// of the gap there is kept on purpose (`docs/validation.md`).
 const ON_DARK: [Scroller; 2] = [
     (false, 700., 123., Color(30, 58, 138, 255)),
     (false, 400., 140., Color(17, 24, 39, 255)),
 ];
 
+/// Classic scrollers: a vertical one part way, a horizontal one, and a
+/// long one near its end.
+const CLASSIC: [Scroller; 3] = [
+    (false, 400., 140., Color(244, 244, 245, 255)),
+    (true, 400., 140., Color(244, 244, 245, 255)),
+    (false, 1200., 900., Color(244, 244, 245, 255)),
+];
+
+/// `scene` with its page asking for classic scrollbars (`run.py` reads
+/// the mark: `cdp.CLASSIC_MARK`).
+fn classic(scene: Scene) -> Scene {
+    Scene {
+        html: format!("<!-- zgx-parity: classic scrollbars -->{}", scene.html),
+        ..scene
+    }
+}
+
 pub(super) fn scenes() -> Vec<Scene> {
     vec![
         scrollers("scrollbars_overlay", &SCROLLERS, |ui, _| {
-            scrolled(ui, &SCROLLERS)
+            scrolled(ui, &SCROLLERS, true)
         }),
         scrollers("scrollbars_on_dark", &ON_DARK, |ui, _| {
-            scrolled(ui, &ON_DARK)
+            scrolled(ui, &ON_DARK, true)
         }),
+        // Classic scrollbars, always shown, as Chrome draws its own where
+        // the system shows them always (Linux; Windows unless it hides
+        // them): zgx's where the system says so (`set_overlay_scrollbars`).
+        // On macOS Chrome follows the system's setting, overlay with a
+        // trackpad: its page asks `run.py` for classic ones (AppKit's
+        // `AppleShowScrollBars` as an argument, `cdp.classic_target`).
+        classic(scrollers("scrollbars_classic", &CLASSIC, |ui, _| {
+            scrolled(ui, &CLASSIC, false)
+        })),
     ]
 }

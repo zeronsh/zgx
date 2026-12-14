@@ -24,6 +24,10 @@ mod apps;
 mod colors;
 #[path = "chrome_parity/controls.rs"]
 mod controls;
+#[path = "chrome_parity/decorations.rs"]
+mod decorations;
+#[path = "chrome_parity/editing.rs"]
+mod editing;
 #[path = "chrome_parity/motion.rs"]
 mod motion;
 #[path = "chrome_parity/scrollbars.rs"]
@@ -620,6 +624,18 @@ fn words(
 fn field() -> (View, String) {
     field_with("Retained views", |editor| editor, "")
 }
+/// Geist as a page names it for zgx's `font_family("Geist")`: ending in
+/// the generic family zgx's fallback after a named family is
+/// (`text_breadth`'s blocks write theirs alike). On Linux the system's
+/// face first, DejaVu Sans, Chrome's `system-ui` there (its `sans-serif`
+/// is Liberation Sans, and a family alone falls back to its standard
+/// font, Liberation Serif, for Hebrew and Greek); elsewhere `sans-serif`
+/// (Windows' Arial, as zgx's named families continue there).
+pub(crate) const GEIST_CSS: &str = if cfg!(target_os = "linux") {
+    "Geist,system-ui,sans-serif"
+} else {
+    "Geist,sans-serif"
+};
 /// `field` holding `value`, its editor styled further by `look` in zgx and
 /// its `<input>` by `css`, a style sheet's rules (`input::selection`).
 fn field_with(value: &'static str, look: fn(View) -> View, css_rules: &str) -> (View, String) {
@@ -640,7 +656,7 @@ fn field_with(value: &'static str, look: fn(View) -> View, css_rules: &str) -> (
             .text_size(16.)
             .text_color(INK),
         format!(
-            "<div style=\"position:absolute;left:10px;top:10px;width:220px;height:36px\"><style>{css_rules}</style><input value=\"{value}\" style=\"box-sizing:border-box;width:100%;height:100%;margin:0;padding:0 8px;background:#fff;border:1px solid {};border-radius:4px;outline:none;font:400 16px Geist;color:{}\"></div>",
+            "<div style=\"position:absolute;left:10px;top:10px;width:220px;height:36px\"><style>{css_rules}</style><input value=\"{value}\" style=\"box-sizing:border-box;width:100%;height:100%;margin:0;padding:0 8px;background:#fff;border:1px solid {};border-radius:4px;outline:none;font:400 16px {GEIST_CSS};color:{}\"></div>",
             css(GREY),
             css(INK)
         ),
@@ -1458,10 +1474,13 @@ fn scenes() -> Vec<Scene> {
             chips_scene
         },
         // A focused field, its caret after its text: focused once mounted
-        // (`Scene::after_mount`), as a script focuses Chrome's.
+        // (`Scene::after_mount`), as a script focuses Chrome's, at 1.9 s of
+        // the 2 s Chrome runs: its caret, blinking every half second from
+        // the focus, is captured shown (focused at the start, it was hidden
+        // at 2 s, or shown when the capture ran late).
         scene("field_caret", "editing", (240., 56.), PAPER, vec![field()]).after_mount(
             |ui, handle| focus_field(ui, handle, 14),
-            "const f = document.querySelector('input'); f.focus(); f.setSelectionRange(14, 14);",
+            "setTimeout(() => { const f = document.querySelector('input'); f.focus(); f.setSelectionRange(14, 14); }, 1900);",
         ),
         // Its first word selected, a square wash of one colour in both,
         // the glyphs over it their own.
@@ -1498,7 +1517,7 @@ fn scenes() -> Vec<Scene> {
         // Its caret before its text: at the line's start, not half before it.
         scene("field_caret_start", "editing", (240., 56.), PAPER, vec![field()]).after_mount(
             |ui, handle| focus_field(ui, handle, 0),
-            "const f = document.querySelector('input'); f.focus(); f.setSelectionRange(0, 0);",
+            "setTimeout(() => { const f = document.querySelector('input'); f.focus(); f.setSelectionRange(0, 0); }, 1900);",
         ),
     ]
     .into_iter()
@@ -1513,6 +1532,8 @@ fn scenes() -> Vec<Scene> {
     .chain(backgrounds::scenes())
     .chain(colors::scenes())
     .chain(controls::scenes())
+    .chain(decorations::scenes())
+    .chain(editing::scenes())
     .chain(scrollbars::scenes())
     .chain(svg_icons::scenes())
     .chain(apps::scenes())

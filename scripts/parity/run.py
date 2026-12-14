@@ -126,8 +126,14 @@ FAMILIES = None
 def screenshot(chrome, flags, page, shot, width, height, scale, profile):
     if FAMILIES:
         shown = cdp.Page(
-            chrome, [f"--user-data-dir={profile}", *COMMON_FLAGS.get(platform.system(), []), *flags],
-            width, height, scale,
+            chrome,
+            [
+                f"--user-data-dir={profile}",
+                *COMMON_FLAGS.get(platform.system(), []),
+                *flags,
+                *cdp.scrollbar_flags(page),
+            ],
+            width, height, scale, cdp.classic_target(page),
         )
         try:
             shown.show(pathlib.Path(page).as_uri(), FAMILIES)
@@ -146,6 +152,7 @@ def screenshot(chrome, flags, page, shot, width, height, scale, profile):
             f"--user-data-dir={profile}",
             *COMMON_FLAGS.get(platform.system(), []),
             *flags,
+            *cdp.scrollbar_flags(page),
             pathlib.Path(page).as_uri(),
         ],
         check=True,
@@ -175,7 +182,9 @@ def check_gpu_raster(chrome, out, profile):
 def chrome_geometry(chrome, flags, page, width, height, scale):
     """Where Chrome lays out the page's elements with ids (see GEOMETRY in the example)."""
     if FAMILIES:
-        shown = cdp.Page(chrome, flags, width, height, scale)
+        shown = cdp.Page(
+            chrome, [*flags, *cdp.scrollbar_flags(page)], width, height, scale, cdp.classic_target(page)
+        )
         try:
             shown.show(pathlib.Path(page).as_uri() + "#geometry", FAMILIES)
             # Read once the budget is spent, as --dump-dom reads it.
@@ -193,6 +202,7 @@ def chrome_geometry(chrome, flags, page, width, height, scale):
             f"--force-device-scale-factor={scale}",
             "--virtual-time-budget=2000",
             *flags,
+            *cdp.scrollbar_flags(page),
             pathlib.Path(page).as_uri() + "#geometry",
         ],
         check=True,
@@ -423,6 +433,7 @@ def main():
                     f"--user-data-dir={profile}",
                     *COMMON_FLAGS.get(platform.system(), []),
                     *gpu,
+                    *cdp.scrollbar_flags(os.path.join(out, f"{name}.html")),
                     f"{served}/{name}.dom.html",
                 ],
                 check=True,

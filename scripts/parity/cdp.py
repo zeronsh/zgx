@@ -15,6 +15,7 @@ import base64
 import json
 import math
 import os
+import platform
 import subprocess
 import time
 
@@ -109,10 +110,49 @@ def mac_font_families():
     }
 
 
+# A page holding this asks for classic scrollbars, always shown.
+CLASSIC_MARK = "<!-- zgx-parity: classic scrollbars -->"
+
+
+def asks_classic(page):
+    """Whether `page` asks for classic scrollbars (`CLASSIC_MARK`)."""
+    with open(page, encoding="utf-8") as f:
+        return CLASSIC_MARK in f.read()
+
+
+def classic_target(page):
+    """The last words of the shell's command line for `page`: on macOS, for
+    a page asking for classic scrollbars, AppKit's own default for them as
+    its argument domain takes one (`-AppleShowScrollBars Always`: nothing
+    is written to any setting), in place of the first page (Chrome takes a
+    word after it as a second page, which headless refuses); otherwise
+    `about:blank`."""
+    if platform.system() == "Darwin" and asks_classic(page):
+        return ("-AppleShowScrollBars", "Always")
+    return ("about:blank",)
+
+
+# Linux's and Windows' headless shell draws classic scrollbars: its overlay
+# ones are off there (`kOverlayScrollbar`, disabled by default; enabled, its
+# "device" mode follows a system setting it doesn't read). Forced on, it
+# draws its overlay scrollbar, as zgx does where scrollbars may hide.
+OVERLAY_FLAGS = ["--enable-features=OverlayScrollbar:mode/overlay"]
+
+
+def scrollbar_flags(page):
+    """The shell's flags for `page`'s scrollbars: overlay ones on Linux and
+    Windows unless it asks for classic ones (macOS's are overlay already)."""
+    if platform.system() in ("Linux", "Windows") and not asks_classic(page):
+        return OVERLAY_FLAGS
+    return []
+
+
 class Page:
     """One headless shell showing one page, `width` by `height` at `scale`."""
 
-    def __init__(self, chrome, flags, width, height, scale):
+    def __init__(self, chrome, flags, width, height, scale, target=("about:blank",)):
+        """`target`: the command line's last words, the page it opens first
+        (`classic_target` on a page asking for classic scrollbars)."""
         # Chrome reads commands on its fd 3 and writes on its fd 4.
         to_chrome_r, self.to_chrome = os.pipe()
         self.from_chrome, from_chrome_w = os.pipe()
@@ -130,7 +170,7 @@ class Page:
                 f"--window-size={int(float(width))},{int(float(height))}",
                 f"--force-device-scale-factor={scale}",
                 *flags,
-                "about:blank",
+                *target,
             ],
             preexec_fn=fds,
             pass_fds=(3, 4),

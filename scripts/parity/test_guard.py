@@ -10,6 +10,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cdp  # noqa: E402
 import guard  # noqa: E402
 
 
@@ -169,6 +170,28 @@ def write_png(path, rows):
     with open(path, "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", len(rows[0]), len(rows), 8, 2, 0, 0, 0))
                 + chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b""))
+
+
+class ScrollbarFlagsTests(unittest.TestCase):
+    """Chrome's scrollbars as a page asks: overlay on Linux and Windows
+    unless it asks for classic ones, as the mark says."""
+
+    def page(self, text):
+        with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False) as f:
+            f.write(text)
+        self.addCleanup(os.remove, f.name)
+        return f.name
+
+    def test_overlay_on_linux_and_windows_unless_classic(self):
+        plain, classic = self.page("<p>overlay</p>"), self.page(cdp.CLASSIC_MARK + "<p>classic</p>")
+        for system in ("Linux", "Windows"):
+            with mock.patch("platform.system", return_value=system):
+                self.assertEqual(cdp.scrollbar_flags(plain), cdp.OVERLAY_FLAGS)
+                self.assertEqual(cdp.scrollbar_flags(classic), [])
+                self.assertEqual(cdp.classic_target(classic), ("about:blank",))
+        with mock.patch("platform.system", return_value="Darwin"):
+            self.assertEqual(cdp.scrollbar_flags(plain), [])
+            self.assertEqual(cdp.classic_target(classic), ("-AppleShowScrollBars", "Always"))
 
 
 if __name__ == "__main__":
