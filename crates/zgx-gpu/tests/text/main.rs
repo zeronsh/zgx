@@ -82,6 +82,8 @@ mod strike_scaled;
 mod synthetic_bold;
 #[path = "../synthetic_bold_at_scale.rs"]
 mod synthetic_bold_at_scale;
+#[path = "../synthetic_bold_device_size.rs"]
+mod synthetic_bold_device_size;
 #[path = "../synthetic_bold_key.rs"]
 mod synthetic_bold_key;
 #[path = "../text_scripts.rs"]

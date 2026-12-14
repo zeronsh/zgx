@@ -225,14 +225,9 @@ fn swash_image(
         && smoothing_dilation(cache_key) == 0.
     {
         let mut outline = scaler.scale_outline(cache_key.glyph_id)?;
-        // Synthetic bold (`fake_bold`), then synthetic italic, as `Render`
-        // takes them below.
-        if bold > 0. {
-            outline.embolden(bold, bold);
-        }
-        if let Some(transform) = fake_styles(cache_key, bold) {
-            outline.transform(&transform);
-        }
+        // Synthetic italic, then synthetic bold, as Skia takes them
+        // (`fake_outline_styles`).
+        fake_outline_styles(&mut outline, cache_key, bold);
         return Some(skia_image((outline.points(), outline.verbs()), offset));
     }
 
@@ -451,13 +446,7 @@ fn swash_outline_commands(
         .scale_outline(cache_key.glyph_id)
         .or_else(|| scaler.scale_color_outline(cache_key.glyph_id))?;
 
-    let bold = fake_bold(cache_key);
-    if bold > 0. {
-        outline.embolden(bold, bold);
-    }
-    if let Some(transform) = fake_styles(cache_key, bold) {
-        outline.transform(&transform);
-    }
+    fake_outline_styles(&mut outline, cache_key, fake_bold(cache_key));
 
     // Get the path information of the outline
     let path = outline.path();
@@ -474,6 +463,28 @@ fn fake_bold(cache_key: CacheKey) -> f32 {
         .flags
         .fake_bold_ratio()
         .map_or(0., |ratio| ratio * f32::from_bits(cache_key.font_size_bits) / 2.)
+}
+
+/// zgx: `outline` in its synthetic styles, as Skia draws them: slanted by
+/// synthetic italic's skew, then emboldened by `bold` (`fake_bold`). Skia
+/// strokes the outline its scaler gave, already slanted by the text's matrix
+/// (`SkScalerContext::internalGetPath` takes only the device's 2x2 off
+/// before stroking), so a slanted stem grows by the stroke across it, where
+/// slanting an emboldened outline narrowed its growth by the skew's cosine
+/// and moved its corners. Then back by `bold`: `embolden` grows an outline
+/// by twice that right and up from where it was, Skia's stroke by `bold`
+/// all round.
+fn fake_outline_styles(outline: &mut swash::scale::outline::Outline, cache_key: CacheKey, bold: f32) {
+    if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+        outline.transform(&Transform::skew(
+            Angle::from_degrees(14.0),
+            Angle::from_degrees(0.0),
+        ));
+    }
+    if bold > 0. {
+        outline.embolden(bold, bold);
+        outline.transform(&Transform::translation(-bold, -bold));
+    }
 }
 
 /// zgx: the transform synthetic styles take after `embolden` by `bold`:
