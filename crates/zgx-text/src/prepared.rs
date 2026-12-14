@@ -522,9 +522,10 @@ impl Compact {
             spans: smallvec::SmallVec::with_capacity(spans),
             lines: smallvec::SmallVec::with_capacity(lines.len()),
         };
-        let (mut word_at, mut glyph_at) = (0, 0);
         // Written in turn (not indexed): a pointer steps a word, wherever
-        // this is inlined, with no register held for a word's stride.
+        // this is inlined, with no register held for a word's stride. How
+        // many words and glyphs are written is what the pointers have left
+        // (no counters held either: inlined, one spilled to the stack).
         let (mut packed, mut advances) = (packed.iter_mut(), advances.iter_mut());
         // What does not qualify leaves the chunk as it was.
         let filled = (|| {
@@ -535,31 +536,34 @@ impl Compact {
                     if span.level.is_rtl() {
                         return None;
                     }
-                    let first = word_at as u32;
+                    let first = (words - packed.len()) as u32;
                     for word in &span.words {
-                        let glyphs = glyph_at as u32;
+                        let first_glyph = (glyphs - advances.len()) as u32;
                         let line_height = word
                             .glyphs
                             .first()
                             .and_then(|glyph| glyph.metrics_opt)
                             .map(|metrics| metrics.line_height);
+                        // `ShapeWord::width`'s sum, in its order, from the
+                        // advances written (not its own pass over them).
+                        let mut width = 0.0;
                         for glyph in &word.glyphs {
                             if glyph.metrics_opt.map(|metrics| metrics.line_height) != line_height {
                                 return None;
                             }
-                            *advances.next()? = glyph.width(font_size).to_bits();
-                            glyph_at += 1;
+                            let advance = glyph.width(font_size);
+                            *advances.next()? = advance.to_bits();
+                            width += advance;
                         }
                         *packed.next()? = Word {
-                            width: word.width(font_size),
+                            width,
                             blank: word.blank,
-                            glyphs,
+                            glyphs: first_glyph,
                             line_height,
                         }
                         .pack();
-                        word_at += 1;
                     }
-                    compact.spans.push(first..word_at as u32);
+                    compact.spans.push(first..(words - packed.len()) as u32);
                 }
                 compact.lines.push((
                     first_span..compact.spans.len() as u32,
@@ -1137,6 +1141,11 @@ impl Entry {
             self.laid = Some(width);
             return;
         }
+        let wrap = self
+            .key
+            .spans
+            .first()
+            .map_or(Wrap::WordOrGlyph, |(_, font, ..)| crate::text::wrap(font));
         let lines = self.lines.as_mut().expect("shaped lines");
         for line in lines.iter_mut() {
             line.reset_layout();
@@ -1144,7 +1153,7 @@ impl Entry {
                 fonts,
                 self.metrics.font_size,
                 crate::text::wrap_width(width),
-                Wrap::WordOrGlyph,
+                wrap,
                 Ellipsize::None,
                 None,
                 TAB_WIDTH,
@@ -2190,7 +2199,14 @@ impl TextCache {
             for line in &mut lines {
                 line.shape(fonts, TAB_WIDTH);
             }
-            let compact = Compact::of(&lines, metrics.font_size, &mut self.slab);
+            // Text that keeps its words whole, or its white space otherwise,
+            // is measured by cosmic-text's line breaking, as it is laid out.
+            // (Its first span's: a text's lines wrap as one, `lay_out`.)
+            let keeps = zgx::text_layout::FontFeatures::wrap_made_anywhere() && keeps_whole(&key);
+            let compact = match keeps {
+                true => None,
+                false => Compact::of(&lines, metrics.font_size, &mut self.slab),
+            };
             // Text that is not drawn keeps no glyphs it can be measured without.
             let detached = need == Need::Detached && compact.is_some();
             let entry = Entry {
@@ -2528,6 +2544,8 @@ impl TextCache {
                     .filter_map(|recent| Some((*recent, self.entries.get(recent)?)))
                     .filter(|(_, entry)| entry.metrics == metrics)
                     .filter_map(|(hash, entry)| {
+                        // A line's base level (`FontFeatures::RTL`) is in
+                        // its attributes' features.
                         let shared = entry
                             .lines
                             .as_ref()?
@@ -2696,11 +2714,61 @@ impl TextCache {
     }
 }
 
+/// Whether text of `key` keeps its words whole or its white space (its
+/// first span's: a text's lines wrap as one), so cosmic-text's line
+/// breaking measures it: out of line, as few texts ask.
+#[cold]
+#[inline(never)]
+fn keeps_whole(key: &Key) -> bool {
+    (key.spans.first())
+        .is_some_and(|(_, font, ..)| font.features.keep_words() || white_space_kept(font))
+}
+
+/// Whether a text in `font` keeps its white space other than as written
+/// (`WhiteSpace::Preserve`), so cosmic-text's line breaking measures it:
+/// out of line, as few texts ask (`FontFeatures::wrap_made_anywhere` says whether
+/// any has).
+#[cold]
+#[inline(never)]
+fn white_space_kept(font: &FontStyle) -> bool {
+    font.features.white_space() != zgx::text_layout::WhiteSpace::Preserve
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::text::ShapedText;
     use zgx::{rich_text::TextRun, text_layout::LineHeight};
+
+    /// `words::qualifies` looks at a feature's first byte: each tag that
+    /// keeps a text from its words is one of zgx's own, all of which begin
+    /// with `_`, and a font's feature or zgx's other tags leave it be.
+    #[test]
+    fn a_tag_that_keeps_text_from_its_words_is_one_of_zgxs_own() {
+        use zgx::text_layout::FontFeatures;
+        let with = |tag: [u8; 4]| FontStyle {
+            features: FontFeatures::default().with_feature(tag, 1),
+            ..FontStyle::default()
+        };
+        for tag in [
+            FontFeatures::HYPHENS,
+            FontFeatures::KEEP_WORDS,
+            FontFeatures::RTL,
+            FontFeatures::TEXT_TRANSFORM,
+            FontFeatures::WHITE_SPACE,
+        ] {
+            assert_eq!(tag[0], b'_', "{tag:?}");
+            assert!(!words::qualifies(&with(tag)), "{tag:?}");
+        }
+        for tag in [
+            *b"tnum",
+            *b"_xyz",
+            FontFeatures::HAN,
+            FontFeatures::BOX_SPAN,
+        ] {
+            assert!(words::qualifies(&with(tag)), "{tag:?}");
+        }
+    }
 
     fn rich(text: &str, runs: &[(usize, FontStyle, f32)]) -> RichText {
         let mut start = 0;
