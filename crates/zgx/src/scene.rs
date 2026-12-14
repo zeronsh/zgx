@@ -150,6 +150,53 @@ fn column_sized_by_children(node: &Node) -> bool {
         && style.justify == Justify::Start
         && style.align != Align::Baseline
 }
+/// Whether an absolute node of `style` is aligned across by itself
+/// (`align_self`), which `static_places` places by.
+fn self_aligned(style: &Style) -> bool {
+    style
+        .layout_options
+        .as_deref()
+        .is_some_and(|options| options.align_self.is_some())
+}
+/// Whether an absolute child without insets, aligned `across` in a parent
+/// of `justify`, lies at the parent's content box's top left
+/// (`static_place` there), in a row, a column or an overlay alike.
+#[inline]
+fn places_at_start(justify: Justify, across: Align) -> bool {
+    let along = matches!(
+        justify,
+        Justify::Start | Justify::Stretch | Justify::SpaceBetween
+    );
+    along && matches!(across, Align::Start | Align::Stretch | Align::Baseline)
+}
+/// Where an absolute child without insets lies in its parent's content
+/// box, with `free` room across and down: CSS's static position, as the
+/// sole item there, by the parent's `justify` along a row or column (down an
+/// overlay) and the child's alignment `across` it.
+#[cold]
+#[inline(never)]
+fn static_place(
+    layout: Layout,
+    justify: Justify,
+    across: Align,
+    free_w: f32,
+    free_h: f32,
+) -> (f32, f32) {
+    let along = |free: f32| match justify {
+        Justify::Center | Justify::SpaceAround | Justify::SpaceEvenly => free / 2.0,
+        Justify::End => free,
+        _ => 0.0,
+    };
+    let across = |free: f32| match across {
+        Align::Center => free / 2.0,
+        Align::End => free,
+        _ => 0.0,
+    };
+    match layout {
+        Layout::Row => (along(free_w), across(free_h)),
+        Layout::Column | Layout::Overlay => (across(free_w), along(free_h)),
+    }
+}
 /// The room `kind`'s border takes of a column's layout.
 fn column_border(kind: &NodeKind) -> Insets {
     match kind {
@@ -3869,6 +3916,10 @@ pub struct Scene {
     /// (none: 0) and what was found. Asked again of their children as each
     /// is laid out alone, frame after frame, while that layout stands.
     shrinks_of: Vec<(u32, u64, bool)>,
+    /// Whether an absolute node was given its own alignment across
+    /// (`align_self`): only then does a line's layout look through its
+    /// absolute children for one (`any_self_aligned`). Set, never cleared.
+    self_aligned: bool,
     slots: Vec<Slot>,
     free: Vec<u32>,
     /// Slots of nodes removed and not yet freed (`kill`).
@@ -4284,6 +4335,7 @@ impl Scene {
             pending_children: std::cell::Cell::new(u32::MAX),
             shrank: Default::default(),
             shrinks_of: Vec::new(),
+            self_aligned: false,
             identity: NEXT_SCENE_ID
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .expect("scene identity exhausted"),
@@ -9443,10 +9495,13 @@ impl Scene {
         mut style: Style,
     ) -> NodeId {
         self.content_revision = self.content_revision.wrapping_add(1);
-        if let Some(options) = &style.layout_options
-            && !options.is_normalized()
-        {
-            style.layout_options = Some(Arc::new((**options).normalized()));
+        if let Some(options) = &style.layout_options {
+            if style.absolute && options.align_self.is_some() {
+                self.self_aligned = true;
+            }
+            if !options.is_normalized() {
+                style.layout_options = Some(Arc::new((**options).normalized()));
+            }
         }
         // It runs as its parent does until it says otherwise (and the
         // parent must be live).
@@ -11261,6 +11316,9 @@ impl Scene {
     /// Lay `id` out by `style` (normalized) from now on: what a contents
     /// node lays out as.
     fn apply_style(&mut self, id: NodeId, style: Style) {
+        if style.absolute && self_aligned(&style) {
+            self.self_aligned = true;
+        }
         self.restyle(id, style, false);
     }
     /// Whether `id`'s size, on the axes asked about, doesn't come from what it
@@ -11342,16 +11400,20 @@ impl Scene {
         owner: NodeId,
     ) {
         if given {
-            if let Some(options) = &style.layout_options
-                && !self
+            if let Some(options) = &style.layout_options {
+                if style.absolute && options.align_self.is_some() {
+                    self.self_aligned = true;
+                }
+                if !self
                     .node(id)
                     .style
                     .layout_options
                     .as_ref()
                     .is_some_and(|old| Arc::ptr_eq(old, options))
-                && !options.is_normalized()
-            {
-                style.layout_options = Some(Arc::new((**options).normalized()));
+                    && !options.is_normalized()
+                {
+                    style.layout_options = Some(Arc::new((**options).normalized()));
+                }
             }
             let special = self.node(id).special;
             if self.contents_count > 0 && special.any() && special.laid_out() {
@@ -13191,14 +13253,76 @@ impl Scene {
         }
         self.shrank[i / 64] |= 1 << (i % 64);
     }
+    /// Whether one of `absolute` aligns itself across (`align_self`):
+    /// asked in a scene where one does (`self_aligned`).
+    #[cold]
+    #[inline(never)]
+    fn any_self_aligned(&self, absolute: &[NodeId]) -> bool {
+        absolute
+            .iter()
+            .any(|child| self_aligned(&self.tree_node(*child).style))
+    }
+    /// `placed`, the absolute children of `id` (a row, column or overlay)
+    /// laid out at its content box's top left, each moved to its static
+    /// position there (`static_place`) by the line's `justify` and its own
+    /// alignment, in `inner` room. Apart from the main loop, as
+    /// most lie where they were put (`places_at_start`).
+    #[cold]
+    #[inline(never)]
+    fn static_places(
+        &self,
+        id: NodeId,
+        (inner_w, inner_h): (f32, f32),
+        placed: &mut [ChildPlacement],
+    ) {
+        let node = self.tree_node(id);
+        let layout = match &node.kind {
+            NodeKind::Panel { layout, .. } | NodeKind::Container(layout) => *layout,
+            _ => return,
+        };
+        let style = &node.style;
+        for (child, rect, _) in placed {
+            let child_style = &self.tree_node(*child).style;
+            let across = child_style
+                .layout_options
+                .as_deref()
+                .and_then(|options| options.align_self)
+                .unwrap_or(style.align);
+            if places_at_start(style.justify, across) {
+                continue;
+            }
+            let margin = child_style.margin;
+            let (x, y) = static_place(
+                layout,
+                style.justify,
+                across,
+                inner_w - rect.width - margin.left - margin.right,
+                inner_h - rect.height - margin.top - margin.bottom,
+            );
+            rect.x += x;
+            rect.y += y;
+        }
+    }
     /// Whether a boundary that changed size changes nothing around it:
     /// absolute, and placed from its top left (no inset that its size moves
-    /// it from), it is no part of what its parent answers.
+    /// it from, nor an alignment of its parent's: `static_place`), it is no
+    /// part of what its parent answers.
     #[cold]
     #[inline(never)]
     fn placed_alone(&self, id: NodeId) -> bool {
-        let style = &self.node(id).style;
-        style.absolute && style.layout_options.is_none()
+        let node = self.node(id);
+        let style = &node.style;
+        style.absolute
+            && style.layout_options.is_none()
+            && node.parent.is_none_or(|parent| {
+                let parent = self.node(parent);
+                match parent.kind {
+                    NodeKind::Container(_) | NodeKind::Panel { .. } => {
+                        places_at_start(parent.style.justify, parent.style.align)
+                    }
+                    _ => true,
+                }
+            })
     }
     /// Mark every ancestor up to the root, ignoring boundaries. What one
     /// answered this pass, laid out alone before this boundary was found
@@ -15983,16 +16107,54 @@ impl Scene {
     }
     /// A column's, row's or overlay's absolute children (`absolute`), each
     /// laid out in its content box (`inner`, inside `padding`) at its
-    /// margins and its place added to `children`. Out of line: most
-    /// containers hold none, and their measures carry none of it. The
-    /// container (`_id`) comes along for a placement that reads its layout
-    /// or style (an alignment): read from it here, they change nothing in
-    /// a measure's hot loop (`measured`'s closure), where passing the
-    /// resolved style kept it in memory (+0.07% of script-update).
+    /// margins and its place added to `children`, then moved to its static
+    /// place there if the container's alignment or its own puts it
+    /// elsewhere (`static_places`). Out of line: most containers hold none,
+    /// and their measures carry none of it. The container (`id`) comes
+    /// along for its layout and alignment: read from it here, they change
+    /// nothing in a measure's hot loop (`measured`'s closure), where passing
+    /// the resolved style kept it in memory (+0.07% of script-update).
     #[inline(never)]
     fn place_absolute(
         &mut self,
-        _id: NodeId,
+        id: NodeId,
+        absolute: &[NodeId],
+        padding: Insets,
+        (inner_w, inner_h): (f32, f32),
+        children: &mut Vec<ChildPlacement>,
+    ) {
+        // Asked first, so that the loop is main's to the instruction,
+        // nothing of the container kept across it; the static places are
+        // a cold copy's. Asked after, it cost heavy-stream 27K and terminal
+        // 31K more.
+        let style = &self.tree_node(id).style;
+        if !places_at_start(style.justify, style.align)
+            || (self.self_aligned && self.any_self_aligned(absolute))
+        {
+            return self.place_absolute_static(id, absolute, padding, (inner_w, inner_h), children);
+        }
+        self.place_absolute_at_start(absolute, padding, (inner_w, inner_h), children);
+    }
+    /// `place_absolute` where the container's alignment or a child's own
+    /// moves them from the start (`static_places`).
+    #[cold]
+    #[inline(never)]
+    fn place_absolute_static(
+        &mut self,
+        id: NodeId,
+        absolute: &[NodeId],
+        padding: Insets,
+        (inner_w, inner_h): (f32, f32),
+        children: &mut Vec<ChildPlacement>,
+    ) {
+        self.place_absolute_at_start(absolute, padding, (inner_w, inner_h), children);
+        let from = children.len() - absolute.len();
+        self.static_places(id, (inner_w, inner_h), &mut children[from..]);
+    }
+    /// `place_absolute`'s children, each at its margins in the content box.
+    #[inline(always)]
+    fn place_absolute_at_start(
+        &mut self,
         absolute: &[NodeId],
         padding: Insets,
         (inner_w, inner_h): (f32, f32),
