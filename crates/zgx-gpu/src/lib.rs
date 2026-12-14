@@ -2471,7 +2471,7 @@ struct Shaped {
     text_options: zgx::text_layout::TextOptions,
     decorations: Vec<text::RichDecoration>,
     font: zgx::text_layout::FontStyle,
-    text: Arc<str>,
+    text: zgx::TextStr,
     size: f32,
     width: f32,
     height: f32,
@@ -6659,7 +6659,7 @@ macro_rules! text_arm {
             NodeKind::RichText { text } => Some(text.clone()),
             _ => None,
         };
-        let rich_content = rich.as_ref().map(|r| r.text_arc());
+        let rich_content = rich.as_ref().map(|r| zgx::TextStr::from(r.text_arc()));
         let (text, color, font_size) = match $kind {
             NodeKind::Text {
                 text,
@@ -12450,7 +12450,7 @@ impl GpuRenderer {
     fn shape_text<const MODE: u8, const CURVES: bool>(
         &mut self,
         item: &zgx::scene::PaintItem<'_>,
-        text: &Arc<str>,
+        text: &zgx::TextStr,
         rich: &Option<Arc<zgx::rich_text::RichText>>,
         color: zgx::scene::Color,
         font_size: f32,
@@ -26049,7 +26049,7 @@ pub type PlainGlyphs = (Vec<(CacheKey, f32, f32)>, Vec<Rect>, u64);
 pub fn plain_glyph_places(
     fonts: &mut FontSystem,
     cache: &mut prepared::TextCache,
-    text: &Arc<str>,
+    text: &zgx::TextStr,
     font_size: f32,
     font: &zgx::text_layout::FontStyle,
     wrap: f32,
@@ -28196,7 +28196,7 @@ mod atlas_glyph_errors_tests {
             text_options: Default::default(),
             decorations: Vec::new(),
             font: Default::default(),
-            text: Arc::from(""),
+            text: zgx::TextStr::empty(),
             size: 12.,
             width: 4.,
             height: 201.,

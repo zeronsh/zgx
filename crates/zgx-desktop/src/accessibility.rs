@@ -6806,7 +6806,7 @@ mod language_tests {
         let line = scene.append(
             scene.root(),
             zgx::scene::NodeKind::Text {
-                text: std::sync::Arc::from("hello"),
+                text: "hello".into(),
                 color: zgx::scene::Color(255, 255, 255, 255),
                 font_size: 14.,
             },

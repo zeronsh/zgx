@@ -11,7 +11,6 @@ use std::{
     os::unix::fs::MetadataExt,
     path::Path,
     process::Command,
-    sync::Arc,
 };
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -36,7 +35,7 @@ fn draw_in_a_child() {
         family: "DejaVu Sans".into(),
         ..Default::default()
     };
-    let text: Arc<str> = "Hamburgefonts".into();
+    let text: zgx::TextStr = "Hamburgefonts".into();
     let (places, ..) = zgx_gpu::plain_glyph_places(
         &mut fonts, &mut cache, &text, 13., &font, 10_000., 100., 1., 0.,
     )

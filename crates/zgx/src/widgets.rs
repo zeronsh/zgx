@@ -4119,12 +4119,17 @@ impl Ui {
     /// Append a line of text under `parent`, in the theme's text colour and
     /// size, which assistive technology reads as a label.
     pub fn label(&mut self, parent: NodeId, text: impl Into<String>, style: Style) -> NodeId {
-        let text = text.into();
+        self.label_text(parent, text.into().into(), style)
+    }
+    /// [`Ui::label`] of text as a node holds it.
+    #[doc(hidden)]
+    pub fn label_text(&mut self, parent: NodeId, text: crate::TextStr, style: Style) -> NodeId {
         let theme = self.theme_scope();
         let n = self.scene.borrow_mut().append(
             parent,
             NodeKind::Text {
-                text: text.as_str().into(),
+                // One text for both: its scene entry and its name.
+                text: text.clone(),
                 color: theme.color_untracked(tok::TEXT_PRIMARY),
                 font_size: theme.number_untracked(tok::FONT_SIZE_MD),
             },
@@ -4132,7 +4137,7 @@ impl Ui {
         );
         self.semantics
             .borrow_mut()
-            .set(n, SemanticNode::new(Role::Label, text));
+            .set(n, SemanticNode::of_text(Role::Label, text));
         self.storage.owned.borrow_mut().entry(n).or_default();
         n
     }
@@ -4143,8 +4148,9 @@ impl Ui {
         let a = self.semantics.clone();
         self.bind(n, move || {
             value.with(|v| {
-                scene.borrow_mut().set_text(n, v.as_str());
-                a.borrow_mut().set_label(n, v);
+                let text = crate::TextStr::from(v.as_str());
+                scene.borrow_mut().set_text_str(n, text.clone());
+                a.borrow_mut().set_label_text(n, text);
             });
         });
         n
@@ -6156,9 +6162,9 @@ impl Ui {
             found
         };
         let semantics = self.semantics.borrow();
-        let (role, label) = semantics
-            .get(focused)
-            .map_or((None, String::new()), |s| (Some(s.role), s.label.clone()));
+        let (role, label) = semantics.get(focused).map_or((None, String::new()), |s| {
+            (Some(s.role), s.label.as_str().to_owned())
+        });
         Some(FocusTrail {
             role,
             label,
@@ -8286,7 +8292,7 @@ impl Ui {
             // Selection and policy changes retain the same immutable paint text.
             let paint_text = match s.kind(text) {
                 NodeKind::Text { text, .. } if text.as_ref() == shown_text => text.clone(),
-                _ => std::sync::Arc::from(shown_text),
+                _ => crate::TextStr::from(shown_text),
             };
             s.set_kind(
                 text,
@@ -8570,7 +8576,7 @@ impl Ui {
                                 s.append(
                                     layer,
                                     NodeKind::Text {
-                                        text: std::sync::Arc::from(""),
+                                        text: crate::TextStr::empty(),
                                         color,
                                         font_size: size,
                                     },
@@ -8612,7 +8618,7 @@ impl Ui {
                                         s.set_kind(
                                             *id,
                                             NodeKind::Text {
-                                                text: line.to_arc(),
+                                                text: line.to_arc().into(),
                                                 color,
                                                 font_size: size,
                                             },
@@ -9230,7 +9236,7 @@ impl Ui {
                 numbers.push(s.append(
                     gutter,
                     NodeKind::Text {
-                        text: std::sync::Arc::from(""),
+                        text: crate::TextStr::empty(),
                         color,
                         font_size: size,
                     },
@@ -9266,7 +9272,7 @@ impl Ui {
                     s.set_kind(
                         *id,
                         NodeKind::Text {
-                            text: std::sync::Arc::from(label),
+                            text: crate::TextStr::from(label),
                             color,
                             font_size: size,
                         },
@@ -11753,7 +11759,7 @@ fn paint_line_marks(
                 s.set_kind(
                     id,
                     NodeKind::Text {
-                        text: label.clone(),
+                        text: label.clone().into(),
                         color: *label_color,
                         font_size: *label_size,
                     },
@@ -11967,7 +11973,7 @@ fn place_lines_in_room(
             s.append(
                 parent,
                 NodeKind::Text {
-                    text: std::sync::Arc::from(""),
+                    text: crate::TextStr::empty(),
                     color,
                     font_size: size,
                 },
@@ -12004,7 +12010,7 @@ fn place_lines_in_room(
                     s.set_kind(
                         *id,
                         NodeKind::Text {
-                            text: line.to_arc(),
+                            text: line.to_arc().into(),
                             color,
                             font_size: size,
                         },
