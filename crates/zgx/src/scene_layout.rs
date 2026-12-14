@@ -28,6 +28,10 @@ pub(super) struct AdvancedLayoutCache {
     /// Whether a child was mapped with a size from what it holds
     /// (`min-content` and the like): what the container measures first.
     content_sized: bool,
+    /// Whether a child may be placed absolutely as tall as what it holds
+    /// (`content_height_absolute`): set as one is mapped, cleared as
+    /// placing finds none. Without one, placing reads no child's position.
+    absolute_content: bool,
 }
 /// What a child's leaf style was mapped from: its style and the style of
 /// the node it lays out as (`laid_out_as`), each by node and count of
@@ -57,6 +61,7 @@ impl AdvancedLayoutCache {
             order: Vec::new(),
             bases: (None, None),
             content_sized: false,
+            absolute_content: false,
         }
     }
 }
@@ -1017,6 +1022,7 @@ impl Scene {
                     // Mapped from the same styles: the leaf's style as it is.
                     if *last != stamp {
                         *last = stamp;
+                        cache.absolute_content |= self.content_height_absolute(*child);
                         let mapped = map(self);
                         if cache.tree.style(key).expect("retained style") != &mapped {
                             cache
@@ -1033,6 +1039,7 @@ impl Scene {
                     }
                     key
                 } else {
+                    cache.absolute_content |= self.content_height_absolute(*child);
                     let key = cache
                         .tree
                         .new_leaf_with_context(map(self), *child)
@@ -1263,8 +1270,7 @@ impl Scene {
                 percent_width: Some(percent.0),
                 percent_height: Some(percent.1),
                 force_width: Some(child_layout.size.width),
-                force_height: (!self.content_height_absolute(child))
-                    .then_some(child_layout.size.height),
+                force_height: Some(child_layout.size.height),
             };
             if self
                 .node(child)
@@ -1289,6 +1295,10 @@ impl Scene {
             )
         };
         let positions = match grid {
+            _ if cache.absolute_content => {
+                let inner = (inner_width, inner_height);
+                self.place_absolute_content(&mut cache, grid, ids, &children, inner)
+            }
             // A grid item's percentages count from its area, as taffy
             // placed it in it.
             true => ids
@@ -1313,13 +1323,75 @@ impl Scene {
         self.node_mut(id).advanced_layout = Some(cache);
         size
     }
+    /// The children `ids` (taffy's `children`) measured where taffy placed
+    /// them, as `measure_advanced` places them, but an absolute box as tall
+    /// as what it holds is not forced to that height
+    /// (`content_height_absolute`). That height, which taffy gives back as
+    /// its size, is no definite height (CSS): a percentage height in it is
+    /// its content's, as Chrome lays it out. Apart, out of line: placing
+    /// every other container's children reads no child's position.
+    #[cold]
+    #[inline(never)]
+    fn place_absolute_content(
+        &mut self,
+        cache: &mut AdvancedLayoutCache,
+        grid: bool,
+        ids: Vec<NodeId>,
+        children: &[t::NodeId],
+        inner: (f32, f32),
+    ) -> Vec<(NodeId, Rect, Constraints)> {
+        let mut any = false;
+        let positions = ids
+            .into_iter()
+            .zip(children)
+            .map(|(child, &key)| {
+                let (child_layout, percent) = match grid {
+                    true => {
+                        let (layout, area) = cache.tree.layout_in_grid(key);
+                        (*layout, (area.width, area.height))
+                    }
+                    false => (*cache.tree.layout(key).expect("computed child"), inner),
+                };
+                let content = self.content_height_absolute(child);
+                any |= content;
+                let child_constraints = Constraints {
+                    width: Some(child_layout.size.width),
+                    height: Some(child_layout.size.height),
+                    percent_width: Some(percent.0),
+                    percent_height: Some(percent.1),
+                    force_width: Some(child_layout.size.width),
+                    force_height: (!content).then_some(child_layout.size.height),
+                };
+                if self
+                    .node(child)
+                    .style
+                    .layout_options
+                    .as_deref()
+                    .is_some_and(|options| options.display == Some(ViewDisplay::None))
+                {
+                    self.measure_hidden(child, child_constraints);
+                } else {
+                    self.measure(child, child_constraints);
+                }
+                (
+                    child,
+                    Rect::new(
+                        child_layout.location.x,
+                        child_layout.location.y,
+                        child_layout.size.width,
+                        child_layout.size.height,
+                    ),
+                    child_constraints,
+                )
+            })
+            .collect();
+        cache.absolute_content = any;
+        positions
+    }
     /// Whether `id` is placed absolutely with the height of what it holds:
     /// none of its own, from an aspect ratio, or between a top and a bottom
-    /// inset. That height,
-    /// which taffy gives back as its size, is no definite height (CSS): a
-    /// percentage height in it is its content's, as Chrome lays it out, so
-    /// it is not forced on it.
-    #[inline]
+    /// inset (`place_absolute_content`).
+    #[inline(never)]
     fn content_height_absolute(&self, id: NodeId) -> bool {
         let style = &self.node(id).style;
         style.absolute
