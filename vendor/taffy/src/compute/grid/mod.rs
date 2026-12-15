@@ -359,8 +359,11 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     rerun_column_sizing = parent_width_indefinite && has_percentage_column;
 
     if !rerun_column_sizing {
+        // Every item's contributions refreshed (zgx): `any` stopped at the
+        // first that changed, and the rest sized the tracks again from
+        // their first, stale ones.
         let min_content_contribution_changed =
-            items.iter_mut().filter(|item| item.crosses_intrinsic_column).any(|item| {
+            items.iter_mut().filter(|item| item.crosses_intrinsic_column).fold(false, |changed, item| {
                 let available_space = item.available_space(
                     AbstractAxis::Inline,
                     &rows,
@@ -377,7 +380,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
                 item.max_content_contribution_cache.width = None;
                 item.minimum_contribution_cache.width = None;
 
-                has_changed
+                changed | has_changed
             });
         rerun_column_sizing = min_content_contribution_changed;
     } else {
@@ -419,8 +422,9 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
         rerun_row_sizing = parent_height_indefinite && has_percentage_row;
 
         if !rerun_row_sizing {
+            // Every item's refreshed, as the columns' (zgx).
             let min_content_contribution_changed =
-                items.iter_mut().filter(|item| item.crosses_intrinsic_column).any(|item| {
+                items.iter_mut().filter(|item| item.crosses_intrinsic_column).fold(false, |changed, item| {
                     let available_space = item.available_space(
                         AbstractAxis::Block,
                         &columns,
@@ -437,7 +441,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
                     item.max_content_contribution_cache.height = None;
                     item.minimum_contribution_cache.height = None;
 
-                    has_changed
+                    changed | has_changed
                 });
             rerun_row_sizing = min_content_contribution_changed;
         } else {
