@@ -73,8 +73,9 @@ kerning pairs and mark anchors work their deltas out again the same way.
     rest of its position's spare byte, in 128ths of a unit
     (`GlyphPosition::zgx_delta_fraction`, hidden). HarfBuzz scales the
     unrounded delta, and at Chrome's scale SF's kerning pairs, which vary
-    with its optical size, keep it (-46.36 units for "24" at 24 px):
-    zgx-cosmic-text adds it on macOS. Every whole unit is as before.
+    with its optical size, keep it (-46.36 units for "24" at 24 px), as
+    do Geist's between its masters: zgx-cosmic-text adds it. Every whole
+    unit is as before.
 
 A shaper's instance is fixed for its life, so a glyph's advance and a delta
 set's delta are too, and so is its point size: no cache changes a glyph, offset or advance.

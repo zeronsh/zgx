@@ -233,6 +233,21 @@ fn guess_script(buffer: &mut harfrust::UnicodeBuffer, run: &str) {
     }
 }
 
+/// zgx: each glyph of a run of a variable instance (`glyphs`, shaped as
+/// `buffer`) advanced by its kerning's fraction of a unit, which harfrust
+/// rounded off (`GlyphPosition::zgx_delta_fraction`): a pass of its own,
+/// out of line and asked for from what the glyph loop keeps anyway, so a run
+/// of a face without variations pays nothing for it (cold: the glyph loop's
+/// registers stay as they were without it).
+#[cold]
+#[inline(never)]
+fn add_delta_fractions(glyphs: &mut [ShapeGlyph], buffer: &harfrust::GlyphBuffer, font: &Font) {
+    let font_scale = font.metrics().units_per_em as f32;
+    for (glyph, pos) in glyphs.iter_mut().zip(buffer.glyph_positions()) {
+        glyph.x_advance += pos.zgx_delta_fraction() / font_scale;
+    }
+}
+
 fn shape_fallback(
     scratch: &mut ShapeBuffer,
     glyphs: &mut Vec<ShapeGlyph>,
@@ -331,10 +346,6 @@ fn shape_fallback(
     } else {
         0.0
     };
-    // zgx: and a variable instance's kerning as HarfBuzz gives it at
-    // Chrome's font scale there: its variation's delta not rounded to a
-    // whole unit either (`zgx_delta_fraction`; SF's pairs from 18 px).
-    let deltas = cfg!(target_os = "macos") && !shaper.coords().is_empty();
     let glyph_infos = glyph_buffer.glyph_infos();
     let glyph_positions = glyph_buffer.glyph_positions();
 
@@ -374,9 +385,6 @@ fn shape_fallback(
         if tracking != 0.0 && pos.zgx_tracked() {
             x_advance += tracking;
         }
-        if deltas {
-            x_advance += pos.zgx_delta_fraction() / font_scale;
-        }
         let y_advance = pos.y_advance as f32 / font_scale;
         let x_offset = pos.x_offset as f32 / font_scale;
         let y_offset = pos.y_offset as f32 / font_scale;
@@ -405,6 +413,14 @@ fn shape_fallback(
             },
             metrics_opt: attrs.metrics_opt.map(Into::into),
         });
+    }
+
+    // zgx: and a variable instance's kerning as HarfBuzz gives it at
+    // Chrome's font scale (16.16 pixels) on every platform: its variation's
+    // delta not rounded to a whole unit (`add_delta_fractions`; SF's pairs
+    // from 18 px, Geist's at weights between its masters).
+    if !font.shaper().coords().is_empty() {
+        add_delta_fractions(&mut glyphs[glyph_start..], &glyph_buffer, font);
     }
 
     // Adjust end of glyphs

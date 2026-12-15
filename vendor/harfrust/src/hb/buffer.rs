@@ -175,7 +175,7 @@ impl GlyphPosition {
     /// deltas of GPOS values added to this glyph's advance were rounded
     /// off by (`OtTables::delta_fixed`): kept where HarfBuzz is at Chrome's
     /// font scale, as a kerning pair of a variable instance (SF's at 18 px
-    /// and up) is. 0 for a glyph no delta moved.
+    /// and up, Geist's between its masters) is. 0 for a glyph no delta moved.
     #[doc(hidden)]
     #[inline]
     pub fn zgx_delta_fraction(&self) -> f32 {
