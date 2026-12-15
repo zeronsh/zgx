@@ -359,15 +359,18 @@ mod tests {
         };
         for (i, (s, d)) in solid.chunks(4).zip(dithered.chunks(4)).enumerate() {
             let (x, y) = (i % 48, i / 48);
-            // The hairline (from row 38) a level apart at most: tiny-skia
-            // scales its paint by its width before its coverage, rounding
-            // twice, where its coverage drawn opaque holds both at once.
-            match y < 38 {
+            // Two levels apart at most, premultiplied: the host's coverage
+            // (zgx-aaa) blends a solid paint by hand, where the dither
+            // blends as tiny-skia's pipeline does, each rounding its own
+            // way, a level either side of the exact colour where coverage
+            // in part meets a translucent paint (and tiny-skia scales a
+            // hairline's paint by its width before its coverage).
+            match s[3] == 0 {
                 true => assert_eq!(s, d, "at ({x}, {y})"),
                 false => {
                     let (s, d) = (premultiplied(s), premultiplied(d));
                     let apart = s.iter().zip(&d).map(|(s, d)| s.abs_diff(*d)).max();
-                    assert!(apart <= Some(1), "at ({x}, {y}): {s:?}, dithered {d:?}");
+                    assert!(apart <= Some(2), "at ({x}, {y}): {s:?}, dithered {d:?}");
                 }
             }
         }
