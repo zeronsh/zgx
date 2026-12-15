@@ -315,10 +315,10 @@ foreign lib {
 	zgx_ref_count :: proc(ref: rawptr) -> u32 ---
 	zgx_ref_bounds :: proc(ref: rawptr, out: ^[4]f32) -> bool ---
 	zgx_ref_hold_out :: proc(ref: rawptr) -> bool ---
-	zgx_ref_focus :: proc(ref: rawptr) -> bool ---
+	zgx_ref_focus :: proc(ref: rawptr, scroll: bool) -> bool ---
 	zgx_ref_blur :: proc(ref: rawptr) ---
 	zgx_ref_select_all :: proc(ref: rawptr) -> bool ---
-	zgx_ref_scroll_into_view :: proc(ref: rawptr, block: u32, across: u32) -> bool ---
+	zgx_ref_scroll_into_view :: proc(ref: rawptr, block: u32, across: u32, animate: i32) -> bool ---
 	zgx_ref_scroll_to_row :: proc(ref: rawptr, index: u64, align: u32) -> bool ---
 	zgx_ref_lock_pointer :: proc(ref: rawptr) -> bool ---
 	zgx_ref_unlock_pointer :: proc(ref: rawptr) ---
@@ -621,6 +621,8 @@ foreign lib {
 	zgx_eased :: proc(tag: u8, state: rawptr, spec: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_animate :: proc(targets: [^]u8, len: uint, params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_anime_set :: proc(targets: [^]u8, len: uint, props: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_animate_states :: proc(states: [^]Raw_Anime_State, count: uint, fields: bool, params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_anime_set_states :: proc(states: [^]Raw_Anime_State, count: uint, fields: bool, props: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_animation_do :: proc(animation: rawptr, op: u32, arg: f64) -> f64 ---
 	zgx_animation_then :: proc(animation: rawptr, f: Raw_Anime_Clip_Fn, data, user: rawptr) ---
 	zgx_animation_release :: proc(animation: rawptr) ---
@@ -637,6 +639,7 @@ foreign lib {
 	zgx_anime_timeline :: proc(params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_anime_timer :: proc(params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_timeline_add :: proc(timeline: rawptr, targets: [^]u8, len: uint, params: rawptr, at: ^Raw_Anime_Value, set: bool, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_timeline_add_states :: proc(timeline: rawptr, states: [^]Raw_Anime_State, count: uint, fields: bool, params: rawptr, at: ^Raw_Anime_Value, set: bool, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_timeline_call :: proc(timeline: rawptr, f: Raw_Anime_Clip_Fn, data, user: rawptr, at: ^Raw_Anime_Value) -> bool ---
 	zgx_timeline_label :: proc(timeline: rawptr, name: [^]u8, len: uint, at: ^Raw_Anime_Value) -> bool ---
 	zgx_timeline_sync :: proc(timeline, animation: rawptr, at: ^Raw_Anime_Value) -> bool ---
