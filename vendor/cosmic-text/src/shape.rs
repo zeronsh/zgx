@@ -234,12 +234,14 @@ fn guess_script(buffer: &mut harfrust::UnicodeBuffer, run: &str) {
 }
 
 /// zgx: each glyph of a run of a variable instance (`glyphs`, shaped as
-/// `positions`) advanced by its kerning's fraction of a unit, which harfrust
+/// `buffer`) advanced by its kerning's fraction of a unit, which harfrust
 /// rounded off (`GlyphPosition::zgx_delta_fraction`): a pass of its own,
-/// out of line, so a run of a face without variations pays nothing for it.
+/// out of line and asked for from what the glyph loop keeps anyway, so a run
+/// of a face without variations pays nothing for it.
 #[inline(never)]
-fn add_delta_fractions(glyphs: &mut [ShapeGlyph], positions: &[harfrust::GlyphPosition], font_scale: f32) {
-    for (glyph, pos) in glyphs.iter_mut().zip(positions) {
+fn add_delta_fractions(glyphs: &mut [ShapeGlyph], buffer: &harfrust::GlyphBuffer, font: &Font) {
+    let font_scale = font.metrics().units_per_em as f32;
+    for (glyph, pos) in glyphs.iter_mut().zip(buffer.glyph_positions()) {
         glyph.x_advance += pos.zgx_delta_fraction() / font_scale;
     }
 }
@@ -342,11 +344,6 @@ fn shape_fallback(
     } else {
         0.0
     };
-    // zgx: and a variable instance's kerning as HarfBuzz gives it at
-    // Chrome's font scale (16.16 pixels) on every platform: its variation's
-    // delta not rounded to a whole unit (`add_delta_fractions`; SF's pairs
-    // from 18 px, Geist's at weights between its masters).
-    let deltas = !shaper.coords().is_empty();
     let glyph_infos = glyph_buffer.glyph_infos();
     let glyph_positions = glyph_buffer.glyph_positions();
 
@@ -404,8 +401,12 @@ fn shape_fallback(
         });
     }
 
-    if deltas {
-        add_delta_fractions(&mut glyphs[glyph_start..], glyph_positions, font_scale);
+    // zgx: and a variable instance's kerning as HarfBuzz gives it at
+    // Chrome's font scale (16.16 pixels) on every platform: its variation's
+    // delta not rounded to a whole unit (`add_delta_fractions`; SF's pairs
+    // from 18 px, Geist's at weights between its masters).
+    if !font.shaper().coords().is_empty() {
+        add_delta_fractions(&mut glyphs[glyph_start..], &glyph_buffer, font);
     }
 
     // Adjust end of glyphs
