@@ -91,6 +91,38 @@ fn a_truncated_label_shrinks_past_its_longest_word() {
     }
 }
 
+/// Two lines of `a b WORD`, the last ending in an ellipsis if cut.
+fn clamp2() -> View {
+    text(format!("a b {WORD}"))
+        .text_wrap(true)
+        .line_clamp(2)
+        .text_overflow(zgx::text_layout::TextOverflow::Ellipsis)
+}
+
+#[test]
+fn cut_text_needs_what_css_measures() {
+    // An ellipsis is drawn, not measured: as on the web, a truncated
+    // label too narrow for its line needs the whole line.
+    let word = word_width();
+    let line = children(row().child(text(WORD).text_wrap(false)))[0].height;
+    let narrow = children(column().w(40.).items_start().child(text(WORD).truncate()));
+    assert!((narrow[0].width - word).abs() < 0.01, "{narrow:?}");
+    assert!((narrow[0].height - line).abs() < 0.01, "{narrow:?}");
+    // A clamp's min-content is its longest word, one past its clamp too,
+    // and its clamp's lines tall: what a box holding it needs, squeezed.
+    let clamped = children(row().w(0.).child(div().child(clamp2())));
+    assert!((clamped[0].width - word).abs() < 0.01, "{clamped:?}");
+    assert!((clamped[0].height - 2. * line).abs() < 0.01, "{clamped:?}");
+    // Squeezed in a row it clips, as CSS's `overflow: hidden`: it gives
+    // way entirely, still its clamp's lines tall.
+    let squeezed = children(row().w(0.).child(clamp2()));
+    assert_eq!(squeezed[0].width, 0., "{squeezed:?}");
+    assert!(
+        (squeezed[0].height - 2. * line).abs() < 0.01,
+        "{squeezed:?}"
+    );
+}
+
 #[test]
 fn a_truncated_label_shrinks_in_rows_and_grids_taffy_lays_out() {
     // A gap lays the row out with taffy: the label still gives way.
