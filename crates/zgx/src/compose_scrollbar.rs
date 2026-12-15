@@ -1065,6 +1065,18 @@ fn ground_thumb(kind: &NodeKind) -> Option<[Color; 2]> {
     let knob = if lightness <= 255 { 255 } else { 0 };
     Some([Color(knob, knob, knob, 128), Color(knob, knob, knob, 166)])
 }
+/// `color` seen over a ground that wants a `knob` thumb (`ground_thumb`:
+/// 255 light, 0 dark): as it is where it already is light (or dark) as
+/// asked, else that knob at its own alpha.
+fn against_ground(color: Color, knob: u8) -> Color {
+    let Color(r, g, b, a) = color;
+    let light = u16::from(r.max(g).max(b)) + u16::from(r.min(g).min(b)) > 255;
+    if light == (knob == 255) {
+        color
+    } else {
+        Color(knob, knob, knob, a)
+    }
+}
 /// A rounded thumb of `color`, `thickness` across.
 fn thumb_kind(color: Color, thickness: f32, radius: f32) -> NodeKind {
     NodeKind::Quad(QuadStyle {
@@ -1707,6 +1719,17 @@ pub(crate) fn mount(
             _ => None,
         };
         let thumb_color = ground.map_or(thumb_color, |[rest, _]| rest);
+        // Another look's thumb, the system's (the text at some alpha), over
+        // a ground of its view's own as dark as it (or as light): light over
+        // a dark ground, dark over a light one, at its own alpha.
+        let thumb_color = match (overlay_mode && !look.ground && palette.is_none())
+            .then(|| ground_thumb(scene.kind(owner)))
+        {
+            Some(Some([Color(knob, ..), _])) if theme.is_platform(tok::SCROLLBAR_THUMB) => {
+                against_ground(thumb_color, knob)
+            }
+            _ => thumb_color,
+        };
         let thumb_color = palette.map_or(thumb_color, |[rest, _, _]| rest);
         let color = if let Some([rest, on, _]) = palette {
             // Chrome's: darker under the pointer or dragged, focused or not.
