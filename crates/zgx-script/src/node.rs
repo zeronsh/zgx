@@ -3251,8 +3251,7 @@ fn direct_kind(node: &Node) -> Option<u8> {
         Kind::Div => crate::direct::DIV,
         Kind::Button => crate::direct::BUTTON,
         Kind::Text(_) => crate::direct::TEXT,
-        // Tinted, an icon reads its theme (`needs_context`).
-        Kind::Svg { .. } if !node.props.iter().any(|(p, _)| *p == Prop::Tint) => crate::direct::SVG,
+        Kind::Svg { .. } if untinted(node) => crate::direct::SVG,
         _ => return None,
     };
     let plain = node.id.is_none()
@@ -3406,11 +3405,7 @@ fn direct_element(
             arena.texts.push(text);
             arena.texts.len() as u32 - 1
         }
-        Kind::Svg { label, src } => {
-            arena.svgs.push((label, src));
-            arena.branched = true;
-            arena.svgs.len() as u32 - 1
-        }
+        svg @ Kind::Svg { .. } => direct_svg_in(arena, svg),
         _ => NONE,
     };
     arena.nodes.push(Made {
@@ -3427,6 +3422,24 @@ fn direct_element(
     arena.lent = std::mem::take(&mut node.props);
     crate::direct::pushed(arena)
         .ok_or_else(|| mlua::Error::runtime("a list's row has more than 16 million elements"))
+}
+/// An icon untinted: tinted, it reads its theme (`needs_context`), which
+/// an arena element does not. Out of line: most elements are no icons.
+#[cold]
+#[inline(never)]
+fn untinted(node: &Node) -> bool {
+    !node.props.iter().any(|(p, _)| *p == Prop::Tint)
+}
+/// An icon's label and source in the arena (`direct_element`), out of line.
+#[cold]
+#[inline(never)]
+fn direct_svg_in(arena: &mut crate::direct::Arena, svg: Kind) -> u32 {
+    let Kind::Svg { label, src } = svg else {
+        unreachable!("an icon")
+    };
+    arena.svgs.push((label, src));
+    arena.branched = true;
+    arena.svgs.len() as u32 - 1
 }
 /// A show's or switch's branch in the row being built's arena: one of its
 /// elements, or the node `expect_branch` makes of anything else.

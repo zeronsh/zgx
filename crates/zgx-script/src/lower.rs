@@ -4846,27 +4846,24 @@ pub(crate) fn direct_into(
     zgx::deep(depth, || direct_element(arena, shared, at, vm, low, out));
     low.depth.set(depth);
 }
-fn direct_element(
+/// An arena element that is an icon, a show or a switch, as `kind_view`
+/// lowers its node (a show's or switch's branch built as it shows). Out of
+/// line: most rows' elements are containers and texts.
+#[cold]
+#[inline(never)]
+fn direct_rare(
     arena: &crate::direct::Arena,
     shared: &crate::direct::Shared,
-    at: u32,
+    made: crate::direct::Made,
     vm: &Rc<Vm>,
     low: &Rc<Lowering>,
-    out: &mut MaybeUninit<View>,
-) {
-    use crate::direct::{BUTTON, COLUMN, DIV, EMBED, NONE, ROW, SHOW, SVG, SWITCH};
-    let made = arena.nodes[at as usize];
-    let view = out.write(match made.kind {
-        COLUMN => column(),
-        ROW => row(),
-        DIV => div(),
-        BUTTON => button(),
+) -> View {
+    use crate::direct::{NONE, SHOW, SVG};
+    match made.kind {
         SVG => {
             let (label, src) = &arena.svgs[made.text as usize];
             svg_view(label, src, None, None, vm, low)
         }
-        // As `kind_view` lowers a show's node and a switch's: the branch
-        // shown built as it shows.
         SHOW => {
             let (when, then, otherwise) = &arena.shows[made.text as usize];
             let (when_vm, vm) = (vm.clone(), vm.clone());
@@ -4884,7 +4881,7 @@ fn direct_element(
             )
             .contents()
         }
-        SWITCH => {
+        _ => {
             let (value, start, count, default) = &arena.switches[made.text as usize];
             let (value_vm, vm) = (vm.clone(), vm.clone());
             let cases: Vec<(Value, u32)> =
@@ -4906,6 +4903,24 @@ fn direct_element(
             )
             .contents()
         }
+    }
+}
+fn direct_element(
+    arena: &crate::direct::Arena,
+    shared: &crate::direct::Shared,
+    at: u32,
+    vm: &Rc<Vm>,
+    low: &Rc<Lowering>,
+    out: &mut MaybeUninit<View>,
+) {
+    use crate::direct::{BUTTON, COLUMN, DIV, EMBED, NONE, ROW, SHOW, SVG, SWITCH};
+    let made = arena.nodes[at as usize];
+    let view = out.write(match made.kind {
+        COLUMN => column(),
+        ROW => row(),
+        DIV => div(),
+        BUTTON => button(),
+        SVG | SHOW | SWITCH => direct_rare(arena, shared, made, vm, low),
         _ => lower_text(&arena.texts[made.text as usize], vm),
     });
     let range = |at: u32, len: u32| at as usize..(at + len) as usize;
