@@ -992,7 +992,7 @@ fn an_outer_shadow_paints_only_outside_its_box() {
 /// there drew up to 9 levels too dark beside the circle.
 #[test]
 fn a_big_box_shadow_is_its_rounded_box_blurred() {
-    use zgx_gpu::decoration::{shadow_tile, shadow_tile_side, shadow_tile_small, shadow_tiled};
+    use zgx_gpu::decoration::{shadow_tile_for, shadow_tile_side, shadow_tile_small, shadow_tiled};
     let (w, h) = (260usize, 190usize);
     let big = Rect::new(50., 40., 160., 110.);
     for (core, sigma, corners) in [
@@ -1058,7 +1058,7 @@ fn a_big_box_shadow_is_its_rounded_box_blurred() {
             let side = shadow_tile_side(corners, sigma, core.width, core.height).expect("a tile");
             let small = shadow_tile_small(corners, sigma, core.width, core.height);
             assert_eq!(small, core != big);
-            let tile = shadow_tile(corners, sigma, side, small);
+            let tile = shadow_tile_for(corners, sigma, side, core.width, core.height);
             let mut worst_erfc = 0f32;
             // Device pixels round each corner and along each side, outside
             // the box.
