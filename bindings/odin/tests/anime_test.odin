@@ -79,6 +79,49 @@ an_animation_moves_what_it_names :: proc(t: ^testing.T) {
 }
 
 // Each interface a thread shows animates, the first's engine gone with it.
+// A number state animates as a Luau state does (its number, whatever the
+// property is named), and named states as a Luau table's fields.
+@(test)
+an_animation_moves_states_and_fields :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	count, x, y := ui.state_num(0), ui.state_num(10), ui.state_num(0)
+	ui.mount(h, ui.text({"x"}))
+	a := ui.animate(count, {{"value", 100}}, {duration = 200, ease = "linear"})
+	b := ui.animate(ui.Anime_Fields{{"x", x}, {"y", y}}, {{"x", 50}, {"y", -20}}, {duration = 200, ease = "linear"})
+	testing.expect(t, a != nil && b != nil)
+	defer {ui.release_animation(a); ui.release_animation(b)}
+	ui.wait(h, 100)
+	testing.expectf(t, ui.get(count) > 25 && ui.get(count) < 75, "half way, got %v", ui.get(count))
+	ui.wait(h, 200)
+	testing.expect_value(t, ui.get(count), 100)
+	testing.expect_value(t, ui.get(x), 50)
+	testing.expect_value(t, ui.get(y), -20)
+	// Set now, by name.
+	testing.expect(t, ui.set_now(ui.Anime_Fields{{"x", x}}, {{"x", 7}}))
+	testing.expect_value(t, ui.get(x), 7)
+	testing.expect(t, ui.set_now(count, {{"n", 3}}))
+	testing.expect_value(t, ui.get(count), 3)
+	// In a timeline: the state, then a field after it.
+	tl := ui.timeline(defaults = ui.Animate{duration = 100, ease = "linear"})
+	defer ui.release_animation(tl)
+	testing.expect(t, ui.timeline_add(tl, count, {{"value", 13}}))
+	testing.expect(t, ui.timeline_add(tl, ui.Anime_Fields{{"y", y}}, {{"y", 0}}))
+	testing.expect_value(t, ui.animation_duration(tl), 200)
+	ui.wait(h, 300)
+	testing.expect_value(t, ui.get(count), 13)
+	testing.expect_value(t, ui.get(y), 0)
+	// A second animation of the same state takes it from the first, as a
+	// Luau state's does.
+	slow := ui.animate(count, {{"value", 1000}}, {duration = 1000, ease = "linear"})
+	defer ui.release_animation(slow)
+	ui.wait(h, 200)
+	fast := ui.animate(count, {{"value", -50}}, {duration = 100, ease = "linear"})
+	defer ui.release_animation(fast)
+	ui.wait(h, 400)
+	testing.expect_value(t, ui.get(count), -50)
+}
+
 @(test)
 the_next_interface_animates_too :: proc(t: ^testing.T) {
 	for want in ([2]f64{120, 140}) {
@@ -506,4 +549,78 @@ animes_utils_and_eases_are_odins :: proc(t: ^testing.T) {
 		ui.release_animation(b)
 		ui.set_now("#box", {{"width", 40}})
 	}
+}
+
+// What one card's animations heard: their `data`, as `context.user_ptr`.
+Card_Heard :: struct {
+	began, completed, then, called, landed: int,
+}
+card_of :: proc() -> ^Card_Heard {return cast(^Card_Heard)context.user_ptr}
+card_began :: proc(_: ui.Animation) {card_of().began += 1}
+card_completed :: proc(_: ui.Animation) {card_of().completed += 1}
+card_then :: proc(_: ui.Animation) {card_of().then += 1}
+card_called :: proc(_: ui.Animation) {card_of().called += 1}
+card_landed :: proc() {card_of().landed += 1}
+
+// Cards sharing one set of handlers each hear their own data: an
+// animation's handlers, what follows it, a timeline's call and a spring's
+// landing.
+@(test)
+animation_handlers_run_with_their_data :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.column({ui.id("left"), ui.w(40), ui.h(20)}),
+		ui.column({ui.id("right"), ui.w(40), ui.h(20)}),
+	}))
+	left, right: Card_Heard
+	a := ui.animate("#left", {{"width", 80}}, {duration = 100, on_begin = card_began, on_complete = card_completed, data = &left})
+	b := ui.animate("#right", {{"width", 80}}, {duration = 200, on_complete = card_completed, data = &right})
+	ui.animation_then(b, card_then, &right)
+	tl := ui.timeline()
+	testing.expect(t, ui.timeline_call(tl, card_called, data = &left))
+	page := ui.state(0.0)
+	run := ui.spring_to(page, 1, {response = 100}, card_landed, &right)
+	ui.wait(h, 2000)
+	testing.expect_value(t, left, Card_Heard{began = 1, completed = 1, called = 1})
+	testing.expect_value(t, right, Card_Heard{completed = 1, then = 1, landed = 1})
+	ui.spring_stop(run)
+	ui.release_animation(a)
+	ui.release_animation(b)
+	ui.release_animation(tl)
+	// Taken by a scroll's and a drag's options too.
+	_ = ui.on_scroll(on_enter = card_called, data = &left)
+	_ = ui.Draggable_Params{on_grab = proc(_: ui.Draggable) {card_of().began += 1}, data = &left}
+}
+
+@(test)
+an_animation_moves_what_holds_a_ref :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	first, second := ui.ref(), ui.ref()
+	defer ui.release_ref(first)
+	defer ui.release_ref(second)
+	ui.mount(h, ui.column({
+		ui.column({ui.ref(first, animated = true), ui.w(40), ui.h(20), ui.text({"first card"})}),
+		ui.column({ui.ref(second, animated = true), ui.w(40), ui.h(20), ui.text({"second card"})}),
+		ui.column({ui.ref(second, animated = true), ui.w(40), ui.h(20), ui.text({"third card"})}),
+	}))
+	a := ui.animate(first, {{"width", 200}}, {duration = 100, ease = "linear"})
+	testing.expect(t, a != nil)
+	ui.wait(h, 200)
+	r, _ := ui.headless_bounds(h, "first card", 1)
+	testing.expect_value(t, r[2], 200)
+	// The others hold another ref: untouched.
+	r, _ = ui.headless_bounds(h, "second card", 1)
+	testing.expect_value(t, r[2], 40)
+	ui.release_animation(a)
+	// Every element holding it.
+	testing.expect(t, ui.set_now(second, {{"width", 64}}))
+	ui.wait(h, 1)
+	r, _ = ui.headless_bounds(h, "second card", 1)
+	testing.expect_value(t, r[2], 64)
+	r, _ = ui.headless_bounds(h, "third card", 1)
+	testing.expect_value(t, r[2], 64)
+	r, _ = ui.headless_bounds(h, "first card", 1)
+	testing.expect_value(t, r[2], 200)
 }

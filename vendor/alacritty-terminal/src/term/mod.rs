@@ -837,17 +837,16 @@ impl<T> Term<T> {
     }
 
     /// Place a picture on the active screen (moving the placement with its
-    /// picture and nonzero number, if there is one).
+    /// picture and nonzero number, if there is one). No line is damaged: the
+    /// embedder draws pictures apart from the lines' text, from `placements`.
     pub fn place(&mut self, placement: Placement) {
         self.placements.place(placement);
-        self.mark_fully_damaged();
     }
 
-    /// Keep the active screen's placements `keep` says to.
+    /// Keep the active screen's placements `keep` says to (no line damaged,
+    /// as `place`).
     pub fn retain_placements(&mut self, keep: impl FnMut(&Placement) -> bool) {
-        if self.placements.retain(keep) {
-            self.mark_fully_damaged();
-        }
+        self.placements.retain(keep);
     }
 
     /// Resize terminal to new dimensions.

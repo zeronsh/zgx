@@ -314,15 +314,35 @@ call_close :: proc "c" (data, _: rawptr) -> bool {
 // close button, `close_window(ask = true)`, the app menu's Quit), false
 // keeping it open, as while asking about unsaved work. In place of one
 // before; not ok outside a window's build (headless).
-on_close_request :: proc(handler: proc() -> bool) -> bool {
+on_close_request :: proc {on_close_request_plain, on_close_request_data}
+on_close_request_plain :: proc(handler: proc() -> bool) -> bool {
 	return zgx_window_on_close_request(call_close, rawptr(handler), nil, nil)
+}
+// With `data` (its document), handed back.
+on_close_request_data :: proc(handler: proc(data: ^$T) -> bool, data: ^T) -> bool {
+	return zgx_window_on_close_request(call_close_data, rawptr(handler), data, nil)
+}
+@(private)
+call_close_data :: proc "c" (data, user: rawptr) -> bool {
+	context = handler_context
+	return (cast(proc(_: rawptr) -> bool)data)(user)
 }
 // Called while a window's content is built: `handler` runs once as it
 // closes, before its states go (each given runs, in order). A session's
 // end on macOS closes windows without asking: save here. Not ok outside a
 // window's build (headless).
-on_window_closed :: proc(handler: proc()) -> bool {
+on_window_closed :: proc {on_window_closed_plain, on_window_closed_data}
+on_window_closed_plain :: proc(handler: proc()) -> bool {
 	return zgx_window_on_closed(call_plain, rawptr(handler), nil, nil)
+}
+// With `data` (what it saves), handed back.
+on_window_closed_data :: proc(handler: proc(data: ^$T), data: ^T) -> bool {
+	return zgx_window_on_closed(call_with_data, rawptr(handler), data, nil)
+}
+@(private)
+call_with_data :: proc "c" (data, user: rawptr) {
+	context = handler_context
+	(cast(proc(_: rawptr))data)(user)
 }
 // Reads its bounds and displays again.
 refresh_window_info :: proc(w: Window_Id = 0) {zgx_window_do(win_of(w), 4)}
@@ -779,8 +799,18 @@ call_menu_action :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
 }
 // Called with an item's action as it is chosen, in any window (the menu
 // bar, `app_menu_bar`, a standard item nothing took); nil hears none.
-on_menu_action :: proc(handler: proc(action: string)) {
+on_menu_action :: proc {on_menu_action_plain, on_menu_action_data}
+on_menu_action_plain :: proc(handler: proc(action: string)) {
 	zgx_on_menu_action(call_menu_action if handler != nil else nil, rawptr(handler), nil)
+}
+// With `data` (the app's state), handed back with each.
+on_menu_action_data :: proc(handler: proc(action: string, data: ^$T), data: ^T) {
+	zgx_on_menu_action(call_menu_action_data if handler != nil else nil, rawptr(handler), data)
+}
+@(private)
+call_menu_action_data :: proc "c" (data, user: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	(cast(proc(_: string, _: rawptr))data)(string(at[:len]), user)
 }
 // Whether the platform shows the app's menus itself (macOS).
 has_native_app_menu :: proc() -> bool {return zgx_has_native_app_menu()}
@@ -798,19 +828,32 @@ app_menu_bar :: proc(args: []Arg = nil) -> Node {return host_view("zgx.app_menu_
 //
 //	ui.command({id = "settings", title = "Settings…", key = "cmd+,", run = open_settings})
 Command :: struct {
-	id, title, menu, key: string,
-	separator, reserved:  bool,
-	run:                  proc(),
+	id, title, menu:     string,
+	// Its shortcut ("cmd+k"), or a state holding it: the menus rebind as it
+	// changes (a shortcut the person set in the app's settings).
+	key:                 union {
+		string,
+		Str,
+	},
+	separator, reserved: bool,
+	run:                 proc(),
 }
 @(private)
 Raw_App_Command :: struct {
 	id, title, menu, key: Raw_Str,
 	flags:                u32,
+	key_state:            rawptr,
 }
 // Adds `c` (in place of one with its id); not ok without an app or a
 // headless interface.
 command :: proc(c: Command) -> bool {
-	raw := Raw_App_Command{raw_str(c.id), raw_str(c.title), raw_str(c.menu), raw_str(c.key), u32(c.separator) | u32(c.reserved) << 1}
+	raw := Raw_App_Command{raw_str(c.id), raw_str(c.title), raw_str(c.menu), {}, u32(c.separator) | u32(c.reserved) << 1, nil}
+	switch k in c.key {
+	case string:
+		raw.key = raw_str(k)
+	case Str:
+		raw.key_state = rawptr(k)
+	}
 	run: proc "c" (data, user: rawptr) = call_plain if c.run != nil else nil
 	return zgx_command_add(&raw, run, rawptr(c.run), nil, nil)
 }

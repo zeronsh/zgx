@@ -43,12 +43,13 @@ Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.portal.Desktop", Gio.BusN
                  acquired, None, None)
 GLib.MainLoop().run()
 '''
-# The vertical scrollbar's thumb, in scrollbars_smoke's colours (GNOME's
-# slider, the text at 20% over the rows, or the text with focus), down the
-# middle of both GNOME's indicator (3 wide, scrolling) and its thumb where
-# scrollbars always show (8 wide).
-THUMB = ((100, 115, 131), (229, 237, 247))
-COLUMN = 209
+# The vertical scrollbar's thumb, in scrollbars_smoke's colours: GNOME's
+# indicator while scrolling (3 wide: its slider, the text at 20% over the
+# rows or over the view's padding, or the text with focus), or where
+# scrollbars always show Chrome's classic Fluent thumb (9 wide), down the
+# middle of both.
+THUMB = ((100, 115, 131), (72, 85, 100), (229, 237, 247), (159, 159, 159), (209, 209, 209))
+COLUMN = 217
 
 
 def main():
@@ -110,7 +111,7 @@ def main():
                 def thumb(stage):
                     shot = ImageGrab.grab(xdisplay=env["DISPLAY"])
                     shot.save(args.output / f"{setting}-{stage}.png")
-                    return sum(shot.getpixel((x + COLUMN, y + row))[:3] in THUMB for row in range(76, 220))
+                    return sum(shot.getpixel((x + COLUMN, y + row))[:3] in THUMB for row in range(68, 228))
 
                 # The pointer off the scrollbars, which a hovered one keeps.
                 xdo("mousemove", "--window", window, 400, 300)

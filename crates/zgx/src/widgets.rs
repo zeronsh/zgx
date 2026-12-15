@@ -296,9 +296,36 @@ struct NaturalMetrics {
     early: Cell<bool>,
     queued: Cell<bool>,
     spans: Cell<u64>,
+    /// Its line caches, made the first time it is measured: most editors
+    /// never are, and a line cache's maps are made and dropped with it.
+    caches: std::cell::OnceCell<NaturalCaches>,
+    sample: Cell<Option<EditorTextMetrics>>,
+}
+/// `NaturalMetrics`' line caches: one for its lines wrapped at the width
+/// asked, one for them unwrapped (a query doesn't evict the other's).
+struct NaturalCaches {
     wrapped: Rc<crate::editor_lines::LineCache>,
     unwrapped: Rc<crate::editor_lines::LineCache>,
-    sample: Cell<Option<EditorTextMetrics>>,
+}
+impl NaturalCaches {
+    /// Two line caches styling lines as `lines` (the editor's own) does:
+    /// with its highlighter and its lines' room, given before these were
+    /// made.
+    #[cold]
+    #[inline(never)]
+    fn new(lines: Option<&crate::editor_lines::LineCache>) -> Self {
+        let caches = Self {
+            wrapped: Rc::default(),
+            unwrapped: Rc::default(),
+        };
+        if let Some(lines) = lines {
+            for cache in [&caches.wrapped, &caches.unwrapped] {
+                cache.set_highlighter(lines.highlighter());
+                cache.set_insets(lines.insets());
+            }
+        }
+        caches
+    }
 }
 impl NaturalMetrics {
     fn new(runtime: &Runtime) -> Self {
@@ -310,8 +337,7 @@ impl NaturalMetrics {
             early: Cell::new(false),
             queued: Cell::new(false),
             spans: Cell::new(0),
-            wrapped: Rc::default(),
-            unwrapped: Rc::default(),
+            caches: std::cell::OnceCell::new(),
             sample: Cell::new(None),
         }
     }
@@ -362,8 +388,10 @@ impl NaturalMetrics {
 impl Drop for NaturalMetrics {
     fn drop(&mut self) {
         // Each line cache and its last layout hold each other.
-        self.wrapped.forget_last();
-        self.unwrapped.forget_last();
+        if let Some(caches) = self.caches.get() {
+            caches.wrapped.forget_last();
+            caches.unwrapped.forget_last();
+        }
     }
 }
 /// A mounted text editor (a `text_input` or `text_area`): its editing
@@ -1469,13 +1497,21 @@ impl EditorHandle {
         // The layouts are made with the scene and model borrowed, and their
         // lines shaped with neither: a script highlighter runs as a line is,
         // and may edit or measure this editor.
+        let caches = (self.natural.caches).get_or_init(|| {
+            NaturalCaches::new(
+                self.hint
+                    .code()
+                    .and_then(|c| c.lines.borrow().clone())
+                    .as_deref(),
+            )
+        });
         let (unwrapped, wrapped) = {
             let scene = self.scene.borrow();
             let e = self.editor.borrow();
             let mut source = e
                 .long_text()
                 .cloned()
-                .unwrap_or_else(|| self.natural.wrapped.text_of(&e.text()));
+                .unwrap_or_else(|| caches.wrapped.text_of(&e.text()));
             if let Some(preedit) = e.preedit() {
                 source.replace_range(e.selection().range(), &preedit.text);
             }
@@ -1485,7 +1521,7 @@ impl EditorHandle {
             // Separate width caches keep a query from evicting viewport shaping.
             // Both use the editor's rich/plain shapers and span highlighter.
             let unwrapped = long_layout(
-                &self.natural.unwrapped,
+                &caches.unwrapped,
                 &scene,
                 || source.clone(),
                 Some(revision),
@@ -1494,7 +1530,7 @@ impl EditorHandle {
                 &font,
             );
             let wrapped = long_layout(
-                &self.natural.wrapped,
+                &caches.wrapped,
                 &scene,
                 || source,
                 Some(revision),
@@ -1506,12 +1542,12 @@ impl EditorHandle {
         };
         let mut unwrapped_width = 0f32;
         for i in 0..unwrapped.line_count() {
-            self.natural.unwrapped.spans(&unwrapped, i);
+            caches.unwrapped.spans(&unwrapped, i);
             unwrapped_width = unwrapped_width.max(unwrapped.line(i).size().0);
         }
         let mut wrapped_height = 0.;
         for i in 0..wrapped.line_count() {
-            self.natural.wrapped.spans(&wrapped, i);
+            caches.wrapped.spans(&wrapped, i);
             wrapped.line(i);
             wrapped_height += wrapped.height(i);
         }
@@ -1600,6 +1636,16 @@ impl EditorHandle {
                 Rect::default()
             }
         })
+    }
+    /// Where the editor shows, in the window's points: its box after any
+    /// transform, unclipped (Windows' `GetScreenExt`, the view an input
+    /// method's text is in). `None` once it is gone from the scene.
+    #[doc(hidden)]
+    pub fn view_area(&self) -> Option<Rect> {
+        let scene = self.scene.borrow();
+        scene
+            .contains(self.node)
+            .then(|| scene.transformed_bounds(self.node))
     }
     /// Where bytes `range` of the text it shows (its committed text with
     /// any composition in place of the selection) are, in the window's
@@ -2006,9 +2052,12 @@ impl EditorHandle {
         if !self.multiline {
             return;
         }
-        self.hint.line_cache().set_highlighter(highlighter.clone());
-        self.natural.wrapped.set_highlighter(highlighter.clone());
-        self.natural.unwrapped.set_highlighter(highlighter);
+        if let Some(caches) = self.natural.caches.get() {
+            caches.wrapped.set_highlighter(highlighter.clone());
+            caches.unwrapped.set_highlighter(highlighter.clone());
+        }
+        // (Caches made later take it from this one: `NaturalCaches::new`.)
+        self.hint.line_cache().set_highlighter(highlighter);
         self.natural.invalidate_spans();
         self.refresh();
     }
@@ -2024,9 +2073,11 @@ impl EditorHandle {
         if insets.is_none() {
             self.release_groups();
         }
-        self.hint.line_cache().set_insets(insets.clone());
-        self.natural.wrapped.set_insets(insets.clone());
-        self.natural.unwrapped.set_insets(insets);
+        if let Some(caches) = self.natural.caches.get() {
+            caches.wrapped.set_insets(insets.clone());
+            caches.unwrapped.set_insets(insets.clone());
+        }
+        self.hint.line_cache().set_insets(insets);
         self.natural.invalidate_spans();
         self.refresh();
     }
@@ -2173,8 +2224,10 @@ impl EditorHandle {
     /// lines otherwise as they were (`rehighlight` asks for what they leave
     /// the next too).
     pub(crate) fn recolor(&self) {
-        self.natural.wrapped.recolor();
-        self.natural.unwrapped.recolor();
+        if let Some(caches) = self.natural.caches.get() {
+            caches.wrapped.recolor();
+            caches.unwrapped.recolor();
+        }
         self.natural.invalidate_spans();
         if let Some(lines) = self.hint.code().and_then(|c| c.lines.borrow().clone()) {
             lines.recolor();
@@ -2184,8 +2237,10 @@ impl EditorHandle {
     /// Ask the highlighter for the lines anew (what it gives changed: a
     /// theme's colours).
     pub fn rehighlight(&self) {
-        self.natural.wrapped.rehighlight();
-        self.natural.unwrapped.rehighlight();
+        if let Some(caches) = self.natural.caches.get() {
+            caches.wrapped.rehighlight();
+            caches.unwrapped.rehighlight();
+        }
         self.natural.invalidate_spans();
         if let Some(lines) = self.hint.code().and_then(|c| c.lines.borrow().clone()) {
             lines.rehighlight();
@@ -5314,6 +5369,22 @@ impl Ui {
         std::iter::once(hit)
             .chain(scene.ancestors(hit))
             .find_map(|node| lines.get(&node).copied())
+    }
+    /// The size (width, height, logical points) of the innermost scroll view
+    /// at (`x`, `y`): what GTK's wheel step is worked out from (a notch scrolls
+    /// pow(page, 2/3), the page its view's size that way). `None` over no
+    /// scroll view. Walked once a notch, from what is under the pointer: a
+    /// scroll view keeps nothing for it.
+    #[doc(hidden)]
+    #[cold]
+    pub fn wheel_page_at(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let scene = self.scene.borrow();
+        let hit = scene.hit_test(x, y)?;
+        let content = std::iter::once(hit)
+            .chain(scene.ancestors(hit))
+            .find(|node| scene.is_scroll_content(*node))?;
+        let viewport = scene.world_bounds(scene.parent(content)?);
+        Some((viewport.width, viewport.height))
     }
     /// A touch pan's phase, for scroll views that page: they follow a pan as a
     /// trackpad's gesture, not as a wheel's notches. Nothing else hears of it, so
@@ -9533,6 +9604,18 @@ impl Ui {
                     draw_read_only.get(),
                     &draw_semantic_revision,
                 );
+            } else if cfg!(any(target_os = "macos", windows))
+                && let Some(preedit) = e.preedit()
+                && compositions_told()
+            {
+                composing_semantics(
+                    &mut semantics,
+                    root,
+                    &e,
+                    preedit,
+                    draw_read_only.get(),
+                    &draw_semantic_revision,
+                );
             } else if draw_semantic_revision.get() == Some((e.revision(), false)) {
                 semantics.update_text_selection(
                     root,
@@ -10098,8 +10181,16 @@ impl Ui {
                     }
                     // Focus coming to it, not its window coming back.
                     let dropped = gesture.dropped.replace(false);
+                    // A single-line field reached by Tab or an assistive
+                    // technology selects its text, as AppKit's, GTK's, a
+                    // Win32 dialog's and a browser's fields do; not by a
+                    // press or a program.
+                    let navigated = !multiline
+                        && input_storage
+                            .upgrade()
+                            .is_some_and(|storage| storage.input.focus_by_navigation());
                     // Back from its window or a menu: its selection as it was.
-                    if hint.select_on_focus.get()
+                    if (hint.select_on_focus.get() || navigated)
                         && window_blurred.replace(AWAY_NOT) == AWAY_NOT
                         && !dropped
                     {
@@ -10229,7 +10320,23 @@ impl Ui {
                             };
                             (at(anchor), at(focus))
                         }
-                        false => (anchor, focus),
+                        // Where a composition is told in the text
+                        // (`composing_semantics`): offsets after it are
+                        // the committed text's less its length, and one
+                        // inside it is where it began.
+                        false => match edit.preedit() {
+                            Some(preedit) if compositions_told() => {
+                                let start = edit.selection().range().start;
+                                let end = start + preedit.text.len();
+                                let at = |told: usize| match told {
+                                    _ if told <= start => told,
+                                    _ if told >= end => told - preedit.text.len(),
+                                    _ => start,
+                                };
+                                (at(anchor), at(focus))
+                            }
+                            _ => (anchor, focus),
+                        },
                     };
                     edit.set_selection(anchor, focus);
                     position.set(TextPosition {
@@ -12491,6 +12598,65 @@ fn acts(event: &InputEvent) -> bool {
             | InputEvent::SetValue(_)
             | InputEvent::SetNumericValue(_)
     )
+}
+
+thread_local! {
+    /// Whether this thread's text inputs tell a composition in their text
+    /// (`tell_compositions`), on Windows.
+    static COMPOSITIONS_TOLD: Cell<bool> = const { Cell::new(false) };
+}
+/// Whether a text input tells assistive technology an input method's
+/// composition in its text (`composing_semantics`): always on macOS, as
+/// NSTextField's and NSTextView's value and selected range have it
+/// (VoiceOver reads the marked text from them); on Windows where its
+/// window's input methods compose through the Text Services Framework, as
+/// RichEdit's and WPF's TextBox's UI Automation value and selection have
+/// it, not through IMM32 (a Win32 edit's haven't); never on Linux, as a
+/// GtkEntry's text hasn't.
+fn compositions_told() -> bool {
+    cfg!(target_os = "macos") || (cfg!(windows) && COMPOSITIONS_TOLD.with(Cell::get))
+}
+/// Whether this thread's text inputs tell a composition in their text, on
+/// Windows (`compositions_told`): the host's, as its windows take the Text
+/// Services Framework. Elsewhere nothing changes.
+#[doc(hidden)]
+pub fn tell_compositions(on: bool) {
+    COMPOSITIONS_TOLD.with(|told| told.set(on));
+}
+
+/// A text input's semantics while an input method composes in it, where the
+/// composition is told (`compositions_told`; a text input's refresh, out of
+/// line: few frames compose): its text as it shows, the composition in place
+/// of the selection, and the selection the input method's in the
+/// composition. The text is told again once the composition ends.
+#[cold]
+#[inline(never)]
+fn composing_semantics(
+    semantics: &mut Semantics,
+    root: NodeId,
+    e: &TextEditor,
+    preedit: &crate::text_edit::Preedit,
+    read_only: bool,
+    revision: &Cell<Option<(u64, bool)>>,
+) {
+    let range = e.selection().range();
+    let (from, to) = preedit
+        .cursor
+        .unwrap_or((preedit.text.len(), preedit.text.len()));
+    let told = (range.start + from, range.start + to);
+    match e.long_text() {
+        Some(text) => {
+            let mut shown = text.clone();
+            shown.replace_range(range, &preedit.text);
+            semantics.update_long_text_input(root, &shown, told, read_only);
+        }
+        None => {
+            let mut shown = e.text().into_owned();
+            shown.replace_range(range, &preedit.text);
+            semantics.update_text_input(root, &shown, told, read_only);
+        }
+    }
+    revision.set(None);
 }
 
 /// A password's semantics (a text input's refresh, out of line: most aren't

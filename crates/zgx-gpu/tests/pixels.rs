@@ -1677,18 +1677,21 @@ fn declarative_scroll_clips_children_and_repairs_damage_without_relayout() {
             "scroll={position}, height={allocation}"
         );
         let pixel = |x: usize, y: usize| &partial[(y * 128 + x) * 4..(y * 128 + x) * 4 + 4];
-        assert_eq!(pixel(64, 4), &[16, 32, 48, 255]);
-        assert_eq!(pixel(64, allocation as usize - 4), &[16, 32, 48, 255]);
-        let row = ((offset.get() + 2.) / 20.).floor() as usize;
-        assert_eq!(
-            pixel(64, 10),
-            if row.is_multiple_of(2) {
-                &[238, 51, 34, 255]
-            } else {
-                &[34, 68, 238, 255]
+        // Its padding scrolls with its rows, as a CSS scroll container's:
+        // down `y`, the background in the padding before and after them,
+        // otherwise the row there.
+        let shown = |y: usize| {
+            let along = y as f32 + offset.get() - 8.;
+            match (0. ..160.).contains(&along) {
+                false => [16, 32, 48, 255],
+                true if ((along / 20.).floor() as usize).is_multiple_of(2) => [238, 51, 34, 255],
+                true => [34, 68, 238, 255],
             }
-        );
-        assert!(offset.get() <= (160. - (allocation - 16.)).max(0.));
+        };
+        for y in [4, 10, allocation as usize - 4] {
+            assert_eq!(pixel(64, y), &shown(y), "scroll={position}, y={y}");
+        }
+        assert!(offset.get() <= (176. - allocation).max(0.));
     }
 }
 
@@ -1798,19 +1801,22 @@ fn horizontal_scroll_clips_padding_and_repairs_compositor_damage() {
             "offset={position} width={allocation}"
         );
         let pixel = |x: usize, y: usize| &partial[(y * 176 + x) * 4..(y * 176 + x) * 4 + 4];
-        assert_eq!(pixel(4, 40), &[16, 32, 48, 255]);
-        assert_eq!(pixel(allocation as usize - 4, 40), &[16, 32, 48, 255]);
-        assert_eq!(pixel(12, 4), &[16, 32, 48, 255]);
-        let cell = ((offset.get() + 2.) / 40.).floor() as usize;
-        assert_eq!(
-            pixel(10, 40),
-            if cell.is_multiple_of(2) {
-                &[238, 51, 34, 255]
-            } else {
-                &[34, 68, 238, 255]
+        // Its padding scrolls across with its cells (CSS's): across `x`,
+        // the background in the padding before and after them, otherwise
+        // the cell there. Above them its padding stays.
+        let shown = |x: usize| {
+            let along = x as f32 + offset.get() - 8.;
+            match (0. ..320.).contains(&along) {
+                false => [16, 32, 48, 255],
+                true if ((along / 40.).floor() as usize).is_multiple_of(2) => [238, 51, 34, 255],
+                true => [34, 68, 238, 255],
             }
-        );
-        assert!(offset.get() <= 320. - (allocation - 16.));
+        };
+        for x in [4, 10, allocation as usize - 4] {
+            assert_eq!(pixel(x, 40), &shown(x), "offset={position}, x={x}");
+        }
+        assert_eq!(pixel(12, 4), &[16, 32, 48, 255]);
+        assert!(offset.get() <= 336. - allocation);
     }
 }
 
@@ -1836,22 +1842,21 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
             ),
     );
     let mut previous_extent = 0.;
-    // The platform's thumb at rest, in a track at the content's edge (120):
-    // zgx's 7 across an 11 track, 2 short of each end and at least 22 long
-    // (Chrome's on macOS), drawn whole; GNOME's 8 across a 12 track and at
-    // least 40, its ends drawn 2 in; Windows' (scrollbars always shown:
-    // Chrome's classic Fluent one) 9 across a 15 track and at least 17,
+    // The platform's thumb at rest where scrollbars always show (a `Ui`'s
+    // default), in a track at the padding box's edge (128), its padding
+    // scrolling with its content as CSS's: Chrome's classic one, 15 across.
+    // On Windows and Linux its Fluent one: 9 across, centred, at least 17,
     // between arrow buttons 18 long at each end, in Chrome's dark grey (the
-    // built-in theme is dark). Each rounded. (track, across, least, arrows,
-    // ends, inset)
-    let (track, across, least, arrows, ends, inset) = if cfg!(target_os = "linux") {
-        (12, 8, 40, 0, 0, 2)
-    } else if cfg!(windows) {
-        (15, 9, 17, 18, 0, 0)
+    // built-in theme is dark). On macOS its legacy one: 8 across, 4 from the
+    // track's inner border, at least 20 long, drawn 3 in from either end
+    // unless that leaves it under 18 (here 1), in its dark grey. (track,
+    // across, its left in the track, least, arrows, inset, colour)
+    let (track, across, side, least, arrows, inset, color) = if cfg!(target_os = "macos") {
+        (15, 8, 4, 20, 0, 1, [0x6b, 0x6b, 0x6b, 255])
     } else {
-        (11, 7, 22, 0, 2, 0)
+        (15, 9, 3, 17, 18, 0, [0x9f, 0x9f, 0x9f, 255])
     };
-    let left = 120 - track + (track - across) / 2;
+    let left = 128 - track + side;
     for (position, height, shown) in [
         (0., 400., true),
         (168., 400., true),
@@ -1872,26 +1877,21 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
         gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., 128., 96.)])
             .unwrap();
         assert_eq!(partial, gpu.readback().unwrap());
-        let accent = if cfg!(windows) {
-            [0x9f, 0x9f, 0x9f, 255]
-        } else {
-            [94, 165, 255, 255]
-        };
         // (Its arrows' carets, in the thumb's colour too, left out.)
         let visible: Vec<_> = partial
             .as_chunks::<4>()
             .0
             .iter()
             .enumerate()
-            .filter(|(_, p)| **p == accent)
+            .filter(|(_, p)| **p == color)
             .map(|(i, _)| (i % 128, i / 128))
-            .filter(|(_, row)| *row >= 8 + arrows && *row < 8 + 64 - arrows)
+            .filter(|(_, row)| *row >= arrows && *row < 80 - arrows)
             .collect();
         if shown {
-            // Along the 64 the padding leaves (less its arrows or ends),
-            // over the 336 it scrolls.
-            let along = 64 - 2 * (arrows + ends);
-            let y = 8 + arrows + ends + ((along - least) as f32 * position / 336.) as usize;
+            // Along its 80 (less its arrows), over the 336 it scrolls (its
+            // 400 and its padding's 16, less its 80).
+            let along = 80 - 2 * arrows;
+            let y = arrows + ((along - least) as f32 * position / 336.) as usize;
             assert!(
                 visible.contains(&(left + across / 2, y + least / 2)),
                 "thumb at {y}: {visible:?}"

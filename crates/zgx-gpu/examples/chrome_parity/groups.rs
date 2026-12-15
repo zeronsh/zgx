@@ -161,6 +161,12 @@ pub(super) fn scenes() -> Vec<Scene> {
             |v| v.opacity(0.5).blend(BlendMode::Difference),
             "opacity:0.5;mix-blend-mode:difference;",
         ),
+        // A difference kept on purpose: zgx applies brightness, contrast
+        // and saturate to each child as it draws, with no layer (so a
+        // button's hover brightness costs none), and a contrast past 1
+        // clamps each child's colours apart. Where the translucent blue
+        // lies over the red, Chrome's contrast of the two together is
+        // (0, 6, 255), zgx's (51, 34, 204): about 4 levels over the cell.
         (
             |v| v.css_filter(filter("contrast(3)")),
             "filter:contrast(3);",

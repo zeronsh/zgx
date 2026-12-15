@@ -48,6 +48,30 @@ controls_set_their_states :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_segmented_control_chooses_by_text :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	role := ui.state("design")
+	ui.mount(h, ui.column({
+		ui.segmented({
+			ui.label("Role"),
+			ui.value(role),
+			ui.option("eng"),
+			ui.option_label("Engineer"),
+			ui.option("design"),
+			ui.option_label("Designer"),
+			ui.option("pm"),
+		}),
+	}))
+	testing.expect(t, ui.has_text(h, "Engineer") && ui.has_text(h, "Designer") && ui.has_text(h, "pm"))
+	testing.expect_value(t, ui.get(role), "design")
+	testing.expect(t, ui.click(h, "Engineer"))
+	testing.expect_value(t, ui.get(role), "eng")
+	testing.expect(t, ui.click(h, "pm"))
+	testing.expect_value(t, ui.get(role), "pm")
+}
+
+@(test)
 a_select_shows_its_choice_and_picks_from_its_menu :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
@@ -74,6 +98,38 @@ a_select_shows_its_choice_and_picks_from_its_menu :: proc(t: ^testing.T) {
 	ui.set(fruit, "")
 	ui.wait(h, 0)
 	testing.expect(t, ui.has_text(h, "Pick one"))
+}
+
+@(test)
+a_select_chooses_by_number :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	size := ui.state(12)
+	ui.mount(h, ui.column({
+		ui.select({
+			ui.label("Size"),
+			ui.value(size),
+			ui.placeholder("Pick one"),
+			ui.option(10),
+			ui.option_label("Small"),
+			ui.option(12),
+			ui.option_label("Medium"),
+			ui.option(16),
+		}),
+	}))
+	testing.expect(t, ui.has_text(h, "Medium"))
+	testing.expect(t, ui.click(h, "Medium"))
+	testing.expect(t, ui.has_text(h, "Small") && ui.has_text(h, "16"))
+	testing.expect(t, ui.click(h, "16"))
+	testing.expect_value(t, ui.get(size), 16)
+	ui.set(size, 10)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Small"))
+	// None of its numbers: the placeholder.
+	ui.set(size, 7)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Pick one"))
+	testing.expect_value(t, ui.get(size), 7)
 }
 
 Cities :: struct {

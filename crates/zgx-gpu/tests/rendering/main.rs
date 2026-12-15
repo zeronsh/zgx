@@ -11,6 +11,8 @@ mod background_image;
 mod baseline_chrome;
 #[path = "../blend_modes.rs"]
 mod blend_modes;
+#[path = "../blur_batch_exact.rs"]
+mod blur_batch_exact;
 #[path = "../border_seam.rs"]
 mod border_seam;
 #[path = "../borders.rs"]

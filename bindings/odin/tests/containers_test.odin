@@ -65,6 +65,31 @@ switch_view_makes_what_its_value_chooses :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(h, "other"))
 }
 
+// A switch on a text state (its case given the text) or a boolean state,
+// as Luau's `ui.switch` takes any value.
+@(test)
+switch_view_chooses_by_text_and_by_boolean :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	page, signed_in := ui.state("home"), ui.state(false)
+	ui.mount(h, ui.column({
+		ui.switch_view(page, proc(page: string) -> ui.Node {
+			switch page {
+			case "home":
+				return ui.text({"Home page"})
+			}
+			return ui.text({"Page ", page})
+		}),
+		ui.switch_view(signed_in, proc(on: bool) -> ui.Node {return ui.text({"Signed in" if on else "Signed out"})}),
+	}))
+	testing.expect(t, ui.has_text(h, "Home page"))
+	testing.expect(t, ui.has_text(h, "Signed out"))
+	ui.set(page, "settings")
+	testing.expect(t, ui.has_text(h, "Page settings") && !ui.has_text(h, "Home page"))
+	ui.set(signed_in, true)
+	testing.expect(t, ui.has_text(h, "Signed in"))
+}
+
 // Tests run on threads of their own: each list's first item is its `data`.
 names := [?]string{"ada", "bo", "cy", "di"}
 name_of :: proc(r: ui.Row) -> int {return ((cast(^int)r.data)^ + r.index) % len(names)}
@@ -499,4 +524,84 @@ an_unsized_scroll_is_as_large_as_what_it_holds :: proc(t: ^testing.T) {
 	testing.expectf(t, a[3] == 40 && b[3] == 160, "held %v long %v", a, b)
 	r, _ = ui.bounds(page)
 	testing.expectf(t, r[2] == 220 && r[3] == 100, "page %v", r)
+}
+
+// Focus left where it is (`scroll = false`), and a scroll into view at
+// once (`animate = false`) or eased (`true`), as Luau's element methods'
+// options say.
+@(test)
+focus_and_scroll_into_view_take_their_options :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	near, far := ui.ref(), ui.ref()
+	defer {ui.release_ref(near); ui.release_ref(far)}
+	ui.mount(h, ui.scroll({ui.w(200), ui.h(100), ui.div({ui.h(400)}), ui.input({ui.state(""), ui.ref(near), ui.label("Near")}), ui.div({ui.h(400)}), ui.input({ui.state(""), ui.ref(far), ui.label("Far")}), ui.div({ui.h(400)})}))
+	y :: proc(r: ui.Ref) -> f32 {b, _ := ui.bounds(r); return b[1]}
+	was := y(near)
+	testing.expect(t, ui.focus(near, scroll = false))
+	ui.wait(h, 500)
+	testing.expect_value(t, y(near), was)
+	// At once: there by the next layout.
+	testing.expect(t, ui.scroll_into_view(near, animate = false))
+	ui.wait(h, 0)
+	testing.expect_value(t, y(near), 0)
+	// Eased: on its way, then there.
+	testing.expect(t, ui.scroll_into_view(far, animate = true))
+	ui.wait(h, 0)
+	testing.expectf(t, y(far) > 0, "not there at once, got %v", y(far))
+	ui.wait(h, 1000)
+	testing.expect_value(t, y(far), 0)
+}
+
+// A form's error box: how many times its content was made.
+Error_Box :: struct {
+	made: int,
+}
+@(private = "file")
+error_of :: proc(message: string) -> ui.Node {
+	(cast(^Error_Box)context.user_ptr).made += 1
+	return ui.text({message})
+}
+
+// A text's presence shows nothing for "" (Luau's nil), enters and leaves
+// as the text changes, makes its content with its data, and its arguments
+// size its box.
+@(test)
+presence_follows_a_text_showing_nothing_for_empty :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	problem := ui.state("")
+	box: Error_Box
+	ui.mount(h, ui.column({
+		ui.presence({
+				value = problem,
+				text_content = error_of,
+				exit = {{"opacity", ui.Tween{from = 1, to = 0}}},
+				opts = {duration = 100, ease = "linear"},
+				data = &box,
+			}, {ui.w(200), ui.h(30)}),
+		ui.text({"form"}),
+	}))
+	// Its box is as tall as its arguments say, showing nothing or not.
+	below, ok := ui.headless_bounds(h, "form")
+	testing.expect(t, ok)
+	testing.expect_value(t, below[1], 30)
+	testing.expect_value(t, box.made, 0)
+	ui.set(problem, "Required")
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Required"))
+	testing.expect(t, box.made > 0)
+	ui.set(problem, "Too short")
+	ui.wait(h, 30)
+	testing.expect(t, ui.has_text(h, "Required"))
+	testing.expect(t, ui.has_text(h, "Too short"))
+	ui.wait(h, 300)
+	testing.expect(t, !ui.has_text(h, "Required"))
+	testing.expect(t, ui.has_text(h, "Too short"))
+	// Cleared: what showed leaves, and nothing enters.
+	ui.set(problem, "")
+	ui.wait(h, 300)
+	testing.expect(t, !ui.has_text(h, "Too short"))
+	below, _ = ui.headless_bounds(h, "form")
+	testing.expect_value(t, below[1], 30)
 }

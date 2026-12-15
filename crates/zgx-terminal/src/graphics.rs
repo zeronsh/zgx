@@ -382,10 +382,8 @@ impl Graphics {
         self.bytes += bytes;
         images.lock().unwrap().insert(id, image);
         // A picture sent again under its id replaces it where placed: its
-        // placements now show the new one, and the view draws them afresh.
-        if term.placements().iter().any(|p| p.image == id) {
-            term.mark_fully_damaged();
-        }
+        // placements now show the new one, which the view finds as it works
+        // out the pictures shown at its next paint (no row's text changed).
         // Over the quota, the oldest go: first those not on the screen.
         while self.bytes > QUOTA {
             let placed = |id: &u32| term.placements().iter().any(|p| p.image == *id);
@@ -781,6 +779,39 @@ mod tests {
         // A picture sent without a name is kept but not answered.
         assert_eq!(fx.run("a=T,f=32,s=1,v=1", &rgba(1, 1)), "");
         assert_eq!(fx.images.lock().unwrap().len(), 3);
+    }
+
+    /// Placing a picture, sending it again where it's placed, and deleting
+    /// it damage no line: the view draws pictures apart from the rows'
+    /// text and works them out at each paint, and every row built again
+    /// for each (as a full damage did) was most of a picture-heavy
+    /// terminal's paint.
+    #[test]
+    fn pictures_placed_replaced_and_deleted_damage_no_line() {
+        use alacritty_terminal::term::TermDamage;
+        let mut fx = Fixture::new();
+        let damaged = |fx: &mut Fixture| {
+            let lines = match fx.term.damage() {
+                TermDamage::Full => None,
+                TermDamage::Partial(lines) => Some(lines.map(|l| l.line).collect::<Vec<_>>()),
+            };
+            fx.term.reset_damage();
+            lines
+        };
+        fx.term.goto(4, 0);
+        damaged(&mut fx);
+        // The cursor stays (`C=1`): only its own line is the terminal's to
+        // mark, if any.
+        fx.run("a=T,f=32,s=10,v=20,i=3,C=1,q=2", &rgba(10, 20));
+        assert_eq!(fx.placed().len(), 1);
+        let only_cursor =
+            |lines: Option<Vec<usize>>| lines.is_some_and(|l| l.iter().all(|&l| l == 4));
+        assert!(only_cursor(damaged(&mut fx)), "placed");
+        fx.run("a=t,f=32,s=10,v=20,i=3,q=2", &[7; 800]);
+        assert!(only_cursor(damaged(&mut fx)), "sent again where placed");
+        fx.run("a=d,d=I,i=3,q=2", &[]);
+        assert!(fx.placed().is_empty());
+        assert!(only_cursor(damaged(&mut fx)), "deleted");
     }
 
     /// Given columns and rows, a picture stretches over them; given one,

@@ -515,9 +515,12 @@ mod library {
                     r.commands
                         .into_iter()
                         .map(|[id, title, detail, keys]| {
+                            // As a script's: its id for a title it lacks,
+                            // its keys as this platform writes them.
+                            let title = if title.is_empty() { id.clone() } else { title };
                             let mut c = PaletteCommand::new(id, title);
                             c.detail = some(&detail);
-                            c.shortcut = some(&keys);
+                            c.shortcut = some(&keys).map(crate::lower::shown_shortcut);
                             c
                         })
                         .collect()

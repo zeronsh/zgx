@@ -1,8 +1,9 @@
 //! Shadows' corner tiles (draw.wgsl's tiled shadow) live in the glyph
 //! atlas: each made once for its corners and blur, 2n × 2n texels of four
-//! bytes. A blur animated frame by frame makes no more than a window's
-//! first frame may, and an atlas grown for them is given back at rest as a
-//! page's glyphs are.
+//! bytes, n as fine as the blur needs. A page's shadows are whole on its
+//! first frame; a blur animated frame by frame makes no more than that
+//! frame may, and an atlas grown for them is given back at rest as a page's
+//! glyphs are.
 use std::sync::Arc;
 use zgx::decoration::{Corners, Decoration};
 use zgx::scene::*;
@@ -101,28 +102,72 @@ fn a_blur_animated_frame_by_frame_takes_a_quarter_of_the_atlas_at_most() {
 /// until none is left on the erfc's cover; and the atlas never grows.
 #[test]
 fn still_shadows_past_a_frames_credit_have_their_tiles_the_frames_after() {
-    let mut scene = Scene::new(900., 400.);
-    let mut gpu = GpuRenderer::new(900, 400).expect("a GPU adapter");
-    // Eight blurs, each its own 64-texel tile (131 × 131 with its gutter):
-    // three to a frame's credit (259 × 259).
-    let blurs: Vec<f32> = (0..8).map(|i| 30. + i as f32).collect();
+    let mut scene = Scene::new(900., 550.);
+    let mut gpu = GpuRenderer::new(900, 550).expect("a GPU adapter");
+    // Twelve blurs, each its own 56-texel tile (115 × 115 with its gutter):
+    // five to a frame's credit (259 × 259).
+    let blurs: Vec<f32> = (0..12).map(|i| 30. + i as f32).collect();
     boxes(&mut scene, &blurs);
     draw(&mut scene, &mut gpu);
     let first = gpu.debug_shadow_tiles().0;
     assert!(
-        first < 8,
+        first < 12,
         "{first} tiles: the first frame's credit held them all"
     );
     let mut frames = 0;
     while gpu.images_decoded() {
         frames += 1;
         assert!(frames <= 4, "still asking after {frames} frames");
-        gpu.render(&scene, &[Rect::new(0., 0., 900., 400.)])
+        gpu.render(&scene, &[Rect::new(0., 0., 900., 550.)])
             .unwrap();
     }
-    assert_eq!(gpu.debug_shadow_tiles().0, 8, "after {frames} frames");
+    assert_eq!(gpu.debug_shadow_tiles().0, 12, "after {frames} frames");
     assert!(frames >= 2, "{frames} frames");
     assert!(!gpu.atlas_grown());
+}
+
+/// A page's shadows, as an app's cards and menus have them (blurs of 2 to
+/// 16, rounded 4 to 16, each its own tile), are whole on the first frame it
+/// shows: their tiles are as fine as their blurs need and fit its credit,
+/// none left to the erfc's cover (up to 55/(r/σ) levels off at a corner) to
+/// change a frame later.
+#[test]
+fn a_pages_shadows_are_exact_on_its_first_frame() {
+    let (w, h) = (900u32, 400u32);
+    let cards = [
+        (2., 4.),
+        (3., 6.),
+        (4., 8.),
+        (6., 8.),
+        (8., 12.),
+        (10., 12.),
+        (12., 16.),
+        (16., 16.),
+    ];
+    let mut scene = Scene::new(w as f32, h as f32);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    for (i, &(blur, radius)) in cards.iter().enumerate() {
+        let node = scene.append(
+            scene.root(),
+            rounded_shadowed(blur, radius),
+            Style {
+                width: Some(160.),
+                height: Some(110.),
+                ..Default::default()
+            },
+        );
+        let (x, y) = ((i % 4) as f32 * 220. + 40., (i / 4) as f32 * 190. + 40.);
+        scene.set_transform(node, Transform { x, y });
+    }
+    let mut gpu = GpuRenderer::new(w, h).expect("a GPU adapter");
+    draw(&mut scene, &mut gpu);
+    assert!(!gpu.images_decoded(), "a shadow left for a later frame");
+    assert_eq!(gpu.debug_shadow_tiles().0, cards.len());
+    let first = gpu.readback().unwrap();
+    // The page drawn again whole, its tiles kept: the same pixels.
+    gpu.render(&scene, &[Rect::new(0., 0., w as f32, h as f32)])
+        .unwrap();
+    assert!(first == gpu.readback().unwrap(), "the first frame changed");
 }
 
 #[test]

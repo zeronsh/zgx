@@ -60,6 +60,7 @@ mod command;
 mod controls;
 mod counted;
 mod data;
+mod derived;
 mod design;
 pub mod driver;
 mod element;
@@ -5564,7 +5565,12 @@ impl ScriptHost {
         lazy.ui(&["glass"], node::install_glass);
         lazy.ui(&["host_view"], node::install_host_view);
         lazy.ui(&["frames"], frames::install);
-        lazy.ui(&["map"], node::install_map);
+        // (`@video`'s hidden curves with it: a module more in every VM's
+        // list moved its heap, and every script cell's count.)
+        lazy.ui(&["map", "_interpolate", "_spring", "_number"], |lua, ui| {
+            node::install_map(lua, ui)?;
+            derived::install(lua, ui)
+        });
         lazy.ui(&["portable"], node::install_portable);
         #[cfg(feature = "scene3d")]
         lazy.ui(

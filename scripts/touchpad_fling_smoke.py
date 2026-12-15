@@ -80,8 +80,12 @@ def main():
             pointer = VirtualPointer(private, display)
             pointer.move_to(*centre, *OUTPUT)
             time.sleep(.3)
-            # A flick: 6 points a frame at 120 Hz, 720 points a second.
-            pointer.swipe(dy=6, frames=8)
+            # A flick: 2 points a frame at 120 Hz, 240 points a second, which
+            # count 2.5 times as GTK's do. The example's rows scroll 176
+            # pixels: 40 under the fingers, then a coast the end stops about
+            # 0.4 s after the lift (at 6 points a frame it reached the end
+            # 35 ms after the lift).
+            pointer.swipe(dy=2, frames=8)
             lifted = time.monotonic()
 
             def at(seconds, name):

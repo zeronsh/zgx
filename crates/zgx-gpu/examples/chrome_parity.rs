@@ -1562,7 +1562,10 @@ if (location.hash == "#geometry") addEventListener("load", () => document.fonts.
       e.prepend(probe);
       const ascent = probe.getBoundingClientRect().top - tops[0];
       probe.remove();
-      g.lines = tops.map(top => (top + ascent) * px);
+      // The lines it shows: a clamped text's go on past its box, hidden,
+      // as zgx's side has them (`geometry`).
+      const last = Math.round(r.bottom * px);
+      g.lines = tops.map(top => (top + ascent) * px).filter(y => Math.round(y) <= last);
     }
     out[e.id] = g;
   }
@@ -1712,6 +1715,28 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Draws `name` again while a frame went without pixels it waited for (an
+/// image still decoding, a shadow's corner tile refused that frame), as a
+/// window's host does (`GpuRenderer::images_decoded`): what is recorded is
+/// what a window shows once it settles, not its first frame's stand-in.
+/// One that never settles fails the run rather than record the stand-in.
+#[cfg(not(target_arch = "wasm32"))]
+fn settle(gpu: &mut GpuRenderer, ui: &Ui, name: &str) {
+    const FRAMES: u32 = 100;
+    for _ in 0..FRAMES {
+        if !gpu.images_decoded() {
+            return;
+        }
+        // Decoding goes on off this thread: a moment for it. All of it
+        // again, as a host's next frame is after one went without.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let scene = ui.scene.borrow();
+        let whole = [scene.bounds(scene.root())];
+        gpu.render(&scene, &whole).unwrap();
+    }
+    panic!("{name} still waited for pixels after {FRAMES} frames");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn render(dir: &std::path::Path, scale: f32) {
     std::fs::create_dir_all(dir).unwrap();
@@ -1761,6 +1786,7 @@ fn render(dir: &std::path::Path, scale: f32) {
         }
         let damage = ui.scene.borrow_mut().flush().damage;
         gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        settle(&mut gpu, &ui, scene.name);
         let pixels = gpu.readback().unwrap();
         std::fs::write(
             dir.join(format!("{}@{scale}x.zgx.json", scene.name)),

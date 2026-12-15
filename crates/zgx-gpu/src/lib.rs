@@ -2095,7 +2095,8 @@ fn styled_glyphs<'a, const FINE: bool>(
                     y_bin: cosmic_text::SubpixelBin::Zero,
                     font_weight: glyph.font_weight,
                     font_optical: glyph.font_optical,
-                    flags: glyph.cache_key_flags,
+                    // Synthetic bold's stroke as cosmic-text's own keys have it.
+                    flags: glyph.key_flags(scale),
                 },
                 ((glyph.y - glyph.font_size * glyph.y_offset) * scale) as i32,
             );
@@ -8742,7 +8743,8 @@ impl GpuRenderer {
         let effective = self.effective_render_scale();
         self.apply_render_scale(effective);
     }
-    /// Text falls back to other faces at its new scale (macOS's Core Text
+    /// Text is laid out at its new scale (a line's runs are whole 64ths of a
+    /// device pixel wide) and on macOS falls back to other faces (Core Text
     /// picks Han's by the size in device pixels, as Chrome asks it:
     /// `FontSystem::set_device_scale`): what was shaped is given up.
     #[cold]
@@ -8752,10 +8754,10 @@ impl GpuRenderer {
         self.fonts_replaced();
         self.text_rescaled = true;
     }
-    /// Whether its scale changed the faces text falls back to since it was
-    /// last asked: lay the scene's text out again (`Scene::fonts_replaced`).
-    /// Only on macOS (Core Text's fallback), the first scale set or a
-    /// window moved to a display of another scale.
+    /// Whether its scale changed since it was last asked: lay the scene's
+    /// text out again (`Scene::fonts_replaced`). The first scale set other
+    /// than 1 (on macOS any), or a window moved to a display of another
+    /// scale.
     #[doc(hidden)]
     pub fn take_text_rescaled(&mut self) -> bool {
         std::mem::take(&mut self.text_rescaled)
@@ -13669,8 +13671,8 @@ impl GpuRenderer {
                                     true => 0.,
                                     false => opaque_inset(style, item.effects.opacity),
                                 };
-                                let (tile, at) = match curved {
-                                    true => (0., [0.; 2]),
+                                let (tile, at, held) = match curved {
+                                    true => (0., [0.; 2], 1.),
                                     false => {
                                         let tile = self.shadow_tile(
                                             decoration::shadow_tile_corners(
@@ -13699,7 +13701,7 @@ impl GpuRenderer {
                                     color: rgba(shadow.color, item.effects.opacity),
                                     fade: [core.x, core.y, core.width, core.height],
                                     // (Its tile's place, negated, in `options.xy`.)
-                                    options: [at[0], at[1], 0., 1.],
+                                    options: [at[0], at[1], 0., held],
                                     shape: [
                                         (shadow_hole_radius(own, corners) - inset).max(0.),
                                         tile,
@@ -20007,9 +20009,10 @@ impl GpuRenderer {
     /// small for one `shadow_tile_whole`, the box's own) in the atlas, made
     /// the first time, for a box `size`: as draw.wgsl's shadow reads it, its
     /// side in texels less one for `shape.y`, and its top left texel's
-    /// centre, negated (nothing reads a negative there), for `options.xy`;
-    /// 0 for none (a box too small or a corner too round for its blur, or
-    /// no room).
+    /// centre, negated (nothing reads a negative there), for `options.xy`,
+    /// and `options.w` (2 where the tile holds its cover itself,
+    /// `decoration::shadow_tile_holds_cover`); 0 for none (a corner too
+    /// round for its blur, or no room).
     /// A sharp shadow's (`sigma` the least, 0.001) is none: the corners
     /// module draws its edge (`sharp_shadow`).
     #[inline(never)]
@@ -20019,13 +20022,14 @@ impl GpuRenderer {
         sigma: f32,
         size: (f32, f32),
         stats: &mut GpuStats,
-    ) -> (f32, [f32; 2]) {
+    ) -> (f32, [f32; 2], f32) {
         if sigma <= 0.001 {
-            return self.sharp_shadow();
+            let (tile, at) = self.sharp_shadow();
+            return (tile, at, 1.);
         }
         self.sharp_shadow = false;
         let Some(side) = decoration::shadow_tile_side(corners, sigma, size.0, size.1) else {
-            return (0., [0.; 2]);
+            return (0., [0.; 2], 1.);
         };
         // A box too small for a corner's tile has one of its own size
         // (`shadow_tile_extent`).
@@ -20042,13 +20046,15 @@ impl GpuRenderer {
             Some(&(x, y, _, _)) => (x, y),
             None => {
                 // A shadow whose blur or radius moves each frame wants a new
-                // tile each frame (a few milliseconds for a large one, and
-                // atlas room): in frames one after another, new tiles take a
-                // quarter of the atlas at most (or one of the largest, 2 × 128
-                // texels and their gutter), and past it shadows take the
-                // erfc's cover (0) until a frame wants none, or one wants it
-                // again the frame after (`retry_shadow_tile`). The atlas never
-                // starts over for them, glyphs and all.
+                // tile each frame (atlas room, and a little time: 0.04 ms for
+                // one 64 texels a side, in a release build on an M5): in
+                // frames one after another, new tiles take a quarter of the
+                // atlas at most (or one of the largest, 2 × 128 texels and
+                // their gutter; a page's cards' fit, as fine as their blurs
+                // need: `decoration::shadow_tile_side`), and past it shadows
+                // take the erfc's cover (0) until a frame wants none, or one
+                // wants it again the frame after (`retry_shadow_tile`). The
+                // atlas never starts over for them, glyphs and all.
                 let (wanted, credit) = self.shadow_tile_credit;
                 let fresh = (self.atlas_size.max(INITIAL_ATLAS).pow(2) / 4).max(259 * 259);
                 let credit = match self.frame.wrapping_sub(wanted) > 1 {
@@ -20059,13 +20065,13 @@ impl GpuRenderer {
                 if texels > credit {
                     self.shadow_tile_credit = (self.frame, 0);
                     if !self.retry_shadow_tile(key, texels, fresh) {
-                        return (0., [0.; 2]);
+                        return (0., [0.; 2], 1.);
                     }
                 } else {
                     self.shadow_tile_credit = (self.frame, credit - texels);
                 }
                 let tile = match small {
-                    None => decoration::shadow_tile(corners, sigma, side, false),
+                    None => decoration::shadow_tile(corners, sigma, side),
                     Some((width, height)) => {
                         decoration::shadow_tile_whole(corners, sigma, side, width, height)
                     }
@@ -20093,7 +20099,7 @@ impl GpuRenderer {
                     }
                 });
                 let Ok(cell) = cell else {
-                    return (0., [0.; 2]);
+                    return (0., [0.; 2], 1.);
                 };
                 self.image_cells.insert(key, (cell.0, cell.1, wide, wide));
                 stats.glyph_uploads += 1;
@@ -20101,7 +20107,11 @@ impl GpuRenderer {
             }
         };
         self.shadows_tiled = true;
-        ((side - 1) as f32, [-(x as f32 + 0.5), -(y as f32 + 0.5)])
+        // (A tile holding its cover itself: draw.wgsl adds no distance's
+        // blur to it.)
+        let holds_cover = decoration::shadow_tile_holds_cover(corners, sigma, size.0, size.1);
+        let at = [-(x as f32 + 0.5), -(y as f32 + 0.5)];
+        ((side - 1) as f32, at, if holds_cover { 2. } else { 1. })
     }
     /// Whether a shadow's tile `key` of `texels`, refused new tiles' credit,
     /// is made all the same: wanted again the frame after it was refused, it
@@ -25238,9 +25248,9 @@ const REACH_LINES: [(&str, &str); 3] = [
 /// draw.wgsl: there it cost a frame of dense cards without a shadow 2.2% of
 /// the GPU's time.)
 const SHARP_SHADOW_LINES: [(&str, &str); 1] = [(
-    wgsl_text!("     color.a*=0.5-0.5*e;\n"),
+    wgsl_text!("     color.a*=edge_blur(distance,v.shape.z);\n"),
     wgsl_text!(
-        "     color.a*=select(0.5-0.5*e,saturate(0.5-distance*viewport.z),v.shape.z<.0015);\n"
+        "     color.a*=select(edge_blur(distance,v.shape.z),saturate(0.5-distance*viewport.z),v.shape.z<.0015);\n"
     ),
 )];
 /// The module of `Shading::Continuous`: draw.wgsl, its corners those of

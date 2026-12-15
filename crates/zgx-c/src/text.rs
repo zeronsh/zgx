@@ -330,7 +330,7 @@ pub unsafe extern "C" fn zgx_i18n_load(
 /// A message's argument (`zgx_t`): its name, and a number (`tag::NUM`, `a`
 /// its `f64`'s bits), text (`tag::STR`, `a` its bytes, `b` how many) or a
 /// state read as it formats (`tag::STATE_INT`, `STATE_NUM`, `STATE_STR`,
-/// `a` its handle).
+/// `STATE_BOOL` read as the text "true" or "false", `a` its handle).
 #[repr(C)]
 pub struct RawMessageArg {
     pub name: crate::platform::RawStr,
@@ -394,6 +394,13 @@ pub unsafe extern "C" fn zgx_t(
                         let s = (*unsafe { lent::<String>(arg.a as *const _) }).clone();
                         message
                             .arg_with(name, move || ArgValue::Text(s.with(|t| t.as_str().into())))
+                    }
+                    // As Luau's: the text "true" or "false".
+                    tag::STATE_BOOL => {
+                        let s = (*unsafe { lent::<bool>(arg.a as *const _) }).clone();
+                        message.arg_with(name, move || {
+                            ArgValue::Text(if s.get() { "true" } else { "false" }.into())
+                        })
                     }
                     _ => message,
                 };
