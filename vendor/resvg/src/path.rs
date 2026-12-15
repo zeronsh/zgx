@@ -52,7 +52,13 @@ pub fn fill_path(
             transform,
             anti_alias,
             pixmap,
-            |into, shape, ts| into.fill_path(path.data(), shape, rule, ts, None),
+            // (Its coverage the host's, where it has a raster of its own.)
+            |into, shape, ts| {
+                let fill = crate::coverage::Shape::Fill(rule);
+                if !crate::coverage::draw(path.data(), fill, path.outline(), shape, ts, into) {
+                    into.fill_path(path.data(), shape, rule, ts, None);
+                }
+            },
         )
         .is_some()
     {
@@ -88,6 +94,18 @@ pub fn fill_path(
     paint.anti_alias = anti_alias;
     paint.blend_mode = blend_mode;
 
+    // zgx: the host's coverage, where it has a raster of its own.
+    let shape = crate::coverage::Shape::Fill(rule);
+    if crate::coverage::draw(
+        path.data(),
+        shape,
+        path.outline(),
+        &paint,
+        transform,
+        pixmap,
+    ) {
+        return Some(());
+    }
     pixmap.fill_path(path.data(), &paint, rule, transform, None);
     Some(())
 }
@@ -145,7 +163,20 @@ fn stroke_path(
         return non_scaling_stroke(path, stroke, paint, transform, pixmap);
     }
 
-    pixmap.stroke_path(path.data(), &paint, &stroke.to_tiny_skia(), transform, None);
+    let stroke = stroke.to_tiny_skia();
+    // zgx: the host's coverage, where it has a raster of its own.
+    let shape = crate::coverage::Shape::Stroke(&stroke);
+    if crate::coverage::draw(
+        path.data(),
+        shape,
+        path.outline(),
+        &paint,
+        transform,
+        pixmap,
+    ) {
+        return Some(());
+    }
+    pixmap.stroke_path(path.data(), &paint, &stroke, transform, None);
 
     Some(())
 }
@@ -175,6 +206,15 @@ fn non_scaling_stroke(
     let data = path.data().clone().transform(transform)?;
     // Its paint was placed in the path's space.
     paint.shader.transform(transform);
+    // zgx: the host's coverage, where it has a raster of its own.
+    let shape = crate::coverage::Shape::Stroke(&device);
+    // Blink strokes it through a path moved to the viewport: an oval or a
+    // rounded rect no longer.
+    let outline = usvg::Outline::Path;
+    let identity = tiny_skia::Transform::identity();
+    if crate::coverage::draw(&data, shape, outline, &paint, identity, pixmap) {
+        return Some(());
+    }
     pixmap.stroke_path(
         &data,
         &paint,
@@ -269,7 +309,12 @@ fn dithered_stroke(
             transform,
             anti_alias,
             pixmap,
-            |into, shape, ts| into.stroke_path(path.data(), shape, &lines, ts, None),
+            |into, shape, ts| {
+                let lined = crate::coverage::Shape::Stroke(&lines);
+                if !crate::coverage::draw(path.data(), lined, path.outline(), shape, ts, into) {
+                    into.stroke_path(path.data(), shape, &lines, ts, None);
+                }
+            },
         );
     }
     let scale = tiny_skia::PathStroker::compute_resolution_scale(&transform);
@@ -289,7 +334,14 @@ fn dithered_stroke(
         transform,
         anti_alias,
         pixmap,
-        |into, shape, ts| into.fill_path(&outline, shape, tiny_skia::FillRule::Winding, ts, None),
+        // (The host strokes the path itself, dashes and all, where it has a
+        // raster of its own.)
+        |into, shape, ts| {
+            let lined = crate::coverage::Shape::Stroke(&lines);
+            if !crate::coverage::draw(path.data(), lined, path.outline(), shape, ts, into) {
+                into.fill_path(&outline, shape, tiny_skia::FillRule::Winding, ts, None);
+            }
+        },
     )
 }
 

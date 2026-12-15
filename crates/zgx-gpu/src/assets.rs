@@ -575,6 +575,8 @@ fn render_svg(
     viewport: Option<(f32, f32)>,
     pixmap: &mut tiny_skia::Pixmap,
 ) -> Result<(), GpuError> {
+    // Paths covered as Chrome's GPU raster covers them.
+    crate::svg_raster::install();
     let mut options = resvg::usvg::Options::default();
     let mut resolvers = resvg::usvg::Resolvers::default();
     resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
