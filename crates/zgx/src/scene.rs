@@ -21145,6 +21145,7 @@ impl Scene {
     #[inline(never)]
     fn snap_items(&self, root: Option<NodeId>, items: &mut [PaintItem<'_>]) {
         if !self.walk_snaps(root) {
+            self.snap_turned_items(root, items);
             return;
         }
         // Items share their clips, most in runs: the last one's, snapped.
@@ -21235,6 +21236,96 @@ impl Scene {
                 false => None,
             }
             .unwrap_or_else(|| self.snapped_bounds(node, *bounds));
+        }
+    }
+    /// A walk under a transform (`walk_snaps` false), with a pixel scale:
+    /// its boxes' edges and clips on whole device pixels of the layer's
+    /// own space, counted from the transformed box's laid-out corner, as
+    /// Blink pixel-snaps what a transformed box paints under its transform
+    /// (its paint offset rounded first: `on_pixel_map`). Its map stays the
+    /// laid-out box's: a box 37.5 device pixels tall paints 38, turned
+    /// about the same centre. Out of line: only walks under a transform
+    /// in a scene with a box off the grid come here.
+    #[cold]
+    #[inline(never)]
+    fn snap_turned_items(&self, root: Option<NodeId>, items: &mut [PaintItem<'_>]) {
+        let Some(turned) = self.turned_from(root) else {
+            return;
+        };
+        for item in items {
+            self.snap_turned(turned, item.id, &mut item.bounds, &mut item.clip);
+        }
+    }
+    /// A kept frame's item under a transform (`kept_snaps` false), as
+    /// `snap_turned_items` put it in the walk that recorded it.
+    #[cold]
+    #[inline(never)]
+    fn snap_kept_turned(&self, id: NodeId, bounds: &mut Rect, clip: &mut Option<Rect>) {
+        if let Some(turned) = self.turned_from(Some(id)) {
+            self.snap_turned(turned, id, bounds, clip);
+        }
+    }
+    /// The nearest transformed node from `at` up, `at` included, with a
+    /// pixel scale: whose space a walk from `at` paints in.
+    fn turned_from(&self, mut at: Option<NodeId>) -> Option<NodeId> {
+        if self.pixel_scale <= 0. {
+            return None;
+        }
+        while let Some(id) = at {
+            let node = self.node_if(id)?;
+            if node.transformed() {
+                return Some(id);
+            }
+            at = node.parent;
+        }
+        None
+    }
+    /// Item `id`'s box (`shown`, its layout box moved by its translations)
+    /// and clip in transformed node `turned`'s space, as
+    /// `snap_turned_items` paints them: by `snapped_bounds`' rule, each
+    /// edge to its nearest device pixel, counted from `turned`'s laid-out
+    /// corner (moved by the same translations). A transformed node inside
+    /// it keeps its box: it is a layer of its own.
+    fn snap_turned(&self, turned: NodeId, id: NodeId, shown: &mut Rect, clip: &mut Option<Rect>) {
+        let (Some(node), Some(own)) = (self.node_if(id), self.node_if(turned)) else {
+            return;
+        };
+        let scale = self.pixel_scale;
+        // Its translations, as the walk added them.
+        let (dx, dy) = (shown.x - node.bounds.x, shown.y - node.bounds.y);
+        // `rect` on the pixels of a space whose corner is at `corner`.
+        let snap_from = |rect: Rect, (x, y): (f32, f32)| {
+            let local = Rect::new(rect.x - x, rect.y - y, rect.width, rect.height);
+            let snapped = snap_box(local, scale);
+            (snapped != local)
+                .then(|| Rect::new(snapped.x + x, snapped.y + y, snapped.width, snapped.height))
+        };
+        let corner = (own.bounds.x, own.bounds.y);
+        if let Some(laid) = *clip
+            && let Some(snapped) = snap_from(laid, (corner.0 + dx, corner.1 + dy))
+        {
+            *clip = Some(snapped);
+        }
+        if (node.transformed() && id != turned)
+            || !matches!(
+                node.kind,
+                NodeKind::Rect(_)
+                    | NodeKind::Quad(_)
+                    | NodeKind::Panel { .. }
+                    | NodeKind::Image(_)
+                    | NodeKind::Svg(_)
+                    | NodeKind::Container(_)
+            )
+        {
+            return;
+        }
+        if let Some(snapped) = snap_from(node.bounds, corner) {
+            *shown = Rect::new(
+                snapped.x + dx,
+                snapped.y + dy,
+                snapped.width,
+                snapped.height,
+            );
         }
     }
     /// Whether a kept frame's item (`item_in`, `box_in`) is snapped: as
@@ -21616,6 +21707,8 @@ extern "C" fn snap_kept_entry(
 ) {
     if scene.kept_snaps(id) {
         scene.snap_item::<true>(id, bounds, clip, &mut SnappedClip::fresh());
+    } else if scene.snap_needed() {
+        scene.snap_kept_turned(id, bounds, clip);
     }
 }
 /// `snap_kept_entry`, unwinding, in a debug build.
@@ -21624,6 +21717,8 @@ extern "C" fn snap_kept_entry(
 fn snap_kept_entry(scene: &Scene, id: NodeId, bounds: &mut Rect, clip: &mut Option<Rect>) {
     if scene.kept_snaps(id) {
         scene.snap_item::<true>(id, bounds, clip, &mut SnappedClip::fresh());
+    } else if scene.snap_needed() {
+        scene.snap_kept_turned(id, bounds, clip);
     }
 }
 /// The last clip a snapping pass met (`Scene::snap_item`), by its bits,
@@ -31980,6 +32075,73 @@ mod local_transform_tests {
         assert_eq!(turned(1.25, (0.4, 0.)), (0.4, -0.2));
         assert_eq!(turned(1., (0., 0.)), (0., 0.));
         assert_eq!(turned(2., (0., 0.)), (0., 0.));
+    }
+    /// What a turned box paints lies on whole device pixels of its own
+    /// space, counted from its laid-out corner, as Blink snaps what a
+    /// transformed box paints under its transform: at 1.25x a box 30
+    /// points tall (37.5 device pixels) paints 38, and one inside it 6.1
+    /// down (7.625) starts on 8. Its map stays the laid-out box's.
+    #[test]
+    fn a_turned_box_paints_on_whole_pixels_of_its_own_space() {
+        let painted = |scale: f32| {
+            let mut scene = Scene::new(400., 300.);
+            scene.set_pixel_scale(scale);
+            let holder = scene.append(
+                scene.root(),
+                NodeKind::Container(Layout::Overlay),
+                Style {
+                    padding_edges: Some(Insets {
+                        top: 125.,
+                        right: 0.,
+                        bottom: 0.,
+                        left: 200.,
+                    }),
+                    ..fixed(400., 300.)
+                },
+            );
+            let id = scene.append(
+                holder,
+                NodeKind::Container(Layout::Overlay),
+                Style {
+                    padding_edges: Some(Insets {
+                        top: 6.1,
+                        right: 0.,
+                        bottom: 0.,
+                        left: 10.,
+                    }),
+                    ..fixed(140., 30.)
+                },
+            );
+            let inner = scene.append(id, NodeKind::Rect(Color(9, 9, 9, 255)), fixed(20., 10.));
+            scene.set_local_transform(id, rotated(0.2));
+            scene.flush();
+            let map = scene
+                .layer_items(None)
+                .into_iter()
+                .find(|item| item.id == id && item.isolated)
+                .and_then(|item| item.projective());
+            let items = scene.layer_items(Some(id));
+            let device = |id: NodeId| {
+                let b = items.iter().find(|item| item.id == id).unwrap().bounds;
+                [b.x, b.y, b.width, b.height].map(|v| (v * scale * 100.).round() / 100.)
+            };
+            (device(id), device(inner), map)
+        };
+        let (turned, inner, map) = painted(1.25);
+        assert_eq!(turned, [250., 156.25, 175., 38.]);
+        assert_eq!(inner, [263., 164.25, 25., 12.]);
+        // The map still turns the laid-out box about its own centre (moved
+        // onto a whole pixel, 156.25 to 156): not the painted one's.
+        let (x, y) = map.unwrap().point(270., 140.);
+        assert_eq!(
+            ((x * 100.).round() / 100., (y * 100.).round() / 100.),
+            (270., 139.8)
+        );
+        // At 2x the turned box lies on whole pixels; inside it, 6.1 down
+        // (12.2) is on 12, as it would be untransformed.
+        let (turned, inner, _) = painted(2.);
+        assert_eq!(turned, [400., 250., 280., 60.]);
+        assert_eq!(inner, [420., 262., 40., 20.]);
     }
     #[test]
     fn a_layer_in_perspective_has_its_whole_map_beside_the_affine_one() {
