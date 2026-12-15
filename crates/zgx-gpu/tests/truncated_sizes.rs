@@ -40,7 +40,11 @@ fn a_truncated_title_is_as_wide_as_its_cut_and_its_row_places_the_badge() {
         let word = text("Reviewing\u{2026}").id("title").text_size(14.);
         laid_out(&gpu, word).0.width
     };
-    let fit = laid_out(&gpu, column().w(ROOM).items_start().child(title(true))).0;
+    // Stretched across a narrower column, it cuts; placed at its start, it
+    // is as wide as its min-content, the whole line (CSS's fit-content), and
+    // overflows the column.
+    let fit = laid_out(&gpu, column().w(ROOM).child(title(true))).0;
+    let started = laid_out(&gpu, column().w(ROOM).items_start().child(title(true))).0;
     let capped = laid_out(&gpu, title(true).max_w(ROOM)).0;
     let least = laid_out(&gpu, row().w(1.).child(title(true).flex_shrink(1.))).0;
     let plain_least = laid_out(&gpu, row().w(1.).child(title(false).flex_shrink(1.))).0;
@@ -78,6 +82,10 @@ fn a_truncated_title_is_as_wide_as_its_cut_and_its_row_places_the_badge() {
         fit.width, fit.height
     );
     println!(
+        "started in it        {:.2} x {:.2}",
+        started.width, started.height
+    );
+    println!(
         "max_w({ROOM})          {:.2} x {:.2}",
         capped.width, capped.height
     );
@@ -104,6 +112,10 @@ fn a_truncated_title_is_as_wide_as_its_cut_and_its_row_places_the_badge() {
     assert!(
         first < ROOM - 40.,
         "the first word alone is well short of it: {first}"
+    );
+    assert_eq!(
+        started.width, whole.width,
+        "its min-content is the whole line"
     );
     for cut in [fit, capped] {
         assert_eq!(cut.height, natural.height, "one line");

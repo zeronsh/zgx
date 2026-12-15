@@ -76,9 +76,11 @@ fn read_wheel() {
 /// How far a wheel's step scrolls one way, in logical pixels, given the
 /// view's `page` that way: a line, an `NSScrollView`'s on macOS, elsewhere a
 /// browser's, 40 (Chromium's and WebKit's line step). Windows reports notches, not
-/// lines: a notch is the user's lines (3 by default) at a third of 100 each,
-/// as Chromium scrolls, and "one screen at a time" a page less an eighth,
-/// as Chromium pages.
+/// lines: a notch is the user's lines (3 by default) at a twentieth of the
+/// view's page each, as WinUI's ScrollViewer scrolls (measured: 69 a notch
+/// in a 461-pixel view, 112 in a 749-pixel one, 23 and 37 at a line a
+/// notch, 138 and 225 at six), and "one screen at a time" a page less an
+/// eighth, as Chromium pages.
 fn step(lines: Option<u32>, page: f32) -> f32 {
     match lines {
         // A line of an `NSScrollView` (its `verticalLineScroll`, 10 unless a
@@ -87,8 +89,80 @@ fn step(lines: Option<u32>, page: f32) -> f32 {
         None if cfg!(target_os = "macos") => 10.,
         None => 40.,
         Some(u32::MAX) => page * 0.875,
-        Some(lines) => lines as f32 * 100. / 3.,
+        Some(lines) => lines as f32 * page / 20.,
     }
+}
+
+/// Desktops whose apps are GTK's (`XDG_CURRENT_DESKTOP`).
+#[cfg(target_os = "linux")]
+const GTK_DESKTOPS: [&str; 9] = [
+    "GNOME",
+    "Unity",
+    "XFCE",
+    "MATE",
+    "X-Cinnamon",
+    "Cinnamon",
+    "Budgie",
+    "Pantheon",
+    "LXDE",
+];
+
+/// Whether `desktops` (`XDG_CURRENT_DESKTOP`, colon-separated) names a
+/// desktop whose apps are GTK's.
+#[cfg(target_os = "linux")]
+fn gtk_desktop(desktops: &str) -> bool {
+    desktops
+        .split(':')
+        .any(|d| GTK_DESKTOPS.iter().any(|gtk| d.eq_ignore_ascii_case(gtk)))
+}
+
+/// Whether the wheel scrolls as GTK 4's does here: on a desktop whose apps
+/// are GTK's, a notch steps by its view's page (`gtk_step`) and moves at
+/// once, uneased. Elsewhere (KDE, which sets its lines; no desktop named) a
+/// browser's: 40 eased.
+#[cfg(target_os = "linux")]
+pub(crate) fn gtk_wheel() -> bool {
+    static GTK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *GTK.get_or_init(|| std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| gtk_desktop(&d)))
+}
+
+/// GTK 4's wheel notch for a view `page` logical pixels long that way:
+/// pow(page, 2/3) (`get_wheel_detent_scroll_step`, gtkscrolledwindow.c),
+/// 62 for a 488-pixel view, 86 for an 800-pixel one.
+#[cfg(target_os = "linux")]
+pub(crate) fn gtk_step(page: f32) -> f32 {
+    if page.is_finite() && page > 0. {
+        page.powf(2. / 3.)
+    } else {
+        0.
+    }
+}
+
+/// A precision touchpad's step on Windows, which reports its motion as
+/// fractions of a notch (`continuous_lines`): the user's lines at a third of
+/// 100 each, as Chromium scrolls it. WinUI's page share is a notch's; WinUI
+/// takes a touchpad's motion through DirectManipulation instead.
+#[cfg(windows)]
+pub(crate) fn touchpad_step() -> (f32, f32) {
+    let line = |lines: &AtomicU32| lines.load(Ordering::Relaxed) as f32 * 100. / 3.;
+    (line(&WHEEL_CHARS), line(&WHEEL_LINES))
+}
+
+/// How long a notch eases out (`ScrollResampler::set_wheel_ease_out`): on
+/// Windows WinUI's 250 ms; elsewhere the exponential ease's.
+pub(crate) fn wheel_ease_out() -> Option<std::time::Duration> {
+    cfg!(windows).then_some(std::time::Duration::from_millis(250))
+}
+
+/// Whether a wheel's notches ease (`ScrollResampler::set_wheel_eases`): not
+/// on macOS, as an `NSScrollView`'s don't, nor on a GTK desktop
+/// (`gtk_wheel`); elsewhere they do, as Chromium's.
+pub(crate) fn wheel_eases() -> bool {
+    #[cfg(target_os = "linux")]
+    if gtk_wheel() {
+        return false;
+    }
+    cfg!(not(target_os = "macos"))
 }
 
 /// The wheel's steps across and down, in logical pixels, for a window of
@@ -210,12 +284,35 @@ mod tests {
         // macOS: an `NSScrollView`'s line; elsewhere a browser's.
         let line = if cfg!(target_os = "macos") { 10. } else { 40. };
         assert_eq!(step(None, 600.), line);
-        // Windows: three lines a notch, the default, scroll 100.
-        assert_eq!(step(Some(3), 600.), 100.);
-        assert_eq!(step(Some(6), 600.), 200.);
+        // Windows: three lines a notch, the default, scroll 15% of the page,
+        // as WinUI's ScrollViewer does.
+        assert_eq!(step(Some(3), 600.), 90.);
+        assert_eq!(step(Some(6), 600.), 180.);
+        assert_eq!(step(Some(1), 460.), 23.);
         assert_eq!(step(Some(0), 600.), 0.);
         // "One screen at a time" (WHEEL_PAGESCROLL).
         assert_eq!(step(Some(u32::MAX), 600.), 525.);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod gtk_tests {
+    use super::{gtk_desktop, gtk_step};
+
+    #[test]
+    fn on_a_gtk_desktop_a_notch_is_its_views_page_to_the_two_thirds() {
+        assert!(gtk_desktop("GNOME"));
+        assert!(gtk_desktop("ubuntu:GNOME"));
+        assert!(gtk_desktop("X-Cinnamon"));
+        assert!(gtk_desktop("xfce"));
+        assert!(!gtk_desktop("KDE"));
+        assert!(!gtk_desktop("sway"));
+        assert!(!gtk_desktop(""));
+        // GTK 4.22 measured 62 a notch in a view 488 pixels tall.
+        assert_eq!(gtk_step(488.).round(), 62.);
+        assert_eq!(gtk_step(800.).round(), 86.);
+        assert_eq!(gtk_step(0.), 0.);
+        assert_eq!(gtk_step(f32::NAN), 0.);
     }
 }
 

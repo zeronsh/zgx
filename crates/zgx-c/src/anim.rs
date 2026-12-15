@@ -1,10 +1,10 @@
 //! The C functions of zgx's `anim` area (`zgx_script::native::areas::anim`):
 //! declared in `include/zgx_anim.h`, called from `bindings/odin/zgx/anim.odin`.
-use crate::platform::TextFn;
+use crate::platform::{RawStr, TextFn};
 use std::{ffi::c_void, rc::Rc};
 use zgx_script::native::{
     Callback,
-    areas::anim::{RawAnim, RawSpringTo, SpringRun, spec, spring_to},
+    areas::anim::{RawAnim, RawSpringTo, SpringRun, eased_raw, spec, spring_to},
 };
 
 /// A binding's curve (`ui.tween`, `ui.spring`, `ui.loop`), for an
@@ -25,6 +25,41 @@ pub unsafe extern "C" fn zgx_anim(
     // SAFETY: the caller's.
     match unsafe { spec(&*raw) } {
         Ok(spec) => spec.cast(),
+        Err(e) => {
+            // SAFETY: the caller's.
+            unsafe { crate::media::told(why, data, user, &e) };
+            std::ptr::null()
+        }
+    }
+}
+
+/// A number state following `state` (a state of the type `tag` says) along
+/// `spec`'s curve (`zgx_anim`'s: a tween or a spring), eased in Rust a
+/// frame at a time as a bound style is, for what follows a number with no
+/// view (a sound's gain): the caller's, until `zgx_state_num_release`; it
+/// eases while anything holds it. Null, and `why` told, before an interface
+/// shows, for a loop, or for ends that aren't numbers.
+///
+/// # Safety
+/// `state` is a live state of the type `tag` says; `spec` came from
+/// `zgx_anim`; `why` may be called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_eased(
+    tag: u8,
+    state: *const c_void,
+    spec: *const c_void,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    if state.is_null() || spec.is_null() {
+        // SAFETY: the caller's.
+        unsafe { crate::media::told(why, data, user, "an eased number follows a state") };
+        return std::ptr::null();
+    }
+    // SAFETY: the caller's.
+    match unsafe { eased_raw(tag, state as u64, spec.cast()) } {
+        Ok(state) => state,
         Err(e) => {
             // SAFETY: the caller's.
             unsafe { crate::media::told(why, data, user, &e) };
@@ -80,11 +115,11 @@ pub unsafe extern "C" fn zgx_spring_stop(run: *const SpringRun) -> f64 {
 
 use zgx_script::native::areas::anim::anime::{
     ClipFn, Got, RawValue, ScopeFn, animatable_get, animatable_raw, animatable_release,
-    animatable_stop, animatable_to_raw, animate_raw, animation_do, animation_release,
-    animation_then, clean_animation, engine_do, label_at, scope_add_raw, scope_raw, scope_release,
-    scope_revert_raw, set_raw, spring_perceived, table_free, table_new, table_put,
-    timeline_add_raw, timeline_call_raw, timeline_label_raw, timeline_raw, timeline_remove_raw,
-    timeline_sync_raw, timer_raw,
+    animatable_stop, animatable_to_raw, animate_raw, animate_states_raw, animation_do,
+    animation_release, animation_then, clean_animation, engine_do, label_at, scope_add_raw,
+    scope_raw, scope_release, scope_revert_raw, set_raw, set_states_raw, spring_perceived,
+    table_free, table_new, table_put, timeline_add_raw, timeline_add_states_raw, timeline_call_raw,
+    timeline_label_raw, timeline_raw, timeline_remove_raw, timeline_sync_raw, timer_raw,
 };
 
 /// An empty table of animation parameters, for `zgx_anime_put` to fill and
@@ -182,6 +217,101 @@ pub unsafe extern "C" fn zgx_anime_set(
     let targets = unsafe { crate::text(targets, len) }.unwrap_or("");
     // SAFETY: the caller's.
     match unsafe { set_raw(targets, props) } {
+        Ok(()) => true,
+        Err(e) => {
+            // SAFETY: the caller's.
+            unsafe { crate::media::told(why, data, user, &format!("ui.set_now: {e}")) };
+            false
+        }
+    }
+}
+
+/// A number state anime animates (`zgx_animate_states`): its name, the
+/// property it is where the states are one target's.
+#[repr(C)]
+pub struct RawAnimeState {
+    pub name: RawStr,
+    pub state: *const c_void,
+}
+
+/// `states` (`count`), owned: each named, its state held.
+///
+/// # Safety
+/// `states` is `count` of them, each a live number state, live for the call.
+unsafe fn states_of(
+    states: *const RawAnimeState,
+    count: usize,
+) -> Vec<(Rc<str>, zgx::reactive::Signal<f64>)> {
+    if states.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: the caller's.
+    let states = unsafe { std::slice::from_raw_parts(states, count) };
+    states
+        .iter()
+        .map(|s| {
+            // SAFETY: the caller's: a name lent for the call, a live number state.
+            let name = unsafe { crate::text(s.name.at, s.name.len) }.unwrap_or("");
+            // SAFETY: as above.
+            let state = unsafe { zgx_script::native::lent::<f64>(s.state) };
+            (Rc::from(name), (*state).clone())
+        })
+        .collect()
+}
+
+/// Animates number states by `params` (taken), as `anime.animate` does a
+/// Luau state or table: each state a target of its own, its number
+/// animated whatever the property is named (`fields` false), or one target
+/// whose properties are the states, each by its name (`fields` true). The
+/// animation's handle, as `zgx_animate`'s; null, and `why` told, where
+/// nothing shows yet, there are no states or a parameter isn't one.
+///
+/// # Safety
+/// `states` is `count` of them, each a live number state, live for the
+/// call; `params` came from `zgx_anime_table_new`; `why` may be called with
+/// `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_animate_states(
+    states: *const RawAnimeState,
+    count: usize,
+    fields: bool,
+    params: *mut c_void,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    // SAFETY: the caller's.
+    let states = unsafe { states_of(states, count) };
+    // SAFETY: the caller's.
+    match unsafe { animate_states_raw(states, fields, params) } {
+        Ok(animation) => animation,
+        Err(e) => {
+            // SAFETY: the caller's.
+            unsafe { crate::media::told(why, data, user, &format!("ui.animate: {e}")) };
+            std::ptr::null()
+        }
+    }
+}
+
+/// Sets number states to `props` (taken) now, as `zgx_anime_set` does
+/// elements, the states as `zgx_animate_states`'s.
+///
+/// # Safety
+/// As `zgx_animate_states`'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_anime_set_states(
+    states: *const RawAnimeState,
+    count: usize,
+    fields: bool,
+    props: *mut c_void,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let states = unsafe { states_of(states, count) };
+    // SAFETY: the caller's.
+    match unsafe { set_states_raw(states, fields, props) } {
         Ok(()) => true,
         Err(e) => {
             // SAFETY: the caller's.
@@ -489,6 +619,31 @@ pub unsafe extern "C" fn zgx_timeline_add(
     let targets = (!targets.is_null()).then(|| unsafe { crate::text(targets, len) }.unwrap_or(""));
     // SAFETY: the caller's.
     let result = unsafe { timeline_add_raw(timeline, targets, params, at, set) };
+    // SAFETY: the caller's.
+    unsafe { done(result, "ui.timeline_add", why, data, user) }
+}
+
+/// `zgx_timeline_add` of number states, as `zgx_animate_states` takes them.
+///
+/// # Safety
+/// As `zgx_timeline_add`'s; `states` as `zgx_animate_states`'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_timeline_add_states(
+    timeline: *const c_void,
+    states: *const RawAnimeState,
+    count: usize,
+    fields: bool,
+    params: *mut c_void,
+    at: *const RawValue,
+    set: bool,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let states = unsafe { states_of(states, count) };
+    // SAFETY: the caller's.
+    let result = unsafe { timeline_add_states_raw(timeline, states, fields, params, at, set) };
     // SAFETY: the caller's.
     unsafe { done(result, "ui.timeline_add", why, data, user) }
 }

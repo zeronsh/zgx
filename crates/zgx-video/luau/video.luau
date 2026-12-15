@@ -109,6 +109,11 @@ for name, base in bases do
 	eases["inOut" .. name] = in_out(base)
 end
 video.eases = eases
+-- Each easing's name, for a curve given the function to run in Rust.
+local ease_names: { [any]: string } = {}
+for name, ease in eases do
+	ease_names[ease] = name
+end
 
 -- A CSS cubic-bezier, as an easing function.
 function video.bezier(x1: number, y1: number, x2: number, y2: number): (number) -> number
@@ -332,10 +337,29 @@ end
 function Frame.progress(self: any): number
 	return math.clamp(local_frame(self) / math.max(self.duration - 1, 1), 0, 1)
 end
+-- The frame of a plain time, less where it starts, worked out in Rust as
+-- the video's frame changes: what a property of it follows without running
+-- script each frame.
+local native_video_frame: any = nil
+local function native_frame(t: any): any
+	native_video_frame = native_video_frame or (ui :: any)._number(frame_state)
+	return native_video_frame - t.offset
+end
 -- A function of the frame to give a property: `opacity = f:map({ 0, 20 }, { 0, 1 })`.
+-- Of numbers, with an easing of `video.eases` (or none), it is worked out in
+-- Rust each frame; otherwise by this function.
 function Frame.map(self: any, input: { number }, output: { any }, opts: any?): () -> any
 	if self.plain then
 		local offset = self.offset
+		local o: any = opts
+		if o and type(o.ease) == "function" and ease_names[o.ease] then
+			o = table.clone(o)
+			o.ease = ease_names[o.ease]
+		end
+		local native = (ui :: any)._interpolate(native_frame(self), input, output, o)
+		if native then
+			return native
+		end
 		return function()
 			return video.interpolate(frame_state:get() - offset, input, output, opts)
 		end
@@ -349,6 +373,11 @@ function Frame.spring(self: any, opts: any?): () -> any
 	local o = table.clone(opts or {})
 	o.fps = o.fps or self.fps
 	if self.plain then
+		-- In Rust each frame, if its options are all numbers.
+		local native = (ui :: any)._spring(native_frame(self), o)
+		if native then
+			return native
+		end
 		local offset = self.offset
 		return function()
 			o.frame = frame_state:get() - offset

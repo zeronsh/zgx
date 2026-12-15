@@ -742,15 +742,28 @@ unsafe fn kind_made<const COMPOSED: bool>(
             }
         }
         kind::SLIDER => {
-            let value = unsafe { r.value_of::<f32>(tag::STATE_F32) }?;
+            // An `F32`, or a number state (a form's number field).
+            let value = match unsafe { r.value_of::<f32>(tag::STATE_F32) } {
+                Some(value) => Ok(value),
+                None => Err(unsafe { r.value_of::<f64>(tag::STATE_NUM) }?),
+            };
             let (min, max) = (r.min.unwrap_or(0.) as f32, r.max.unwrap_or(1.) as f32);
             if !(min.is_finite() && max.is_finite() && min < max) {
                 return None;
             }
-            let view = slider(r.label, value, min..=max);
-            match r.step.map(|s| s as f32) {
-                Some(step) if step.is_finite() && step > 0. => view.step(step),
-                _ => view,
+            let (label, step) = (r.label, r.step.map(|s| s as f32));
+            let made = move |value: Signal<f32>| {
+                let view = slider(label, value, min..=max);
+                match step {
+                    Some(step) if step.is_finite() && step > 0. => view.step(step),
+                    _ => view,
+                }
+            };
+            match value {
+                Ok(value) => made(value),
+                Err(number) => zgx::compose::component(move |cx| {
+                    made(bridged(cx, number, |v| *v as f32, |v| f64::from(*v)))
+                }),
             }
         }
         kind::PROGRESS => {
@@ -805,19 +818,25 @@ unsafe fn library<const COMPOSED: bool>(
             // SAFETY (each): the caller's.
             if let Some(value) = unsafe { r.value_of::<String>(tag::STATE_STR) } {
                 // Chosen by value, as Luau's: each option's text its value,
-                // its label (the value, if none) what it shows.
+                // its label (the value, if none) what it shows. A text none
+                // of them is (an app's, a form field's): none chosen, the
+                // text kept.
                 let shown: Vec<String> = (r.texts.iter().zip(r.labels))
                     .map(|(value, (label, _))| label.unwrap_or_else(|| value.clone()))
                     .collect();
                 let (label, values) = (r.label, std::rc::Rc::new(r.texts));
                 return Some(Made {
                     view: component(move |cx| {
-                        let back = values.clone();
+                        let (back, kept) = (values.clone(), value.clone());
                         let selected = bridged(
                             cx,
                             value,
-                            move |v| values.iter().position(|o| o == v).unwrap_or(0),
-                            move |i| back.get(*i).cloned().unwrap_or_default(),
+                            move |v| values.iter().position(|o| o == v).unwrap_or(usize::MAX),
+                            move |i| {
+                                back.get(*i)
+                                    .cloned()
+                                    .unwrap_or_else(|| kept.with_untracked(Clone::clone))
+                            },
                         );
                         segmented(label, selected, shown)
                     }),

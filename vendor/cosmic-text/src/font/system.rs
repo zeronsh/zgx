@@ -841,7 +841,8 @@ impl FontSystem {
         fallback: Option<Box<PlatformFallbackFn>>,
         standard: fn(&str) -> &'static [&'static str],
     ) {
-        let scale = self.platform.as_ref().map_or(1., |platform| platform.scale);
+        // (The scale text is drawn at: `set_device_scale`.)
+        let scale = self.shape_buffer.device_scale.max(1.);
         self.platform = fallback.map(|fallback| {
             Box::new(Platform {
                 fallback,
@@ -859,17 +860,22 @@ impl FontSystem {
     /// Text's substitute for Han at 16 px is `.PingFang UI SC`'s Text face
     /// at 1x but its Display face (narrower) from 20 device pixels, 1.25x
     /// and 2x. Shaping, optical size and tracking stay at the text's own
-    /// size, as Chrome's do. Whether that can change the faces text shapes
-    /// in (a platform fallback is installed and the scale moved): runs shaped
-    /// before are forgotten, and text laid out before is to be laid out
-    /// again. Nothing without a platform fallback (all but macOS).
+    /// size, as Chrome's do. A line's runs are a whole number of 64ths of
+    /// a device pixel wide, as Blink lays them out at the zoom. Whether the
+    /// scale moved: text laid out before is to be laid out again, and if it
+    /// can change the faces text shapes in (a platform fallback is
+    /// installed: macOS), runs shaped before are forgotten.
     #[cfg(feature = "std")]
     pub fn set_device_scale(&mut self, scale: f32) -> bool {
+        if !(scale.is_finite() && scale > 0.) || self.shape_buffer.device_scale.max(1.) == scale {
+            return false;
+        }
+        self.shape_buffer.device_scale = scale;
         let Some(platform) = &mut self.platform else {
-            return false;
+            return true;
         };
-        if platform.scale == scale || !(scale.is_finite() && scale > 0.) {
-            return false;
+        if platform.scale == scale {
+            return true;
         }
         platform.scale = scale;
         // What a search found may have been the platform's face at the old

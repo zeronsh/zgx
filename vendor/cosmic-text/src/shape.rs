@@ -142,6 +142,11 @@ pub struct ShapeBuffer {
     /// Buffer for sets of layout glyphs.
     glyph_sets: Vec<Vec<LayoutGlyph>>,
 
+    /// zgx: the device pixels a pixel of text is drawn at
+    /// (`FontSystem::set_device_scale`; 0, unset, is 1): a line's runs are
+    /// a whole number of 64ths of a device pixel wide (`snapped_run`).
+    pub(crate) device_scale: f32,
+
     /// zgx: the language the last run's Han characters were said to be in
     /// (`FontFeatures::HAN`, from `run_scripts`), which the fallback search
     /// reads for Han's fonts: written only where a run has Han.
@@ -231,6 +236,31 @@ fn guess_script(buffer: &mut harfrust::UnicodeBuffer, run: &str) {
     } else {
         buffer.guess_segment_properties();
     }
+}
+
+/// zgx: where a run of a line that started at `start` ends, its width up
+/// to the next `grid`th of a pixel (64 a device pixel: Blink's
+/// `LayoutUnit::FromFloatCeil`, at a device scale's zoom): `x` is where
+/// its `glyphs` took it, leftward if the line runs right to left. As
+/// Blink's, they stand at the run's left, what the width gains to their
+/// right: a right-to-left run's move left by it. Once a run, on lines of
+/// more than one.
+#[cold]
+#[inline(never)]
+fn snapped_run(glyphs: &mut [LayoutGlyph], start: f32, x: f32, rtl: bool, grid: f32) -> f32 {
+    if !rtl {
+        return start + snapped_width(x - start, grid);
+    }
+    let end = start - snapped_width(start - x, grid);
+    for glyph in glyphs {
+        glyph.x -= x - end;
+    }
+    end
+}
+
+/// zgx: `width` up to the next `grid`th of a pixel.
+fn snapped_width(width: f32, grid: f32) -> f32 {
+    math::ceilf(width * grid) / grid
 }
 
 fn shape_fallback(
@@ -2713,12 +2743,15 @@ enum LayoutDirection {
 }
 
 // Visual Line Ranges
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 struct VlRange {
     span: usize,
     start: WordGlyphPos,
     end: WordGlyphPos,
     level: unicode_bidi::Level,
+    /// zgx: how wide its words are (`add_to_visual_line`'s width; 0 for an
+    /// ellipsis or a hyphen), for its slack (`VisualLine::extent`).
+    w: f32,
 }
 
 impl Default for VlRange {
@@ -2728,6 +2761,7 @@ impl Default for VlRange {
             start: Default::default(),
             end: Default::default(),
             level: unicode_bidi::Level::ltr(),
+            w: 0.,
         }
     }
 }
@@ -2746,6 +2780,24 @@ struct VisualLine {
 }
 
 impl VisualLine {
+    /// zgx: how wide its glyphs are laid: `w`, and on a line of more than
+    /// one run where they're placed in fractions of a pixel, what each run
+    /// gains taken up to a whole number of `grid`ths (`snapped_run`), its
+    /// ellipsis and hyphen aside.
+    fn extent(&self, grid: Option<f32>) -> f32 {
+        match grid {
+            Some(grid) if self.ranges.len() > 1 => self.snapped_w(grid),
+            _ => self.w,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn snapped_w(&self, grid: f32) -> f32 {
+        let runs = self.ranges.iter().filter(|r| r.span != ELLIPSIS_SPAN && r.span != HYPHEN_SPAN);
+        self.w + runs.map(|r| snapped_width(r.w, grid) - r.w).sum::<f32>()
+    }
+
     fn clear(&mut self) {
         self.ranges.clear();
         self.spaces = 0;
@@ -3394,6 +3446,7 @@ impl ShapeLine {
             start,
             end,
             level: self.spans[span_index].level,
+            w: width,
         });
         vl.w += width;
         vl.spaces += number_of_blanks;
@@ -3908,6 +3961,7 @@ impl ShapeLine {
             start: WordGlyphPos::ZERO,
             end: WordGlyphPos::new(1, 0),
             level,
+            w: 0.,
         });
         line.w += w;
         line.hyphen_at = Some(at);
@@ -4025,6 +4079,7 @@ impl ShapeLine {
             start: WordGlyphPos::ZERO,
             end: WordGlyphPos::new(1, 0),
             level,
+            w: 0.,
         }
     }
 
@@ -4688,10 +4743,20 @@ impl ShapeLine {
         // Create the LayoutLines using the ranges inside visual lines
         let align = align.unwrap_or(if self.rtl { Align::Right } else { Align::Left });
 
+        // zgx: each run of a line (a bidi run, a span) is laid where Blink's
+        // line lays it, the one before it its shaped width up to the next
+        // 64th of a pixel wide (`LayoutUnit::FromFloatCeil`, as
+        // `ShapeResult::SnappedWidth` gives an item's): where glyphs are
+        // placed in fractions of a pixel, they land in the same quarter of a
+        // pixel as Chrome's. (Hinted, every advance is whole; on a monospace
+        // grid, the grid's.) A line is as wide as its runs (`extent`).
+        let grid = (hinting != Hinting::Enabled && match_mono_width.is_none())
+            .then(|| 64. * scratch.device_scale.max(1.));
+
         let line_width = width_opt.unwrap_or_else(|| {
             let mut width: f32 = 0.0;
             for visual_line in &visual_lines {
-                width = width.max(visual_line.w);
+                width = width.max(visual_line.extent(grid));
             }
             width
         });
@@ -4713,13 +4778,14 @@ impl ShapeLine {
             let mut y = 0.;
             let mut max_ascent: f32 = 0.;
             let mut max_descent: f32 = 0.;
+            let extent = visual_line.extent(grid);
             let alignment_correction = match (align, self.rtl) {
-                (Align::Left, true) => (line_width - visual_line.w).max(0.),
+                (Align::Left, true) => (line_width - extent).max(0.),
                 (Align::Left, false) => 0.,
                 (Align::Right, true) => 0.,
-                (Align::Right, false) => (line_width - visual_line.w).max(0.),
-                (Align::Center, _) => (line_width - visual_line.w).max(0.) / 2.0,
-                (Align::End, _) => (line_width - visual_line.w).max(0.),
+                (Align::Right, false) => (line_width - extent).max(0.),
+                (Align::Center, _) => (line_width - extent).max(0.) / 2.0,
+                (Align::End, _) => (line_width - extent).max(0.),
                 (Align::Justified, _) => 0.,
             };
 
@@ -4753,7 +4819,7 @@ impl ShapeLine {
                 // Don't justify the last line in a paragraph.
                 && index != number_of_visual_lines - 1
             {
-                (line_width - visual_line.w) / visual_line.spaces as f32
+                (line_width - extent) / visual_line.spaces as f32
             } else {
                 0.
             };
@@ -4765,6 +4831,9 @@ impl ShapeLine {
             };
 
             let mut decorations: Vec<DecorationSpan> = Vec::new();
+
+            // zgx: a line of one run is as wide as its glyphs.
+            let snaps_runs = grid.filter(|_| visual_line.ranges.len() > 1);
 
             let process_range = |range: Range<usize>,
                                  x: &mut f32,
@@ -4919,7 +4988,29 @@ impl ShapeLine {
                 }
             };
 
-            if self.rtl {
+            if let Some(grid) = snaps_runs {
+                // Each range of `order` is one run (`reorder`), placed from
+                // the line's left, or its right if it runs right to left.
+                let count = order.len();
+                for at in 0..count {
+                    let range = order[if self.rtl { count - 1 - at } else { at }].clone();
+                    let span = visual_line.ranges[range.start].span;
+                    let (start, first) = (x, glyphs.len());
+                    process_range(
+                        range,
+                        &mut x,
+                        &mut y,
+                        &mut glyphs,
+                        &mut decorations,
+                        &mut max_ascent,
+                        &mut max_descent,
+                    );
+                    // (An ellipsis and a hyphen take no slack: `extent`.)
+                    if span != ELLIPSIS_SPAN && span != HYPHEN_SPAN {
+                        x = snapped_run(&mut glyphs[first..], start, x, self.rtl, grid);
+                    }
+                }
+            } else if self.rtl {
                 for range in order.iter().rev().cloned() {
                     process_range(
                         range,
@@ -4953,7 +5044,7 @@ impl ShapeLine {
                 {
                     layout_lines.push(LayoutLine {
                         w: if align != Align::Justified {
-                            visual_line.w
+                            extent
                         } else if self.rtl {
                             start_x - x
                         } else {
@@ -4982,7 +5073,7 @@ impl ShapeLine {
 
             layout_lines.push(LayoutLine {
                 w: if align != Align::Justified {
-                    visual_line.w
+                    extent
                 } else if self.rtl {
                     start_x - x
                 } else {

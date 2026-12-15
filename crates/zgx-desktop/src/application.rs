@@ -2914,7 +2914,8 @@ impl Host {
             window_cursor: WindowCursor::default(),
             scroll: {
                 let mut scroll = crate::scroll_resample::ScrollResampler::default();
-                scroll.set_wheel_eases(cfg!(not(target_os = "macos")));
+                scroll.set_wheel_eases(crate::scrollers::wheel_eases());
+                scroll.set_wheel_ease_out(crate::scrollers::wheel_ease_out());
                 scroll
             },
             touch: Default::default(),
@@ -6726,19 +6727,7 @@ impl Host {
                     }
                     self.dispatch(InputEvent::ScrollGesture(gesture))?;
                 }
-                let step = crate::scrollers::wheel_step(
-                    self.context.viewport.with_untracked(|viewport| *viewport),
-                );
-                // A list's line is its row (`Ui::wheel_line_at`), as a table's
-                // is an `NSTableView`'s: measured, 3 lines of 24-point rows
-                // scrolled 72 points where a scroll view's moved 30.
-                #[cfg(target_os = "macos")]
-                let step = match self.context.ui.wheel_line_at(self.cursor.0, self.cursor.1) {
-                    Some(line) if matches!(delta, MouseScrollDelta::LineDelta(..)) => {
-                        (step.0, line)
-                    }
-                    _ => step,
-                };
+                let step = self.wheel_step_for(delta);
                 let (dx, dy) = shift_wheel(
                     delta,
                     wheel_delta(delta, self.scale_factor, step),
@@ -7177,6 +7166,74 @@ impl Host {
     /// A device pixel, in the window's zoomed points: where scrolled content
     /// rests crisp (`Touches::coast`, `Touches::wheel`, `Coast::sample_step`).
     /// `scale_factor` is already `display_scale * zoom` (`content_scale`).
+    /// A wheel's step across and down for `delta`, in logical pixels, where
+    /// the pointer is (`scrollers::wheel_step`): on macOS a list's row under
+    /// it, on a GTK desktop GTK's step for the view under it.
+    fn wheel_step_for(&self, delta: MouseScrollDelta) -> (f32, f32) {
+        let viewport = self.context.viewport.with_untracked(|viewport| *viewport);
+        let step = crate::scrollers::wheel_step(viewport);
+        // On Windows a notch is a share of the page of the view under the
+        // pointer, as WinUI's ScrollViewer's, in whole device pixels.
+        #[cfg(windows)]
+        let step = match delta {
+            MouseScrollDelta::LineDelta(x, y) if continuous_lines(x, y) => {
+                crate::scrollers::touchpad_step()
+            }
+            MouseScrollDelta::LineDelta(..) => {
+                let page = self
+                    .context
+                    .ui
+                    .wheel_page_at(self.cursor.0, self.cursor.1)
+                    .unwrap_or(viewport);
+                let (across, down) = crate::scrollers::wheel_step(page);
+                let unit = self.device_pixel();
+                let whole = |step: f32| {
+                    if unit > 0. {
+                        (step / unit).round() * unit
+                    } else {
+                        step
+                    }
+                };
+                (whole(across), whole(down))
+            }
+            _ => step,
+        };
+        // On a GTK desktop a notch steps by the page of the view under
+        // the pointer (`scrollers::gtk_step`), as GTK 4's does: 62 in
+        // a 488-pixel view, where a browser's line moved 40.
+        #[cfg(target_os = "linux")]
+        let step = match delta {
+            MouseScrollDelta::LineDelta(..) if crate::scrollers::gtk_wheel() => {
+                let (across, down) = self
+                    .context
+                    .ui
+                    .wheel_page_at(self.cursor.0, self.cursor.1)
+                    .unwrap_or(viewport);
+                // In whole device pixels, so a view a notch moves
+                // rests crisp (pow(500, 2/3) is 62.996).
+                let unit = self.device_pixel();
+                let whole = |page: f32| {
+                    let step = crate::scrollers::gtk_step(page);
+                    if unit > 0. {
+                        (step / unit).round() * unit
+                    } else {
+                        step
+                    }
+                };
+                (whole(across), whole(down))
+            }
+            _ => step,
+        };
+        // A list's line is its row (`Ui::wheel_line_at`), as a table's
+        // is an `NSTableView`'s: measured, 3 lines of 24-point rows
+        // scrolled 72 points where a scroll view's moved 30.
+        #[cfg(target_os = "macos")]
+        let step = match self.context.ui.wheel_line_at(self.cursor.0, self.cursor.1) {
+            Some(line) if matches!(delta, MouseScrollDelta::LineDelta(..)) => (step.0, line),
+            _ => step,
+        };
+        step
+    }
     fn device_pixel(&self) -> f32 {
         1. / self.scale_factor as f32
     }
@@ -8549,7 +8606,14 @@ impl Host {
         if !wanted {
             return;
         }
-        if self.frame_paced {
+        // A frame the compositor granted and that went unused (nothing new
+        // to show, so nothing committed: `present_ready`) leaves no frame
+        // callback pending, and a redraw asked for comes at once: an
+        // animation moving under a device pixel a frame drew nothing, asked
+        // again and spun (a touchpad coast's last second: a frame every
+        // 12 µs, until a step too small for the offset ended it). Its next
+        // frame waits for the refresh on the timer instead.
+        if self.frame_paced && !self.present_ready {
             if !self.frame_redraw_requested
                 && let Some(window) = &self.window
             {
@@ -11142,12 +11206,19 @@ impl Trackpad {
     }
 }
 /// A wheel's motion in logical pixels: its lines (Windows' notches) at
-/// `step`'s pixels each across and down (`scrollers::wheel_step`).
+/// `step`'s pixels each across and down (`scrollers::wheel_step`). A
+/// Wayland touchpad's pixels count as GTK 4 counts them
+/// (`touch::TOUCHPAD_FACTOR`).
 fn wheel_delta(delta: MouseScrollDelta, scale: f64, step: (f32, f32)) -> (f32, f32) {
     match delta {
         MouseScrollDelta::LineDelta(x, y) => (-x * step.0, -y * step.1),
         MouseScrollDelta::PixelDelta(p) => {
             let p = p.to_logical::<f32>(scale);
+            #[cfg(target_os = "linux")]
+            let p = winit::dpi::LogicalPosition::new(
+                p.x * crate::touch::TOUCHPAD_FACTOR,
+                p.y * crate::touch::TOUCHPAD_FACTOR,
+            );
             (-p.x, -p.y)
         }
     }
@@ -13209,7 +13280,12 @@ mod tests {
                 2.,
                 (30., 40.)
             ),
-            (-10., 20.)
+            // A Wayland touchpad's pixels count 2.5 times, as in GTK 4.
+            if cfg!(target_os = "linux") {
+                (-25., 50.)
+            } else {
+                (-10., 20.)
+            }
         );
     }
     #[test]
@@ -13527,7 +13603,9 @@ mod tests {
                 }
                 host.context.ui.prepare_frame();
                 self.scrolled = Some(offset.get());
-                self.step = crate::scrollers::wheel_step(host.context.viewport.get()).1;
+                self.step = host
+                    .wheel_step_for(winit::event::MouseScrollDelta::LineDelta(0., -1.))
+                    .1;
                 self.clicks = pressed;
                 host.suspend();
                 event_loop.exit();
@@ -13566,15 +13644,13 @@ mod tests {
             clicks: 0,
         };
         event_loop.run_app(&mut probe).unwrap();
-        // Every event arrived as the platform's would: 40 points of motion
-        // and a wheel line's step (down is positive in zgx).
+        // Every event arrived as the platform's would: 40 points of motion,
+        // counted 2.5 times as GTK's are, and a wheel line's step (down is
+        // positive in zgx).
         let step = probe.step;
         let scrolled = probe.scrolled.unwrap();
-        assert!(
-            (scrolled - (40. + step)).abs() < 0.01,
-            "{scrolled} vs {}",
-            40. + step
-        );
+        let moved = 40. * crate::touch::TOUCHPAD_FACTOR + step;
+        assert!((scrolled - moved).abs() < 0.01, "{scrolled} vs {moved}");
         assert_eq!(probe.clicks, 1, "the pointer tape pressed the button once");
     }
 

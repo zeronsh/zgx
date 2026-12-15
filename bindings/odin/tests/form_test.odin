@@ -165,3 +165,38 @@ a_form_is_filled_from_a_record_without_overwriting_an_edit :: proc(t: ^testing.T
 	testing.expect_value(t, ui.get(ui.form_str(f, Field.Name)), "Ada L.")
 	testing.expect(t, !ui.get(f.dirty))
 }
+
+@(private = "file")
+Setting :: enum {
+	Level,
+	Role,
+}
+
+@(test)
+a_form_binds_a_slider_and_a_segmented_control :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	f := ui.form([Setting]ui.Form_Value{.Level = 0.5, .Role = "Engineer"})
+	defer ui.release_form(f)
+	ui.mount(
+		h,
+		ui.column(
+			{
+				ui.slider({ui.label("Level"), ui.field(ui.form_field(f, Setting.Level))}),
+				ui.segmented({ui.label("Role"), ui.field(ui.form_field(f, Setting.Role)), ui.option("Engineer"), ui.option("Designer")}),
+			},
+		),
+	)
+	// The segmented control holds the chosen option's text.
+	testing.expect(t, ui.click(h, "Designer"))
+	testing.expect_value(t, ui.get(ui.form_str(f, Setting.Role)), "Designer")
+	testing.expect(t, ui.get(f.dirty))
+	// The slider moves the number field.
+	level := ui.form_field(f, Setting.Level)
+	testing.expect(t, ui.focus(level.ref))
+	testing.expect(t, ui.press_key(h, "ArrowRight"))
+	testing.expect(t, ui.get(ui.form_num(f, Setting.Level)) > 0.5)
+	// Set by the app, to a text none of the options shows: kept, none chosen.
+	ui.set(ui.form_str(f, Setting.Role), "Manager")
+	testing.expect_value(t, ui.get(ui.form_str(f, Setting.Role)), "Manager")
+}

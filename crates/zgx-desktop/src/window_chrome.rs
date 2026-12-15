@@ -1724,9 +1724,11 @@ mod win {
             followed("the wheel's lines");
             set(SPI_SETWHEELSCROLLCHARS, 5, false);
             followed("the wheel's characters");
+            // A twentieth of the view a line or character, as WinUI's
+            // ScrollViewer scrolls (`scrollers::step`).
             assert_eq!(
                 crate::scrollers::wheel_step((800., 600.)),
-                (5. * 100. / 3., 7. * 100. / 3.)
+                (5. * 800. / 20., 7. * 600. / 20.)
             );
             set(SPI_SETWHEELSCROLLLINES, u32::MAX, false);
             followed("one screen at a time");

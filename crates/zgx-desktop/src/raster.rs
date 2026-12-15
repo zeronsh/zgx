@@ -1133,9 +1133,10 @@ impl Raster {
                 let small = d::shadow_tile_small(tiled, sigma, core.width, core.height);
                 let key = (tiled.map(f32::to_bits), sigma.to_bits(), small);
                 let tile = side.map(|side| {
-                    self.shadow_tiles
-                        .remove(&key)
-                        .unwrap_or_else(|| (side, d::shadow_tile(tiled, sigma, side, small)))
+                    self.shadow_tiles.remove(&key).unwrap_or_else(|| {
+                        let tile = d::shadow_tile_for(tiled, sigma, side, core.width, core.height);
+                        (side, tile)
+                    })
                 });
                 let (x0, y0, x1, y1) = self.region(visible);
                 for y in y0..y1 {

@@ -279,3 +279,42 @@ a_wav_file_is_read_as_it_was_written :: proc(t: ^testing.T) {
 	_, _, _, why = ui.wav_read({1, 2, 3}, context.temp_allocator)
 	testing.expect(t, len(why) > 0)
 }
+
+@(test)
+a_voices_gain_eases_along_a_tween :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	testing.expect(t, ui.audio_offline())
+	defer ui.audio_end()
+	ui.mount(h, ui.text({"x"}))
+	samples := make([]f32, 48_000, context.temp_allocator)
+	for &s in samples {s = 0.5}
+	tone := ui.sound_from_samples(samples)
+	defer ui.release_sound(tone)
+	volume := ui.state(f64(1))
+	v := ui.play_sound(tone, {loop = true, gain = ui.tween(volume, 200, "linear")})
+	defer ui.release_voice(v)
+	render(960)
+	testing.expect(t, abs(loudest(render(480)) - 0.5) < 0.01)
+	// Half way down, then all the way.
+	ui.set(volume, 0)
+	ui.wait(h, 100)
+	render(960)
+	half := loudest(render(480))
+	testing.expectf(t, half > 0.1 && half < 0.4, "half way, got %v", half)
+	ui.wait(h, 200)
+	render(960)
+	testing.expect(t, loudest(render(480)) < 1e-3)
+	// A spring on a bus's gain, from a voice's own.
+	world := ui.bus("world")
+	defer ui.release_bus(world)
+	level := ui.state(f64(1))
+	ui.bus_gain(world, ui.spring(level))
+	ui.voice_gain(v, f32(1))
+	render(960)
+	testing.expect(t, abs(loudest(render(480)) - 0.5) < 0.01)
+	ui.set(level, 0)
+	ui.wait(h, 1000)
+	render(960)
+	testing.expect(t, loudest(render(480)) < 1e-3)
+}

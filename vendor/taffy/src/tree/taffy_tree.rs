@@ -860,6 +860,14 @@ impl<NodeContext> TaffyTree<NodeContext> {
         Ok(&self.nodes[node.into()].style)
     }
 
+    /// zgx: the [`Style`] of the provided `node`, to compare and take parts
+    /// of in place. A change layout reads goes through `set_style`, which
+    /// marks the node dirty.
+    #[inline]
+    pub fn style_mut(&mut self, node: NodeId) -> TaffyResult<&mut Style> {
+        Ok(&mut self.nodes[node.into()].style)
+    }
+
     /// Return this node layout relative to its parent
     #[inline]
     pub fn layout(&self, node: NodeId) -> TaffyResult<&Layout> {

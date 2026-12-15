@@ -3,6 +3,8 @@
 //! listed here.
 #[path = "../aat_caches_lazy.rs"]
 mod aat_caches_lazy;
+#[path = "../bidi_run_snap.rs"]
+mod bidi_run_snap;
 #[path = "../caret_place.rs"]
 mod caret_place;
 #[cfg(target_os = "macos")]

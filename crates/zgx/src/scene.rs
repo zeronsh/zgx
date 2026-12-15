@@ -2865,6 +2865,9 @@ struct TextSizes([Option<TextSize>; 3]);
 /// size.
 type TextSize = (Option<f32>, u32, f32, (f32, f32));
 impl TextSizes {
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
+    }
     fn find(&self, limit: Option<f32>, revision: u32) -> Option<(f32, f32)> {
         self.0
             .iter()
@@ -3148,28 +3151,34 @@ fn fitting_room_in_line(node: &Node, bits: u8, constraints: &mut Constraints) {
         constraints.percent_height = constraints.percent_height.or(constraints.height);
     }
 }
-/// Put `evicted` (most recent first) ahead of `sizes`' older entries, each
-/// constraint kept once, at most `PROBE_SIZES`.
-fn keep_sizes(sizes: &mut Vec<ProbeSize>, mut evicted: Vec<ProbeSize>) {
-    if evicted.is_empty() {
-        return;
-    }
-    // A constraint evicted is rarely among the sizes already (it was kept
-    // whole until now): looked for, and only then taken out.
-    if evicted
+/// Push `size`, evicted, onto `sizes`, whose entries from `from` on were
+/// evicted before it (`keep_sizes` then puts them first). An older entry
+/// with its constraint goes, and the oldest go to keep at most
+/// `PROBE_SIZES`, those the end would drop (older entries are each kept
+/// once): the list never grows past it, and nothing is allocated.
+#[inline(never)]
+fn evict_size(sizes: &mut Vec<ProbeSize>, from: &mut usize, size: ProbeSize) {
+    if let Some(at) = sizes[..*from]
         .iter()
-        .any(|m| sizes.iter().any(|kept| kept.constraints == m.constraints))
+        .position(|kept| kept.constraints == size.constraints)
     {
-        sizes.retain(|kept| !evicted.iter().any(|m| m.constraints == kept.constraints));
+        sizes.remove(at);
+        *from -= 1;
     }
-    // The oldest past the few kept go first, so only the rest move.
-    if evicted.len() >= PROBE_SIZES {
-        evicted.truncate(PROBE_SIZES);
-        *sizes = evicted;
-        return;
+    if sizes.len() >= PROBE_SIZES && *from > 0 {
+        *from -= 1;
+        sizes.remove(*from);
     }
-    sizes.truncate(PROBE_SIZES - evicted.len());
-    sizes.splice(0..0, evicted);
+    sizes.push(size);
+}
+/// The sizes evicted (`evict_size`), from `from` on, put ahead of the
+/// older ones, at most `PROBE_SIZES`.
+fn keep_sizes(sizes: &mut Vec<ProbeSize>, from: usize) {
+    if from < sizes.len() {
+        sizes.truncate(from + PROBE_SIZES);
+        let evicted = sizes.len() - from;
+        sizes.rotate_right(evicted);
+    }
 }
 /// A size flex distribution gives, on a 1/256 point grid: sharing out the
 /// room in floats drifts (644.00073 where 644 fits), and the drift would
@@ -3235,6 +3244,20 @@ fn truncates(node: &Node) -> bool {
         NodeKind::Text { .. } => node.style.text_options.overflow == Ellipsis,
         NodeKind::RichText { text } => text.options().overflow == Ellipsis,
         _ => false,
+    }
+}
+impl Scene {
+    /// Whether `id` is text that ends in an ellipsis, or the paragraph
+    /// holding it (`rich_text().truncate()`: an overlay over its rich text
+    /// alone): CSS's `text-overflow: ellipsis`, which clips (`overflow:
+    /// hidden`), so its automatic minimum is 0.
+    pub(crate) fn cuts_text(&self, id: NodeId) -> bool {
+        let node = self.node(id);
+        truncates(node)
+            || matches!(node.kind, NodeKind::Container(Layout::Overlay))
+                && matches!(self.children_raw(node).as_slice(), [only]
+                    if matches!(self.node(*only).kind, NodeKind::RichText { .. })
+                        && truncates(self.node(*only)))
     }
 }
 use crate::text_layout::min_content_lines;
@@ -6502,7 +6525,7 @@ impl Scene {
         }
         // Text that ends in an ellipsis clips what it cannot show, so a
         // truncated label shrinks past its longest word, as on the web.
-        if truncates(laid) {
+        if self.cuts_text(laid_out_as) {
             return 0.;
         }
         let specified = style.width;
@@ -12519,6 +12542,7 @@ impl Scene {
         stop: NodeId,
     ) {
         let layers = self.isolation_count + self.promoted_count > 0;
+        let alone_pending = self.alone_pending;
         let mut current = id;
         let mut first = true;
         let mut marked = 0u64;
@@ -12533,6 +12557,16 @@ impl Scene {
             } else {
                 self.tree_node_mut(current)
             };
+            // Past `id`, an ancestor a walk this pass marked as this one
+            // would: it marked every node above it as well, so this walk
+            // ends here (a row mounted walks the same ancestors once per
+            // node). Not while a walk stopped below its ancestors to lay one
+            // out alone: this one goes past that node.
+            if !first && !alone_pending && Self::walk_marked(node, keep_reads) {
+                #[cfg(debug_assertions)]
+                self.check_marked_above(current);
+                return;
+            }
             // The node it starts from as well, where that is the stop: its
             // children changed, its own size did not
             // (`invalidate_children_layout`).
@@ -12604,6 +12638,38 @@ impl Scene {
                 }
                 parent = node.parent;
             }
+        }
+    }
+    /// Whether `node` holds what a walk marking it would leave: its layout
+    /// marked and queued, its bounds unknown and, unless the walk keeps them
+    /// (`keep_reads`), what its layout read and its text sizes cleared. Not
+    /// one a walk stopped at to lay it out alone (`READS_KEPT`), whose
+    /// ancestors it left unmarked.
+    #[inline(always)]
+    fn walk_marked(node: &Node, keep_reads: bool) -> bool {
+        node.dirty & LAYOUT != 0
+            && node.queued
+            && node.bounds_valid.get() == 0
+            && match keep_reads {
+                true => node.reads.get() & READS_KEPT == 0,
+                false => node.reads.get() == 0 && node.text_size.get().is_empty(),
+            }
+    }
+    /// A walk ending at `id`, marked already (`walk_marked`): every node
+    /// above it, up to the boundary that walk stopped at, is marked too.
+    #[cfg(debug_assertions)]
+    fn check_marked_above(&self, id: NodeId) {
+        let mut at = Some(id);
+        while let Some(current) = at {
+            let node = self.node(current);
+            debug_assert!(
+                node.dirty & LAYOUT != 0 && node.queued,
+                "a walk ended at {id:?}, marked, but {current:?} above it isn't"
+            );
+            if Self::is_layout_boundary(node) {
+                break;
+            }
+            at = node.parent;
         }
     }
     /// Whether the walk up from a change stops at `id`, a child of a plain
@@ -17252,7 +17318,37 @@ impl Scene {
         let rich = crate::rich_text::RichText::new(text.clone(), runs)
             .unwrap()
             .with_options(style.text_options);
-        self.rich_measurer.measure_mounted(&rich, limit)
+        // Text that doesn't wrap, cut to its line (`truncate`: CSS's
+        // `white-space: nowrap; text-overflow: ellipsis`), is as wide as its
+        // line at any room, as CSS sizes it: the cut is drawn, not measured.
+        // A clamp past one line wraps, as CSS's `line-clamp` does.
+        let one_line = style.text_options.line_clamp.is_none_or(|n| n.get() == 1);
+        let limit = limit.filter(|_| style.text_wrap || !one_line);
+        self.rich_options_measured(&rich, limit)
+    }
+    /// Text with options (a clamp, an ellipsis) measured at `limit`. A
+    /// clamp's min-content probe (no room at all) breaks its lines at every
+    /// opportunity, never inside a word, as CSS's min-content does: its
+    /// longest word wide, the words past the clamp too, and its clamp's
+    /// lines tall.
+    fn rich_options_measured(
+        &self,
+        rich: &crate::rich_text::RichText,
+        limit: Option<f32>,
+    ) -> (f32, f32) {
+        let options = rich.options();
+        if limit == Some(0.) && options.line_clamp.is_some() {
+            // As wide as all its lines (a clamp's measure reads its own
+            // and the next), as tall as its clamp's.
+            let lines = rich.min_content_lines();
+            let width = self.rich_measurer.measure_mounted(&lines, None).0;
+            let height = self
+                .rich_measurer
+                .measure_mounted(&lines.with_options(options), None)
+                .1;
+            return (width, height);
+        }
+        self.rich_measurer.measure_mounted(rich, limit)
     }
     /// Rich text `id`'s size at `limit`, its kept size missing
     /// (`leaf_size`): measured, and kept. Out of line, as `text_size_unusual`.
@@ -17270,8 +17366,10 @@ impl Scene {
                     .rich_measurer
                     .measure_mounted(&text.min_content_lines(), None),
             }
-        } else {
+        } else if text.options() == Default::default() {
             self.rich_measurer.measure_mounted(text, limit)
+        } else {
+            self.rich_options_measured(text, limit)
         };
         TextSizes::remember(&self.node(id).text_size, limit, revision, size);
         size
@@ -17548,22 +17646,6 @@ impl Scene {
             // Results from before a node changed are stale; of the rest, all of
             // this pass's and the most recent few of earlier ones.
             // Earlier results past the few kept whole keep their sizes.
-            let mut earlier = 0;
-            let mut evicted = Vec::new();
-            node.alternates.retain(|m| {
-                let valid = m.constraints != constraints && (m.pass == pass || !dirty);
-                let whole = m.pass == pass || earlier < MEASUREMENT_ALTERNATES;
-                earlier += usize::from(valid && whole && m.pass != pass);
-                if valid && !whole {
-                    evicted.push(ProbeSize::from(m));
-                }
-                valid && whole
-            });
-            evicted.extend(
-                node.alternates
-                    .drain(PASS_RESULTS.min(node.alternates.len())..)
-                    .map(|m| ProbeSize::from(&m)),
-            );
             if dirty {
                 node.sizes
                     .retain(|m| m.constraints != constraints && m.pass == pass);
@@ -17572,7 +17654,24 @@ impl Scene {
                 // goes, rarely kept (looked for first).
                 node.sizes.retain(|m| m.constraints != constraints);
             }
-            keep_sizes(&mut node.sizes, evicted);
+            let mut earlier = 0;
+            let mut from = node.sizes.len();
+            node.alternates.retain(|m| {
+                let valid = m.constraints != constraints && (m.pass == pass || !dirty);
+                let whole = m.pass == pass || earlier < MEASUREMENT_ALTERNATES;
+                earlier += usize::from(valid && whole && m.pass != pass);
+                if valid && !whole {
+                    evict_size(&mut node.sizes, &mut from, ProbeSize::from(m));
+                }
+                valid && whole
+            });
+            for m in node
+                .alternates
+                .drain(PASS_RESULTS.min(node.alternates.len())..)
+            {
+                evict_size(&mut node.sizes, &mut from, ProbeSize::from(&m));
+            }
+            keep_sizes(&mut node.sizes, from);
         }
         let overfull = node.alternates.len() == MEASUREMENT_ALTERNATES + 1;
         node.arrange_dirty = true;
@@ -18255,12 +18354,11 @@ impl Scene {
             if self.contains(id) {
                 let node = self.node_mut(id);
                 let at = MEASUREMENT_ALTERNATES.min(node.alternates.len());
-                let evicted: Vec<_> = node
-                    .alternates
-                    .drain(at..)
-                    .map(|m| ProbeSize::from(&m))
-                    .collect();
-                keep_sizes(&mut node.sizes, evicted);
+                let mut from = node.sizes.len();
+                for m in node.alternates.drain(at..) {
+                    evict_size(&mut node.sizes, &mut from, ProbeSize::from(&m));
+                }
+                keep_sizes(&mut node.sizes, from);
             }
         }
         self.pending_layout_nodes += report.layout_nodes;
@@ -18474,11 +18572,11 @@ impl Scene {
                 continue;
             };
             if !node.alternates.is_empty() {
-                let sizes = std::mem::take(&mut node.alternates)
-                    .iter()
-                    .map(ProbeSize::from)
-                    .collect();
-                keep_sizes(&mut node.sizes, sizes);
+                let mut from = node.sizes.len();
+                for m in &std::mem::take(&mut node.alternates) {
+                    evict_size(&mut node.sizes, &mut from, ProbeSize::from(m));
+                }
+                keep_sizes(&mut node.sizes, from);
             }
         }
         // The lowest taken first from now on: what mounts next leaves the
@@ -24857,7 +24955,11 @@ mod tests {
                 let old: Vec<_> = (0..kept).map(size).collect();
                 let out: Vec<_> = evicted.iter().copied().map(size).collect();
                 let (mut ours, mut theirs) = (old.clone(), old);
-                keep_sizes(&mut ours, out.clone());
+                let mut from = ours.len();
+                for size in &out {
+                    evict_size(&mut ours, &mut from, *size);
+                }
+                keep_sizes(&mut ours, from);
                 before(&mut theirs, out);
                 assert_eq!(
                     widths(&ours),

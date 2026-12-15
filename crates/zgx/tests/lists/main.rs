@@ -40,6 +40,8 @@ mod scroll_moves_merged;
 mod scroll_padding;
 #[path = "../scroll_paging.rs"]
 mod scroll_paging;
+#[path = "../scroll_wheel_page.rs"]
+mod scroll_wheel_page;
 #[path = "../scrollbar_style.rs"]
 mod scrollbar_style;
 #[path = "../variable_virtual_list.rs"]
