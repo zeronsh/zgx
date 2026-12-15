@@ -44,6 +44,29 @@ impl TextInterface {
             .map_err(self.map_error())
     }
 
+    // zgx patch: the older calls Orca still makes, as GTK answers them.
+    fn get_text_at_offset(&self, offset: i32, boundary: u32) -> fdo::Result<(String, i32, i32)> {
+        self.node
+            .text_at_offset(offset, boundary)
+            .map_err(self.map_error())
+    }
+
+    fn get_text_before_offset(
+        &self,
+        offset: i32,
+        boundary: u32,
+    ) -> fdo::Result<(String, i32, i32)> {
+        self.node
+            .text_before_offset(offset, boundary)
+            .map_err(self.map_error())
+    }
+
+    fn get_text_after_offset(&self, offset: i32, boundary: u32) -> fdo::Result<(String, i32, i32)> {
+        self.node
+            .text_after_offset(offset, boundary)
+            .map_err(self.map_error())
+    }
+
     fn get_text(&self, start_offset: i32, end_offset: i32) -> fdo::Result<String> {
         self.node
             .text(start_offset, end_offset)

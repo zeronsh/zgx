@@ -150,10 +150,10 @@ fn a_scene_measured_its_hosts_way_takes_no_default_text_services() {
 }
 
 /// Without a renderer to trim the words it shapes as it draws, the text
-/// cache sweeps them as they grow: 450,000 labels' values churned headless
-/// leave cosmic-text's words bounded (untrimmed, they grow about 2.7 KB a
-/// frame, without end); `release_unused` empties both caches at once, and
-/// gives back the table the words filled.
+/// cache drops them as they grow: 450,000 labels' values churned headless
+/// leave its words bounded (untrimmed, they grow about 2.7 KB a frame,
+/// without end), and none in cosmic-text's run cache too; `release_unused`
+/// empties both caches at once, and gives back the table words filled.
 #[test]
 fn headless_words_stay_bounded_and_release_on_demand() {
     let services = TextServices::new();
@@ -165,9 +165,11 @@ fn headless_words_stay_bounded_and_release_on_demand() {
         text_signal(move || format!("Label {i}: {} items", counter.get() * 7 + i))
     })));
     let held = || {
-        let (shaped, compact) = services.text_cache().borrow().bytes();
-        let words = services.text_system().borrow().shape_run_cache.len();
-        (shaped + compact, words)
+        let cache = services.text_cache();
+        let cache = cache.borrow();
+        let (shaped, compact) = cache.bytes();
+        let runs = services.text_system().borrow().shape_run_cache.len();
+        (shaped + compact, cache.words_held().1, runs)
     };
     let frame = |n: u64| {
         counter.set(n);
@@ -175,25 +177,28 @@ fn headless_words_stay_bounded_and_release_on_demand() {
         ui.scene.borrow_mut().flush();
     };
     // 15,000 frames of 30 labels: 450,000 values, about 105,000 new words.
-    // Held, the words climb to where sweeps keep them and stay: the last
-    // third of the churn holds no more than the one before (but the words a
-    // few texts shape between two looks at the cache).
-    let mut most = [0; 3];
+    // Held, the words climb to where the cache drops them and stay: the
+    // last third of the churn holds no more than the one before (but the
+    // words a few texts shape between two looks at the cache).
+    let (mut most, mut runs) = ([0; 3], 0);
     for n in 1..=15000 {
         frame(n);
         let third = (n as usize - 1) / 5000;
-        most[third] = most[third].max(held().1);
+        let (_, words, run) = held();
+        most[third] = most[third].max(words);
+        runs = runs.max(run);
     }
     assert!(
-        most[2] <= most[1] + 256,
-        "{most:?} words held at most in each third"
+        most[2] <= most[1] + 256 * 1024,
+        "{most:?} bytes of words held at most in each third"
     );
     assert!(
-        most[2] < 60_000,
-        "{most:?} words held at most in each third"
+        most[2] < 8 * 1024 * 1024,
+        "{most:?} bytes of words held at most in each third"
     );
+    assert_eq!(runs, 0, "a plain label's words are kept once");
     services.release_unused();
-    assert_eq!(held(), (0, 0));
+    assert_eq!(held(), (0, 0, 0));
     // The words' table too, not only the words: it stays the size the churn
     // grew it to otherwise.
     assert_eq!(services.text_system().borrow().shape_run_cache.bytes(), 0);

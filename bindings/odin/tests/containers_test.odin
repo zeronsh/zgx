@@ -456,3 +456,100 @@ a_named_tree_built_again_for_its_first_animation_keeps_what_it_holds :: proc(t: 
 	testing.expect(t, !ui.has_text(h, "page one") && !ui.has_text(h, "named 2"))
 	testing.expect(t, ui.has_text(h, "page two") && ui.has_text(h, "named 1"))
 }
+
+// CSS scroll containers, Chrome's numbers: a scroll is as large as what it
+// holds where nothing sizes it, shrinks with its siblings by their bases in
+// a column too short, and growing takes what is left; a long growing one
+// shrinks a fixed sibling unless it holds (`shrink(0)`).
+@(test)
+an_unsized_scroll_is_as_large_as_what_it_holds :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	fit, head, list, short, held, long, page := ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref()
+	ui.mount(h, ui.column({
+		ui.w(600),
+		ui.items(.Start),
+		ui.scroll({ui.ref(fit), ui.div({ui.w(120), ui.h(30)})}),
+		ui.column({ui.w(200), ui.h(200), ui.div({ui.ref(head), ui.h(40)}), ui.scroll({ui.ref(list), ui.div({ui.h(400)})})}),
+		ui.column({
+			ui.w(200),
+			ui.h(200),
+			ui.div({ui.h(40)}),
+			ui.scroll({ui.ref(short), ui.grow(1), ui.div({ui.h(20)})}),
+			ui.div({ui.h(30)}),
+		}),
+		ui.column({
+			ui.w(200),
+			ui.h(200),
+			ui.div({ui.ref(held), ui.h(40), ui.shrink(0)}),
+			ui.scroll({ui.ref(long), ui.grow(1), ui.div({ui.h(400)})}),
+		}),
+		ui.row({ui.w(300), ui.h(100), ui.div({ui.w(80)}), ui.scroll({ui.ref(page), ui.grow(1), ui.div({ui.h(300)})})}),
+	}))
+	near :: proc(a, b: f32) -> bool {return abs(a - b) < 0.01}
+	r, _ := ui.bounds(fit)
+	testing.expectf(t, r[2] == 120 && r[3] == 30, "fit %v", r)
+	a, _ := ui.bounds(head)
+	b, _ := ui.bounds(list)
+	testing.expectf(t, near(a[3], 18.18) && near(b[3], 181.82), "head %v list %v", a, b)
+	r, _ = ui.bounds(short)
+	testing.expectf(t, r[3] == 130, "short %v", r)
+	a, _ = ui.bounds(held)
+	b, _ = ui.bounds(long)
+	testing.expectf(t, a[3] == 40 && b[3] == 160, "held %v long %v", a, b)
+	r, _ = ui.bounds(page)
+	testing.expectf(t, r[2] == 220 && r[3] == 100, "page %v", r)
+}
+
+// A form's error box: how many times its content was made.
+Error_Box :: struct {
+	made: int,
+}
+@(private = "file")
+error_of :: proc(message: string) -> ui.Node {
+	(cast(^Error_Box)context.user_ptr).made += 1
+	return ui.text({message})
+}
+
+// A text's presence shows nothing for "" (Luau's nil), enters and leaves
+// as the text changes, makes its content with its data, and its arguments
+// size its box.
+@(test)
+presence_follows_a_text_showing_nothing_for_empty :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	problem := ui.state("")
+	box: Error_Box
+	ui.mount(h, ui.column({
+		ui.presence({
+				value = problem,
+				text_content = error_of,
+				exit = {{"opacity", ui.Tween{from = 1, to = 0}}},
+				opts = {duration = 100, ease = "linear"},
+				data = &box,
+			}, {ui.w(200), ui.h(30)}),
+		ui.text({"form"}),
+	}))
+	// Its box is as tall as its arguments say, showing nothing or not.
+	below, ok := ui.headless_bounds(h, "form")
+	testing.expect(t, ok)
+	testing.expect_value(t, below[1], 30)
+	testing.expect_value(t, box.made, 0)
+	ui.set(problem, "Required")
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Required"))
+	testing.expect(t, box.made > 0)
+	ui.set(problem, "Too short")
+	ui.wait(h, 30)
+	testing.expect(t, ui.has_text(h, "Required"))
+	testing.expect(t, ui.has_text(h, "Too short"))
+	ui.wait(h, 300)
+	testing.expect(t, !ui.has_text(h, "Required"))
+	testing.expect(t, ui.has_text(h, "Too short"))
+	// Cleared: what showed leaves, and nothing enters.
+	ui.set(problem, "")
+	ui.wait(h, 300)
+	testing.expect(t, !ui.has_text(h, "Too short"))
+	below, _ = ui.headless_bounds(h, "form")
+	testing.expect_value(t, below[1], 30)
+}

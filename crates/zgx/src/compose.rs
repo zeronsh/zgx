@@ -410,7 +410,7 @@ pub(crate) fn watch_edges(
 }
 enum Kind {
     Container(Layout),
-    Text(String),
+    Text(crate::TextStr),
     BoundText(Box<dyn FnMut() -> String>),
     RichText(Box<dyn FnMut() -> Vec<crate::compose_rich::TextSpan>>),
     Button,
@@ -1524,6 +1524,14 @@ impl View {
         self.children.push(child.into());
         self
     }
+    /// Its children, to add to in place: what a tree built from data (a C
+    /// app's) pushes each child into, where `child` would move this view
+    /// in and out for each.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn children_mut(&mut self) -> &mut Vec<View> {
+        &mut self.children
+    }
     /// Add `child` before the existing children (what an owner adds as an
     /// element's first child).
     #[doc(hidden)]
@@ -1546,7 +1554,7 @@ impl View {
     #[doc(hidden)]
     pub fn filter_text(mut self, f: impl Fn(String) -> String + 'static) -> Self {
         self.kind = match std::mem::replace(&mut self.kind, Kind::Button) {
-            Kind::Text(text) => Kind::BoundText(Box::new(move || f(text.clone()))),
+            Kind::Text(text) => Kind::BoundText(Box::new(move || f(text.as_str().to_owned()))),
             Kind::BoundText(mut text) => Kind::BoundText(Box::new(move || f(text()))),
             kind => kind,
         };
@@ -2247,6 +2255,45 @@ impl View {
         self.accessibility_mut().description_when = Some(Box::new(description));
         self
     }
+    /// What this view controls (ARIA's `aria-controls`): the views of these
+    /// ids (`View::id`), as a tab controls its panel. Assistive technology
+    /// can go from it to them, and from them back. An id with no view
+    /// mounted, or none shown, is left out until there is.
+    ///
+    /// Set as the view's children close, with the regions of `child_when`:
+    /// an element's mount, which every view runs, keeps nothing of it.
+    #[doc(hidden)]
+    pub fn controls<I: Into<String>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
+        let ids: Box<[String]> = ids.into_iter().map(Into::into).collect();
+        if ids.is_empty() {
+            return self;
+        }
+        #[cfg(feature = "dom")]
+        {
+            self.accessibility_mut().controls = Some(ids.clone());
+            if __dom::DOM_ONLY {
+                return self;
+            }
+        }
+        self.rare_mut()
+            .conditional
+            .push(Box::new(move |ui: &mut Ui, parent, environment| {
+                // A scroll view's children go in its content, under its
+                // viewport: what controls is the view itself.
+                let scene = ui.scene.borrow();
+                let root = if scene.is_scroll_content(parent) {
+                    scene
+                        .parent(parent)
+                        .and_then(|viewport| scene.parent(viewport))
+                } else {
+                    Some(parent)
+                };
+                if let Some(root) = root {
+                    (ui.semantics.borrow_mut()).set_controls(root, ids, environment.registry);
+                }
+            }));
+        self
+    }
     /// Read after the name, as a hint (`aria-description`).
     pub fn accessible_description(mut self, description: impl Into<String>) -> Self {
         self.accessibility_mut().description = Some(description.into());
@@ -2785,9 +2832,10 @@ impl View {
         self.rare_mut().selectable = Some(selectable);
         self
     }
-    /// The highlight behind this selectable region's selected text, in place
-    /// of the theme's `selection` (and `selection.inactive`), as CSS's
-    /// `::selection { background }` does. For a selectable view.
+    /// The highlight behind this selectable region's or editor's selected
+    /// text, in place of the theme's `selection` (and `selection.inactive`),
+    /// as CSS's `::selection { background }` does. For a selectable view or
+    /// an editor.
     pub fn selection_color(self, color: crate::scene::Color) -> Self {
         self.selection_color_when(move || color)
     }
@@ -2802,7 +2850,7 @@ impl View {
             .background = Some(Box::new(color));
         self
     }
-    /// The colour of this selectable region's selected text, in place of
+    /// The colour of this selectable region's or editor's selected text, in place of
     /// the theme's `selection.text`, as CSS's `::selection { color }` does;
     /// transparent keeps each glyph's own. Glyphs recolour as they are laid
     /// out: nothing is shaped again.
@@ -2817,9 +2865,10 @@ impl View {
         self.rare_mut().selection_style.get_or_insert_default().text = Some(Box::new(color));
         self
     }
-    /// The corner radius of this selectable region's highlight, in place of
-    /// the theme's `selection.radius`, at most half a line; 0 draws its lines
-    /// as plain rectangles. For a selectable view.
+    /// The corner radius of this selectable region's or editor's highlight,
+    /// in place of the theme's `selection.radius`, at most half a line; 0
+    /// draws its lines as plain rectangles. For a selectable view or an
+    /// editor.
     pub fn selection_radius(self, radius: f32) -> Self {
         self.selection_radius_when(move || radius)
     }
@@ -3333,7 +3382,7 @@ impl CanvasLabels {
                 Some(&node) => {
                     scene.set_text_kind_sharing(
                         node,
-                        text.text.clone(),
+                        text.text.clone().into(),
                         text.color,
                         text.size,
                         &mut shared,
@@ -3342,7 +3391,7 @@ impl CanvasLabels {
                 }
                 None => {
                     let kind = NodeKind::Text {
-                        text: text.text.clone(),
+                        text: text.text.clone().into(),
                         color: text.color,
                         font_size: text.size,
                     };
@@ -3395,7 +3444,7 @@ impl CanvasLabels {
         before: Option<&crate::canvas::CanvasText>,
     ) {
         let kind = NodeKind::Text {
-            text: text.text.clone(),
+            text: text.text.clone().into(),
             color: text.color,
             font_size: text.size,
         };
@@ -3456,7 +3505,7 @@ impl CanvasLabels {
                 continue;
             }
             let kind = NodeKind::Text {
-                text: text.text.clone(),
+                text: text.text.clone().into(),
                 color: text.color,
                 font_size: text.size,
             };
@@ -3885,25 +3934,44 @@ fn mount_ancestor_list(
     let size = crate::scene::Style {
         height: None,
         intrinsic_height: false,
-        ..scroll_default_size(false)
+        ..list_default_size()
     };
     let root = ui.container(parent, Layout::Overlay, size);
     ui.semantics
         .borrow_mut()
-        .set(root, SemanticNode::new(Role::ScrollView, ""));
+        .set(root, SemanticNode::new(list_role(keyboard_navigation), ""));
     (root, region)
 }
-fn scroll_default_size(horizontal: bool) -> crate::scene::Style {
+/// What a virtual list is to assistive technology: with keyboard
+/// navigation its rows are list items (`compose_virtual_keyboard`), so it
+/// is their list, as a GtkListView is (and ARIA's `listitem` needs its
+/// `list`); without, a scroll view of what it holds.
+fn list_role(keyboard_navigation: bool) -> Role {
+    if keyboard_navigation {
+        Role::List
+    } else {
+        Role::ScrollView
+    }
+}
+/// A virtual list's size where nothing sizes it, 320 by 240: unlike a
+/// `scroll`, it is not as tall as what it holds, which would build every row.
+fn list_default_size() -> crate::scene::Style {
     crate::scene::Style {
         width: Some(320.),
-        height: (!horizontal).then_some(240.),
+        height: Some(240.),
         intrinsic_width: true,
-        intrinsic_height: !horizontal,
+        intrinsic_height: true,
         ..Default::default()
     }
 }
 /// A line or paragraph of text, wrapping at its width.
 pub fn text(value: impl Into<String>) -> View {
+    text_str(value.into())
+}
+/// [`text`] from text as a node holds it (a C or script tree's), not
+/// copied into a `String` first.
+#[doc(hidden)]
+pub fn text_str(value: impl Into<crate::TextStr>) -> View {
     View::new(Kind::Text(value.into()))
 }
 /// Text that follows what `compute` reads.
@@ -4971,7 +5039,7 @@ impl<K: Eq + 'static, L: Fn() -> Option<usize>> crate::selection::ListRows for S
 /// it builds when mounted (components, regions) is left out.
 pub(crate) fn view_text(view: &mut View) -> String {
     match &mut view.kind {
-        Kind::Text(text) => return text.clone(),
+        Kind::Text(text) => return text.as_str().to_owned(),
         Kind::BoundText(text) => return text(),
         Kind::RichText(spans) => return spans().iter().map(|span| &*span.text).collect(),
         _ => {}
@@ -6581,6 +6649,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                             width,
                             structure: length as u64,
                             settled: false,
+                            revision: u64::from(row_height.to_bits()),
                             focus_goes: keyboard_navigation,
                         },
                         row_height,
@@ -8994,7 +9063,7 @@ fn open_element(
             );
             root
         }
-        Kind::Text(text) => ui.label(parent, text, Default::default()),
+        Kind::Text(text) => ui.label_text(parent, text, Default::default()),
         Kind::BoundText(binding) => {
             compute = Some(binding);
             ui.label(parent, "", Default::default())
@@ -9200,9 +9269,11 @@ fn open_element(
             let mut defaults = Styles::new().overflow_hidden();
             defaults.merge(&view.styles);
             view.styles = defaults;
-            // 320 by 240 unless something sizes it: a parent stretching it
-            // across, `grow`, or its own `w`/`h` (which then hold).
-            let root = ui.container(parent, Layout::Overlay, scroll_default_size(horizontal));
+            // As large as what it holds unless something sizes it, as a CSS
+            // scroll container is: a parent stretching it across, its own
+            // `w`/`h`, or a line it shrinks in (it clips, so its automatic
+            // minimum is 0, and a growing scroll in a column fits).
+            let root = ui.container(parent, Layout::Overlay, Default::default());
             let mut semantics = SemanticNode::new(Role::ScrollView, "");
             semantics.scroll_axis = Some(if horizontal {
                 crate::semantics::ScrollAxis::Horizontal
@@ -9246,8 +9317,8 @@ fn open_element(
                 region = Some(built);
                 root
             } else {
-                // As a scroll view: 320 by 240 unless something sizes it (a
-                // parent stretching it across, `grow`, its own `w`/`h`).
+                // 320 by 240 unless something sizes it (a parent stretching
+                // it across, `grow`, its own `w`/`h`): `list_default_size`.
                 let mut defaults = Styles::new().overflow_hidden();
                 defaults.merge(&view.styles);
                 view.styles = defaults;
@@ -9261,10 +9332,10 @@ fn open_element(
                     rare.as_deref().is_some_and(|r| r.overscroll_contain),
                     rare.as_deref_mut().and_then(|r| r.edges.take()),
                 ));
-                let root = ui.container(parent, Layout::Overlay, scroll_default_size(false));
+                let root = ui.container(parent, Layout::Overlay, list_default_size());
                 ui.semantics
                     .borrow_mut()
-                    .set(root, SemanticNode::new(Role::ScrollView, ""));
+                    .set(root, SemanticNode::new(list_role(keyboard_navigation), ""));
                 root
             }
         }
@@ -9294,6 +9365,12 @@ fn open_element(
         ),
         Some(false) => ui.scene.borrow_mut().set_user_select(root, Some(false)),
         None => {}
+    }
+    // An editor's own selection colours (CSS's `::selection` on a field).
+    if let Some(editor) = &editor
+        && let Some(style) = rare.as_deref_mut().and_then(|r| r.selection_style.take())
+    {
+        crate::selection::style_editor(ui, root, editor.clone(), *style);
     }
     let own_focusable = rare.as_deref().and_then(|r| r.focusable);
     let focusable =
@@ -9621,6 +9698,7 @@ fn open_element(
             value,
             environment.typography.clone(),
             environment.services.get::<TaskRunner>(),
+            environment.services.get::<crate::frame::FrameClock>(),
         );
     }
     if let Some((value, range, step)) = slider_state {
@@ -9813,7 +9891,7 @@ fn open_element(
             },
             Default::default(),
         );
-        ui.scene.borrow_mut().set_scroll_copy(content, true);
+        ui.scene.borrow_mut().set_scroll_fits(root, content);
         scroll_layout_target.as_ref().unwrap().set(Some(content));
         (viewport, content)
     });
@@ -9948,10 +10026,22 @@ fn close_element(ui: &mut Ui, opened: Opened) -> NodeId {
             if !ui.scene.borrow().contains(root) {
                 return;
             }
-            ui.scene.borrow_mut().set_text(root, value.as_str());
-            // Only assistive technology reads it: while none does, later.
-            if !ui.defer_label(root) {
-                ui.semantics.borrow_mut().set_label(root, &value);
+            // Only assistive technology reads its name: while none does,
+            // later. Its name is the scene's text, shared.
+            let named = !ui.defer_label(root);
+            let label = {
+                let mut scene = ui.scene.borrow_mut();
+                scene.set_text(root, value.as_str());
+                if !named {
+                    None
+                } else if let NodeKind::Text { text, .. } = scene.kind(root) {
+                    Some(text.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(label) = label {
+                ui.semantics.borrow_mut().set_label_text(root, label);
                 update_button_labels(&ui, root);
             }
         });
@@ -9995,7 +10085,7 @@ fn close_element(ui: &mut Ui, opened: Opened) -> NodeId {
         let mut semantics = ui.semantics.borrow_mut();
         if semantics.get(root).is_some() {
             semantics.update(root, |node| {
-                node.label = label;
+                node.label = label.into();
                 node.named = true;
             });
         } else {
@@ -10070,6 +10160,7 @@ fn mount_flagged(
             },
             corrections: flags & AUTOCORRECT != 0,
         };
+        editor.set_corrected(asked.corrections);
         crate::editor_autocorrect::mount(ui, editor.clone(), platform, asked);
     }
     if flags & WINDOW_DRAG != 0 {
@@ -10241,11 +10332,21 @@ pub(crate) fn focus_movement(
     target: NodeId,
     viewport: NodeId,
     horizontal: bool,
+    content: Option<NodeId>,
 ) -> Option<f64> {
-    let padding = ui.scroll_padding(viewport);
+    let mut padding = ui.scroll_padding(viewport);
     let scene = ui.scene.borrow();
     if !scene.contains(target) || !scene.contains(viewport) {
         return None;
+    }
+    // The view's own padding scrolls with its content (`content`), and
+    // focus shows clear of it too, as it showed inside the padding box.
+    if let Some(own) = content.filter(|&content| scene.contains(content)) {
+        let own = scene.padding(own);
+        padding.top += own.top;
+        padding.right += own.right;
+        padding.bottom += own.bottom;
+        padding.left += own.left;
     }
     let target = scene.bounds(target);
     let shown = crate::scroll_reveal::padded(scene.bounds(viewport), padding);
@@ -10401,7 +10502,7 @@ pub(crate) fn reveal_in_list(
     if ui.input.focused() != Some(target) {
         return;
     }
-    let Some(movement) = focus_movement(&ui, target, viewport, false) else {
+    let Some(movement) = focus_movement(&ui, target, viewport, false, None) else {
         return;
     };
     if movement != 0. {
@@ -10468,7 +10569,13 @@ impl ScrollReveal {
         if ui.input.focused() != Some(target) || !ui.scene.borrow().contains(self.root) {
             return;
         }
-        let Some(movement) = focus_movement(ui, target, self.viewport, self.horizontal) else {
+        let Some(movement) = focus_movement(
+            ui,
+            target,
+            self.viewport,
+            self.horizontal,
+            Some(self.content),
+        ) else {
             return;
         };
         let along = |size: (f32, f32)| if self.horizontal { size.0 } else { size.1 };
@@ -10547,7 +10654,8 @@ fn mount_scroll(
         horizontal && scene.direction(root) == crate::scene::Direction::Rtl
     };
     let size = ui.observe_content_size(root);
-    let extent = ui.observe_content_size(content);
+    // What it holds with its padding, which scrolls with it (`content`'s).
+    let extent = ui.observe_size(content);
     // What a trackpad stretches it by past an edge (`elastic`): zero unless
     // the host scrolls elastically.
     let stretch = crate::elastic::register(
@@ -10770,18 +10878,17 @@ fn mount_scroll(
             true => scene.set_style(viewport, style),
             false => scene.set_style_within(viewport, style, root),
         }
+        // Across, what it holds fills the viewport; along the axis it
+        // scrolls, it is at least as long: the scene's, from the viewport's
+        // room (`scroll_content_style`), so an unsized scroll measures as
+        // large as what it holds, as a CSS scroll container does.
         let mut content_style = scene.style(content);
-        content_style.width = (!horizontal).then_some(width);
+        content_style.width = None;
         content_style.height = (horizontal && !fitted).then_some(height);
         content_style.height_percent = fitted.then_some(1.);
         content_style.flex_shrink = 0.;
-        // Along the axis it scrolls, what it holds is at least as long as
-        // the view, as a CSS scroll container lays its content out in all
-        // of its box: what grows, an auto margin or `justify` fills a view
-        // its content doesn't. (Its viewport's size is the view's, so this
-        // never sizes the view.)
-        content_style.min_width = horizontal.then_some(width);
-        content_style.min_height = (!horizontal).then_some(height);
+        content_style.min_width = None;
+        content_style.min_height = None;
         scene.set_style(content, content_style);
         let rtl = rtl_of(&scene);
         // Fitting (resized, or its content shrank), it can't scroll and
@@ -10981,7 +11088,7 @@ fn mount_image(
     source: Signal<Option<std::sync::Arc<crate::image::ImageData>>>,
     fit: Signal<crate::style::ImagePlacement>,
 ) {
-    use crate::scene::{Style, Transform};
+    use crate::scene::Style;
     let viewport = ui.container(
         root,
         Layout::Overlay,
@@ -11039,51 +11146,26 @@ fn mount_image(
                 ..Default::default()
             },
         );
-        // Its edges on whole device pixels in the box, as Chrome snaps an
-        // image's content rect (`ToPixelSnappedRect`): a picture fitted half
-        // a pixel in starts at the next one, its texels spread over the
-        // pixels it covers. (Filling the box on an axis, it is the box's
-        // span there, which the renderer lands on Chrome's pixels.)
-        let scale = scene.pixel_scale();
-        let (x, image_width) = snapped_span(
-            (width - image_width) * placement.position.0,
-            image_width,
-            width,
-            scale,
-        );
-        let (y, image_height) = snapped_span(
-            (height - image_height) * placement.position.1,
-            image_height,
-            height,
-            scale,
-        );
+        // Placed by layout, not moved after it: the scene lands its edges
+        // on whole device pixels from where they lie in the window, as
+        // Chrome snaps an image's content rect (`ToPixelSnappedRect`), not
+        // from the box's own pixels (a picture a third of a pixel down in a
+        // box half a pixel down starts on the pixel above, as Chrome's).
         scene.set_style(
             bitmap,
             Style {
                 width: Some(image_width),
                 height: Some(image_height),
                 absolute: true,
+                margin: crate::scene::Insets {
+                    left: (width - image_width) * placement.position.0,
+                    top: (height - image_height) * placement.position.1,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         );
-        scene.set_transform(bitmap, Transform { x, y });
     });
-}
-/// A span from `at`, `length` long in a box `room` long, its ends on whole
-/// device pixels at `scale` (none known: as it is): each end rounded, as
-/// Chrome snaps a rect. The box's own span is left as it is.
-fn snapped_span(at: f32, length: f32, room: f32, scale: f32) -> (f32, f32) {
-    if scale.is_nan()
-        || scale <= 0.
-        || !at.is_finite()
-        || !length.is_finite()
-        || (at == 0. && length == room)
-    {
-        return (at, length);
-    }
-    let start = (at * scale).round();
-    let end = ((at + length) * scale).round();
-    (start / scale, (end - start) / scale)
 }
 pub(crate) fn fitted_image_size(
     width: f32,
@@ -11118,15 +11200,19 @@ pub(crate) fn fitted_image_size(
 /// it covers.
 const SWEEP: std::time::Duration = std::time::Duration::from_millis(1400);
 const SWEEP_WIDTH: f32 = 0.3;
+/// The most frames a second it sweeps at: smooth across a bar, and half a
+/// fast display's.
+const SWEEP_RATE: f64 = 60.;
 /// A progress bar's fill: `value` of its width, or (NaN, "indeterminate")
 /// a stretch of it sweeping across while the work's size is unknown, as
-/// AppKit's and the web's do; still headless (no runner).
+/// AppKit's and the web's do (`sweep_progress`).
 fn mount_progress(
     ui: &mut Ui,
     root: NodeId,
     value: Signal<f32>,
     typography: Signal<Typography>,
     runner: Option<Rc<TaskRunner>>,
+    frames: Option<Rc<crate::frame::FrameClock>>,
 ) {
     use crate::scene::{Style, Transform};
     let size = ui.observe_content_size(root);
@@ -11146,9 +11232,9 @@ fn mount_progress(
     let theme = ui.theme_scope();
     let scene = ui.scene.clone();
     let semantics = ui.semantics.clone();
-    let sweeping: Rc<RefCell<Option<TaskToken>>> = Rc::default();
     // Where the sweep is, 0 to 1 across: a task moves it a frame at a time.
     let phase = ui.signal(0_f32);
+    sweep_progress(ui, root, value.clone(), phase.clone(), runner, frames);
     ui.bind(root, move || {
         let raw = value.get();
         let indeterminate = raw.is_nan();
@@ -11195,21 +11281,7 @@ fn mount_progress(
                     y: 0.,
                 },
             );
-            if sweeping.borrow().is_none()
-                && let Some(runner) = &runner
-            {
-                let (phase, start) = (phase.clone(), crate::clock::now());
-                *sweeping.borrow_mut() = Some(runner.spawn(Box::pin(async move {
-                    loop {
-                        crate::timer::sleep(std::time::Duration::from_millis(16)).await;
-                        let t = (crate::clock::since(start).as_secs_f32() / SWEEP.as_secs_f32())
-                            .fract();
-                        phase.set(t);
-                    }
-                })));
-            }
         } else {
-            sweeping.borrow_mut().take();
             scene.set_style(fill, geometry);
             // A translated full-size fill stays clipped to the content
             // viewport, so value-only updates change no layout. Right to
@@ -11226,6 +11298,53 @@ fn mount_progress(
         semantics.borrow_mut().update(root, |node| {
             node.numeric_value = (!indeterminate).then_some(normalized as f64)
         });
+    });
+}
+/// An indeterminate bar's sweep: `phase` stepped at the window's frames
+/// while the bar shows (on screen, its window presented), and otherwise no
+/// task and no frame asked for, so a window with one scrolled away, hidden
+/// or covered goes idle. Whether it shows is observed from its first
+/// indeterminate value: a bar that only ever knows its value observes
+/// nothing. Time runs from one start, so a bar shown again is where it
+/// would have been. Without a runner or a frame clock (headless) it stays
+/// where it starts.
+fn sweep_progress(
+    ui: &mut Ui,
+    root: NodeId,
+    value: Signal<f32>,
+    phase: Signal<f32>,
+    runner: Option<Rc<TaskRunner>>,
+    frames: Option<Rc<crate::frame::FrameClock>>,
+) {
+    let (Some(runner), Some(frames)) = (runner, frames) else {
+        return;
+    };
+    let weak = ui.downgrade();
+    let shows: RefCell<Option<(Signal<bool>, Signal<bool>)>> = RefCell::default();
+    let start = crate::clock::now();
+    let task: Rc<RefCell<Option<TaskToken>>> = Rc::default();
+    ui.retain(root, task.clone());
+    ui.bind(root, move || {
+        drop(task.borrow_mut().take());
+        if !value.get().is_nan() {
+            return;
+        }
+        let Some(ui) = weak.upgrade() else { return };
+        let (visible, presented) = shows
+            .borrow_mut()
+            .get_or_insert_with(|| (ui.observe_visibility(root), ui.observe_presentation()))
+            .clone();
+        if !(presented.get() && visible.get()) {
+            return;
+        }
+        let (phase, frames) = (phase.clone(), crate::frame::FrameClock::clone(&frames));
+        *task.borrow_mut() = Some(runner.spawn(Box::pin(async move {
+            loop {
+                frames.next().max_rate(SWEEP_RATE).await;
+                let t = crate::clock::since(start).as_secs_f32() / SWEEP.as_secs_f32();
+                phase.set(t.fract());
+            }
+        })));
     });
 }
 /// The value a slider's `event` moves it to from `now`, within `min` and
@@ -11350,6 +11469,12 @@ fn mount_slider(
         NodeKind::Rect(typography.with_untracked(|t| t.color_in(None))),
         Style::default(),
     );
+    // Their translations place them, as a range input lays its parts out:
+    // each edge on its nearest device pixel, as Chrome's (and moving one
+    // needs no layout).
+    for part in [rail, fill, thumb] {
+        ui.scene.borrow_mut().set_placed_by_translation(part, true);
+    }
     let thumb_theme = theme.clone();
     // The rail and fill follow the theme: the effect reads their tokens.
     {
@@ -11550,6 +11675,10 @@ pub(crate) struct Accessibility {
     /// `View::adjustable`: what moves a custom slider (boxed: few views
     /// have one).
     adjust: Option<Box<Adjust>>,
+    /// `View::controls`'s ids, for the DOM's `aria-controls` (a native
+    /// mount sets them with the view's regions).
+    #[cfg(feature = "dom")]
+    pub(crate) controls: Option<Box<[String]>>,
 }
 impl Accessibility {
     /// `Rare::merge_into`'s part for assistive technology: what the outer
@@ -11606,6 +11735,10 @@ impl Accessibility {
         if outer.adjust.is_some() {
             inner.adjust = outer.adjust;
         }
+        #[cfg(feature = "dom")]
+        if outer.controls.is_some() {
+            inner.controls = outer.controls;
+        }
     }
 }
 /// What moves a custom slider or spin button (`View::adjustable`): its
@@ -11660,6 +11793,8 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
         label,
         label_optional,
         adjust,
+        #[cfg(feature = "dom")]
+            controls: _,
     } = accessibility;
     // Composite widgets keep one Tab stop, as a browser's do.
     let focus_group = focus_group.or(match role {
@@ -11730,8 +11865,10 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
                 if !assistive.get() {
                     return;
                 }
+                // The label alone, compared in place: not the node copied
+                // to compare (`update`), as a row's changes every scroll.
                 let label = label();
-                tree.borrow_mut().update(root, |node| node.label = label);
+                tree.borrow_mut().set_label(root, &label);
             });
         }
     }
@@ -11894,11 +12031,11 @@ pub(crate) fn label_from_text(ui: &Ui, id: NodeId) {
             return;
         }
         match scene.kind(id) {
-            NodeKind::Text { text, .. } => text.to_string(),
+            NodeKind::Text { text, .. } => text.clone(),
             _ => return,
         }
     };
-    ui.semantics.borrow_mut().set_label(id, &text);
+    ui.semantics.borrow_mut().set_label_text(id, text);
     update_button_labels(ui, id);
 }
 /// Whether `id`'s content names it, as ARIA names a button, heading, tab,
@@ -11951,7 +12088,7 @@ fn optional_label(
         tree.borrow_mut().update(root, |node| {
             node.named = named;
             if named {
-                node.label = label;
+                node.label = label.into();
             }
         });
         if !named && let Some(ui) = weak.upgrade() {

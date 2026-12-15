@@ -48,6 +48,11 @@ struct FlexItem {
     /// The minimum size of the item. This differs from min_size above because it also
     /// takes into account content based automatic minimum sizes
     resolved_minimum_main_size: f32,
+    /// zgx: the cross space of the min-content probe of an automatic
+    /// minimum set aside while `resolved_minimum_main_size` holds its bound,
+    /// the item's own size: measured only if the item is flexed below that
+    /// size (`deferred_minimum`).
+    min_probe: Option<AvailableSpace>,
 
     /// The final offset of this item
     inset: Rect<Option<f32>>,
@@ -295,7 +300,7 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
     // 6. Resolve the flexible lengths of all the flex items to find their used main size.
     debug_log!("resolve_flexible_lengths");
     for line in &mut flex_lines {
-        resolve_flexible_lengths(line, &constants);
+        resolve_flexible_lengths(tree, line, &constants);
     }
 
     // 9.4. Cross Size Determination
@@ -558,6 +563,7 @@ fn generate_anonymous_flex_items(
                 frozen: false,
 
                 resolved_minimum_main_size: 0.0,
+                min_probe: None,
                 hypothetical_inner_size: Size::zero(),
                 hypothetical_outer_size: Size::zero(),
                 target_size: Size::zero(),
@@ -793,29 +799,27 @@ fn determine_flex_base_size(
 
         // zgx: measured only for an automatic minimum (upstream's eager
         // `unwrap_or` laid every item out at min-content, its named minimum
-        // then used instead; later taffy releases take a closure too).
-        child.resolved_minimum_main_size = style_min_main_size.unwrap_or_else(|| {
-            let min_content_main_size = {
-                let child_available_space = Size::MIN_CONTENT.with_cross(dir, cross_axis_available_space);
-
-                debug_log!("COMPUTE CHILD MIN SIZE:");
-                tree.measure_child_size(
-                    child.node,
-                    child_known_dimensions,
-                    child_parent_size,
-                    child_available_space,
-                    SizingMode::ContentSize,
-                    dir.main_axis(),
-                    Line::FALSE,
-                )
-            };
-
-            // 4.5. Automatic Minimum Size of Flex Items
-            // https://www.w3.org/TR/css-flexbox-1/#min-size-auto
-            let clamped_min_content_size =
-                min_content_main_size.maybe_min(child.size.main(dir)).maybe_min(child.max_size.main(dir));
-            clamped_min_content_size.maybe_max(padding_border_axes_sums.main(dir))
-        });
+        // then used instead; later taffy releases take a closure too). An
+        // item with its own main size within its flex basis is laid out
+        // the same with the bound of that minimum, its size, unless it is
+        // flexed below it, so it is measured only then
+        // (`resolve_flexible_lengths`).
+        let padding_border = padding_border_axes_sums.main(dir).unwrap_or(0.0);
+        child.min_probe = None;
+        child.resolved_minimum_main_size = match (style_min_main_size, child.size.main(dir)) {
+            (Some(min), _) => min,
+            (None, Some(size)) if size.maybe_min(child.max_size.main(dir)).max(padding_border) <= child.flex_basis => {
+                child.min_probe = Some(cross_axis_available_space);
+                size.maybe_min(child.max_size.main(dir)).max(padding_border)
+            }
+            (None, _) => automatic_minimum(
+                tree,
+                child,
+                dir,
+                (child_known_dimensions, child_parent_size, cross_axis_available_space),
+                padding_border,
+            ),
+        };
 
         let hypothetical_inner_min_main =
             child.resolved_minimum_main_size.maybe_max(padding_border_axes_sums.main(constants.dir));
@@ -826,6 +830,66 @@ fn determine_flex_base_size(
         child.hypothetical_inner_size.set_main(constants.dir, hypothetical_inner_size);
         child.hypothetical_outer_size.set_main(constants.dir, hypothetical_outer_size);
     }
+}
+
+/// zgx: an item's automatic minimum main size, its content at min-content
+/// (4.5. Automatic Minimum Size of Flex Items,
+/// https://www.w3.org/TR/css-flexbox-1/#min-size-auto), from its probe's
+/// known dimensions, parent size and cross space.
+#[inline(always)]
+fn automatic_minimum(
+    tree: &mut impl LayoutFlexboxContainer,
+    child: &FlexItem,
+    dir: FlexDirection,
+    (known_dimensions, parent_size, cross_axis_available_space): (
+        Size<Option<f32>>,
+        Size<Option<f32>>,
+        AvailableSpace,
+    ),
+    padding_border: f32,
+) -> f32 {
+    let child_available_space = Size::MIN_CONTENT.with_cross(dir, cross_axis_available_space);
+
+    debug_log!("COMPUTE CHILD MIN SIZE:");
+    let min_content_main_size = tree.measure_child_size(
+        child.node,
+        known_dimensions,
+        parent_size,
+        child_available_space,
+        SizingMode::ContentSize,
+        dir.main_axis(),
+        Line::FALSE,
+    );
+    min_content_main_size.maybe_min(child.size.main(dir)).maybe_min(child.max_size.main(dir)).max(padding_border)
+}
+
+/// zgx: the automatic minimum `determine_flex_base_size` set aside, its
+/// probe's known dimensions and parent size as it had them.
+#[cold]
+#[inline(never)]
+fn deferred_minimum(
+    tree: &mut impl LayoutFlexboxContainer,
+    child: &FlexItem,
+    constants: &AlgoConstants,
+    cross_axis_available_space: AvailableSpace,
+) -> f32 {
+    let dir = constants.dir;
+    let child_parent_size = Size::from_cross(dir, constants.node_inner_size.cross(dir));
+    let mut child_known_dimensions = child.size.with_main(dir, None);
+    if child.align_self == AlignSelf::Stretch && child_known_dimensions.cross(dir).is_none() {
+        child_known_dimensions.set_cross(
+            dir,
+            cross_axis_available_space.into_option().maybe_sub(child.margin.cross_axis_sum(dir)),
+        );
+    }
+    let padding_border = child.padding.main_axis_sum(dir) + child.border.main_axis_sum(dir);
+    automatic_minimum(
+        tree,
+        child,
+        dir,
+        (child_known_dimensions, child_parent_size, cross_axis_available_space),
+        padding_border,
+    )
 }
 
 /// Collect flex items into flex lines.
@@ -1164,7 +1228,7 @@ fn determine_container_main_size(
 ///
 /// # [9.7. Resolving Flexible Lengths](https://www.w3.org/TR/css-flexbox-1/#resolve-flexible-lengths)
 #[inline]
-fn resolve_flexible_lengths(line: &mut FlexLine, constants: &AlgoConstants) {
+fn resolve_flexible_lengths(tree: &mut impl LayoutFlexboxContainer, line: &mut FlexLine, constants: &AlgoConstants) {
     let total_main_axis_gap = sum_axis_gaps(constants.gap.main(constants.dir), line.items.len());
 
     // 1. Determine the used flex factor. Sum the outer hypothetical main sizes of all
@@ -1319,6 +1383,14 @@ fn resolve_flexible_lengths(line: &mut FlexLine, constants: &AlgoConstants) {
         //    If the item’s target main size was made larger by this, it’s a min violation.
 
         let total_violation = unfrozen.iter_mut().fold(0.0, |acc, child| -> f32 {
+            // zgx: an automatic minimum set aside binds only below its
+            // bound (`determine_flex_base_size`): measured then.
+            if child.target_size.main(constants.dir) < child.resolved_minimum_main_size {
+                if let Some(cross_axis_available_space) = child.min_probe.take() {
+                    child.resolved_minimum_main_size =
+                        deferred_minimum(tree, child, constants, cross_axis_available_space);
+                }
+            }
             let resolved_min_main: Option<f32> = child.resolved_minimum_main_size.into();
             let max_main = child.max_size.main(constants.dir);
             let clamped = child.target_size.main(constants.dir).maybe_clamp(resolved_min_main, max_main).max(0.0);
@@ -1371,11 +1443,28 @@ fn determine_hypothetical_cross_size(
 
         let child_known_main = constants.container_size.main(constants.dir).into();
 
+        // zgx: a stretched item in a single line of definite cross size is
+        // that size less its margins whatever it holds (its line is the
+        // container's size, step 15, and it stretches to it, step 11), so
+        // it is laid out once, at it, as Blink lays it out, not at its
+        // content's size first (upstream measured it with none).
+        let stretched = || {
+            let stretches = child.align_self == AlignSelf::Stretch
+                && !constants.is_wrap
+                && !child.margin_is_auto.cross_start(constants.dir)
+                && !child.margin_is_auto.cross_end(constants.dir);
+            constants.node_inner_size.cross(constants.dir).filter(|_| stretches).map(|inner| {
+                (inner - child.margin.cross_axis_sum(constants.dir))
+                    .maybe_clamp(child.min_size.cross(constants.dir), child.max_size.cross(constants.dir))
+                    .max(padding_border_sum)
+            })
+        };
         let child_cross = child
             .size
             .cross(constants.dir)
             .maybe_clamp(child.min_size.cross(constants.dir), child.max_size.cross(constants.dir))
-            .maybe_max(padding_border_sum);
+            .maybe_max(padding_border_sum)
+            .or_else(stretched);
 
         let child_available_cross = available_space
             .cross(constants.dir)

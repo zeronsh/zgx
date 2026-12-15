@@ -43,6 +43,33 @@ impl TextHighlight {
         shape_pieces(&self.rects, self.radius, (x, y), scale, &mut pieces);
         pieces
     }
+    /// Its rectangles at (`x`, `y`), square, each edge on its device pixel
+    /// at `scale` (`device_pixel`) as Blink's selection rects are
+    /// (`ToPixelSnappedRect`): where the node lies, not where its box would
+    /// snap to, so a line between pixels lands as Chrome's does.
+    #[doc(hidden)]
+    pub fn device_rects(&self, x: f32, y: f32, scale: f32) -> impl Iterator<Item = Rect> + '_ {
+        self.rects.iter().map(move |r| {
+            let (left, top) = (device_pixel(x + r.x, scale), device_pixel(y + r.y, scale));
+            let right = device_pixel(x + r.x + r.width, scale);
+            let bottom = device_pixel(y + r.y + r.height, scale);
+            Rect::new(left, top, right - left, bottom - top)
+        })
+    }
+}
+
+/// `v` points on the nearest whole device pixel at `scale` (none: as it
+/// is), a half rounding down the page and to the right, as Blink snaps a
+/// caret's and a selection's rects. Blink adds in 64ths of a pixel
+/// (`LayoutUnit`); an `f32` sum of thirds or sevenths lands a hair under a
+/// half that is one, so `v` is first taken to its 64th.
+#[doc(hidden)]
+#[inline]
+pub fn device_pixel(v: f32, scale: f32) -> f32 {
+    match scale > 0. {
+        true => (((v * scale * 64.).round() / 64.) + 0.5).floor() / scale,
+        false => v,
+    }
 }
 
 /// `TextHighlight::pieces` of `rects` rounded by `radius`, into `pieces`.
@@ -53,7 +80,7 @@ fn shape_pieces(
     scale: f32,
     pieces: &mut Vec<HighlightPiece>,
 ) {
-    let snap = |value: f32| (value * scale).round() / scale;
+    let snap = |value: f32| device_pixel(value, scale);
     let pixel = 1. / scale;
     let mut rects = rects.to_vec();
     rects.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
@@ -209,7 +236,29 @@ pub struct DropShadow {
     /// this one's.
     pub color: Color,
 }
+/// A drop shadow as drawn (first: what the renderer reads) and its offset
+/// as given, for a new pixel grid (`Scene::set_pixel_scale`).
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub(super) struct CastShadow {
+    /// Its offset on whole device pixels (`DropShadow::on_pixels`).
+    drawn: DropShadow,
+    given: Transform,
+}
 impl DropShadow {
+    /// It moved by whole device pixels at `scale` (none: as it is), rounded
+    /// down as Chrome's is: 3 points at 1.25x are 3 pixels, not 3.75, and
+    /// -3 are -4.
+    pub(crate) fn on_pixels(mut self, scale: f32) -> Self {
+        if scale > 0. {
+            let on = |at: f32| (at * scale + 1e-3).floor() / scale;
+            self.offset = Transform {
+                x: on(self.offset.x),
+                y: on(self.offset.y),
+            };
+        }
+        self
+    }
     /// Where it can paint, for a subtree painting in `ink`.
     pub(crate) fn ink(&self, ink: Rect) -> Rect {
         ink.translated(self.offset).expand(self.blur.max(0.) * 3.)
@@ -428,7 +477,7 @@ impl Scene {
     /// and its gap evened out; a rounded one round its middle, its gap
     /// evened out round it. Its dots (`BorderStyle::DOTTED`) are square up
     /// to 3 device pixels wide, round past that; CSS's dashes
-    /// (`BorderStyle::CSS_DASHED`) in its ratio for the width on screen.
+    /// (`BorderStyle::CssDashed`) in its ratio for the width on screen.
     pub fn set_outline_style(&mut self, id: NodeId, style: crate::decoration::BorderStyle) {
         let held = self
             .cold
@@ -622,6 +671,13 @@ impl Scene {
         self.cold
             .as_ref()
             .is_some_and(|cold| !cold.outside_fade.is_empty())
+    }
+    /// Whether some node holds a mask made at the flush (`set_clip_path`,
+    /// `set_css_mask`, `set_mask_gradient`): a style with neither a clip
+    /// path nor a CSS mask has nothing of theirs to take away otherwise.
+    #[inline]
+    pub(crate) fn holds_masks(&self) -> bool {
+        (self.cold.as_ref()).is_some_and(|cold| !cold.mask_gradients.is_empty())
     }
     /// Show node `id`'s subtree through CSS's mask layers (`CssMask`), in
     /// place of an image mask; `None`, or a mask of no image: no more mask.
@@ -853,20 +909,33 @@ impl Scene {
     /// the shadow's colour; `None`: no more. It paints as a cached layer
     /// while it has one, and the shadow is that layer's, blurred once: a
     /// shadow moved or recoloured composites again without repainting it.
+    /// On a pixel grid (`set_pixel_scale`), it lies on whole device pixels
+    /// from what casts it, its offset rounded down as Chrome's is
+    /// (`drop_shadow` gives it so).
     pub fn set_drop_shadow(&mut self, id: NodeId, shadow: Option<DropShadow>) {
         let shadow = shadow.filter(|shadow| shadow.color.3 > 0);
-        let held = self
-            .cold
-            .as_ref()
-            .and_then(|cold| cold.drop_shadows.get(&id));
-        if !self.contains(id) || held == shadow.as_ref() {
+        let held = self.cold.as_ref().and_then(|cold| {
+            let cast = cold.drop_shadows.get(&id)?;
+            Some(DropShadow {
+                offset: cast.given,
+                ..cast.drawn
+            })
+        });
+        if !self.contains(id) || held == shadow {
             return;
         }
         self.damage_subtree(id);
         let shadowed = shadow.is_some();
+        let scale = self.pixel_scale;
         let maps = self.cold.get_or_insert_default();
         let had = match shadow {
-            Some(shadow) => maps.drop_shadows.insert(id, shadow),
+            Some(shadow) => maps.drop_shadows.insert(
+                id,
+                CastShadow {
+                    drawn: shadow.on_pixels(scale),
+                    given: shadow.offset,
+                },
+            ),
             None => maps.drop_shadows.remove(&id),
         }
         .is_some();
@@ -888,6 +957,39 @@ impl Scene {
         self.invalidate(id, COMPOSITE);
         self.damage_subtree(id);
     }
+    /// Each drop shadow on the pixel grid as it is now, from its offset as
+    /// given: one that moves damages where it was and where it is.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn place_drop_shadows(&mut self) {
+        let scale = self.pixel_scale;
+        let Some(cold) = &self.cold else {
+            return;
+        };
+        let mut moved = Vec::new();
+        for (id, cast) in cold.drop_shadows.iter() {
+            let given = DropShadow {
+                offset: cast.given,
+                ..cast.drawn
+            };
+            let drawn = given.on_pixels(scale);
+            if drawn != cast.drawn {
+                moved.push((*id, drawn));
+            }
+        }
+        for (id, drawn) in moved {
+            self.damage_subtree(id);
+            if let Some(cast) = self
+                .cold
+                .as_mut()
+                .and_then(|cold| cold.drop_shadows.get_mut(&id))
+            {
+                cast.drawn = drawn;
+            }
+            self.invalidate(id, COMPOSITE);
+            self.damage_subtree(id);
+        }
+    }
     /// Whether any node has a drop shadow.
     #[inline(always)]
     pub fn has_drop_shadows(&self) -> bool {
@@ -895,13 +997,15 @@ impl Scene {
             .as_ref()
             .is_some_and(|cold| !cold.drop_shadows.is_empty())
     }
-    /// Node `id`'s drop shadow (`set_drop_shadow`), if it has one.
+    /// Node `id`'s drop shadow (`set_drop_shadow`), if it has one, as it's
+    /// drawn: on the pixel grid.
     #[inline]
     pub fn drop_shadow(&self, id: NodeId) -> Option<&DropShadow> {
         self.cold
             .as_ref()
             .filter(|cold| !cold.drop_shadows.is_empty())
             .and_then(|cold| cold.drop_shadows.get(&id))
+            .map(|cast| &cast.drawn)
     }
     /// Whether any node has text shadows.
     #[inline(always)]

@@ -703,7 +703,7 @@ impl TextLayout for Inset {
     fn line_carets(&self, text: &str) -> Option<Vec<LineCarets>> {
         let mut lines = self.inner.line_carets(text)?;
         for line in &mut lines {
-            for x in &mut line.carets {
+            for x in line.carets.iter_mut().chain(&mut line.ends) {
                 *x += self.dx;
             }
         }
@@ -742,6 +742,12 @@ pub struct LineCarets {
     pub height: f32,
     /// The caret's x before each grapheme in `range`, then at its end.
     pub carets: Vec<f32>,
+    /// Each grapheme's trailing edge (its right, right to left its left),
+    /// which is the next caret but where the direction changes after it:
+    /// there the next caret is in the other run. Empty where the shaper
+    /// doesn't say (each grapheme then ends at the next caret).
+    #[doc(hidden)]
+    pub ends: Vec<f32>,
 }
 /// Shaped text's geometry: its size, carets, hit testing and selection
 /// rectangles, in the layout's own logical coordinates.

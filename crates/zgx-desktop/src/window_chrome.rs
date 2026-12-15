@@ -1516,6 +1516,241 @@ mod win {
             assert_eq!(Rc::strong_count(&caption), 1, "given back with the window");
         }
 
+        /// Each Windows setting the host follows, changed as Settings and
+        /// Control Panel change it (`SystemParametersInfoW`, saved and
+        /// announced: a broadcast `WM_SETTINGCHANGE`), reaches a running
+        /// window, and read again it is the window's: animation effects, the
+        /// text cursor's thickness, the double-click time and box, the drag
+        /// threshold, and the wheel's lines and characters (and "one screen
+        /// at a time"). The caret's blink rate, which Windows announces to
+        /// no window, is read again as the window comes to the front; set to
+        /// "none" (`INFINITE`) the caret stays solid. It changes the signed-in
+        /// user's settings and puts them back: CI's windows job runs it
+        /// alone, and it does nothing where `CI` isn't set.
+        #[test]
+        #[ignore = "changes the user's settings: CI's windows job runs it alone"]
+        fn each_setting_changed_live_is_followed() {
+            use std::{
+                ffi::c_void,
+                sync::{
+                    Arc,
+                    atomic::{AtomicUsize, Ordering},
+                },
+                time::{Duration, Instant},
+            };
+            use windows::Win32::UI::{
+                Input::KeyboardAndMouse::GetDoubleClickTime,
+                WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, DispatchMessageW, GetCaretBlinkTime,
+                    GetSystemMetrics, MSG, PM_REMOVE, PeekMessageW, SM_CXDOUBLECLK, SM_CXDRAG,
+                    SM_CYDOUBLECLK, SM_CYDRAG, SPI_GETCARETWIDTH, SPI_GETCLIENTAREAANIMATION,
+                    SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SPI_SETCARETWIDTH,
+                    SPI_SETCLIENTAREAANIMATION, SPI_SETDOUBLECLICKTIME, SPI_SETDOUBLECLKHEIGHT,
+                    SPI_SETDOUBLECLKWIDTH, SPI_SETDRAGHEIGHT, SPI_SETDRAGWIDTH,
+                    SPI_SETWHEELSCROLLCHARS, SPI_SETWHEELSCROLLLINES, SPIF_SENDCHANGE,
+                    SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_ACTION,
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCaretBlinkTime, SystemParametersInfoW,
+                    TranslateMessage, WINDOW_EX_STYLE, WS_POPUP,
+                },
+            };
+            if std::env::var_os("CI").is_none() {
+                eprintln!("skipped: it changes the user's settings, and CI isn't set");
+                return;
+            }
+            // SAFETY (each): reads one setting into a local of its size.
+            let get = |action: SYSTEM_PARAMETERS_INFO_ACTION| {
+                let mut value = 0u32;
+                unsafe {
+                    SystemParametersInfoW(
+                        action,
+                        0,
+                        Some((&raw mut value).cast()),
+                        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                    )
+                }
+                .expect("a setting");
+                value
+            };
+            // Saved and announced, as Settings does. Some take their value
+            // in `uiParam`, the rest in `pvParam` itself.
+            let set = |action: SYSTEM_PARAMETERS_INFO_ACTION, value: u32, in_pv: bool| {
+                let (ui, pv) = match in_pv {
+                    true => (0, Some(value as usize as *mut c_void)),
+                    false => (value, None),
+                };
+                // SAFETY: a value, no pointer to fill.
+                unsafe {
+                    SystemParametersInfoW(action, ui, pv, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE)
+                }
+                .expect("a setting changed");
+            };
+            // The user's own, put back however the test ends.
+            struct Restore(Vec<Box<dyn Fn()>>);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    for restore in self.0.drain(..).rev() {
+                        restore();
+                    }
+                }
+            }
+            // SAFETY: reads system settings.
+            let (blink, click, click_box, drag) = unsafe {
+                (
+                    GetCaretBlinkTime(),
+                    GetDoubleClickTime(),
+                    (
+                        GetSystemMetrics(SM_CXDOUBLECLK),
+                        GetSystemMetrics(SM_CYDOUBLECLK),
+                    ),
+                    (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)),
+                )
+            };
+            let (animate, caret, lines, chars) = (
+                get(SPI_GETCLIENTAREAANIMATION),
+                get(SPI_GETCARETWIDTH),
+                get(SPI_GETWHEELSCROLLLINES),
+                get(SPI_GETWHEELSCROLLCHARS),
+            );
+            let _restore = Restore(vec![Box::new(move || {
+                set(SPI_SETCLIENTAREAANIMATION, animate, true);
+                set(SPI_SETCARETWIDTH, caret, true);
+                set(SPI_SETDOUBLECLICKTIME, click, false);
+                set(SPI_SETDOUBLECLKWIDTH, click_box.0 as u32, false);
+                set(SPI_SETDOUBLECLKHEIGHT, click_box.1 as u32, false);
+                set(SPI_SETDRAGWIDTH, drag.0 as u32, false);
+                set(SPI_SETDRAGHEIGHT, drag.1 as u32, false);
+                set(SPI_SETWHEELSCROLLLINES, lines, false);
+                set(SPI_SETWHEELSCROLLCHARS, chars, false);
+                // SAFETY: sets one system setting.
+                let _ = unsafe { SetCaretBlinkTime(blink) };
+            })]);
+            // What `UISettings` announces of them (`system_colors::watch`),
+            // told in the log.
+            let announced = Arc::new(AtomicUsize::new(0));
+            let told = announced.clone();
+            let _watcher = crate::system_colors::watch(move || {
+                told.fetch_add(1, Ordering::Relaxed);
+            });
+            let caption = Rc::new(Caption {
+                frameless: false,
+                buttons: false,
+                rtl: false,
+                shown: Cell::new(true),
+                height: None,
+                zoom: Cell::new(1.),
+                resizable: Cell::new(true),
+                fixed_size: Cell::new(false),
+                settings_changed: Cell::new(false),
+                glass: Cell::new(None),
+                accent: Cell::new(false),
+                hovered: Cell::new(None),
+                pressed: Cell::new(None),
+                tracking: Cell::new(false),
+                wake: RefCell::new(None),
+            });
+            // SAFETY: a plain top-level window of a system class (a
+            // broadcast reaches it, shown or not), with the subclass `apply`
+            // installs, which takes its reference back on WM_NCDESTROY.
+            let hwnd = unsafe {
+                let hwnd = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    0,
+                    0,
+                    10,
+                    10,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                let data = Rc::into_raw(caption.clone()) as usize;
+                assert!(SetWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID, data).as_bool());
+                hwnd
+            };
+            // The window told, its messages handled as a loop would: a
+            // window synced afresh, as the host does then.
+            let followed = |what: &str| {
+                let start = Instant::now();
+                while !caption.settings_changed.get() && start.elapsed() < Duration::from_secs(3) {
+                    let mut message = MSG::default();
+                    // SAFETY: this thread's messages, dispatched.
+                    unsafe {
+                        while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                            let _ = TranslateMessage(&message);
+                            DispatchMessageW(&message);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(
+                    caption.settings_changed.replace(false),
+                    "{what}: the window wasn't told"
+                );
+                let ui = Ui::new(800., 600.);
+                crate::system_colors::sync(&ui);
+                crate::scrollers::sync(&ui);
+                ui
+            };
+            set(SPI_SETCLIENTAREAANIMATION, 0, true);
+            let ui = followed("animation effects off");
+            assert!(ui.theme().system_preferences().reduced_motion);
+            set(SPI_SETCLIENTAREAANIMATION, 1, true);
+            let ui = followed("animation effects on");
+            assert!(!ui.theme().system_preferences().reduced_motion);
+            set(SPI_SETCARETWIDTH, 5, true);
+            assert_eq!(followed("the caret's width").caret_width(), 5.);
+            set(SPI_SETDOUBLECLICKTIME, 900, false);
+            assert_eq!(
+                followed("the double-click time").input.double_click_time(),
+                Duration::from_millis(900)
+            );
+            set(SPI_SETDOUBLECLKWIDTH, 20, false);
+            followed("the double-click box's width");
+            set(SPI_SETDOUBLECLKHEIGHT, 12, false);
+            let ui = followed("the double-click box's height");
+            assert_eq!(ui.input.double_click_area(), Some((20., 12.)));
+            set(SPI_SETDRAGWIDTH, 10, false);
+            followed("the drag threshold across");
+            set(SPI_SETDRAGHEIGHT, 10, false);
+            assert_eq!(
+                followed("the drag threshold down").input.drag_threshold(),
+                10.
+            );
+            set(SPI_SETWHEELSCROLLLINES, 7, false);
+            followed("the wheel's lines");
+            set(SPI_SETWHEELSCROLLCHARS, 5, false);
+            followed("the wheel's characters");
+            assert_eq!(
+                crate::scrollers::wheel_step((800., 600.)),
+                (5. * 100. / 3., 7. * 100. / 3.)
+            );
+            set(SPI_SETWHEELSCROLLLINES, u32::MAX, false);
+            followed("one screen at a time");
+            assert_eq!(crate::scrollers::wheel_step((800., 600.)).1, 600. * 0.875);
+            // SAFETY: sets one system setting.
+            unsafe { SetCaretBlinkTime(300) }.expect("a blink time");
+            let ui = Ui::new(800., 600.);
+            crate::system_colors::sync(&ui);
+            let blink = ui.caret_blink_settings().expect("a blinking caret");
+            assert_eq!(blink.on, Duration::from_millis(300));
+            // SAFETY: sets one system setting.
+            if unsafe { SetCaretBlinkTime(u32::MAX) }.is_ok() {
+                crate::system_colors::sync(&ui);
+                assert_eq!(ui.caret_blink_settings(), None, "\"none\" keeps it solid");
+            }
+            // SAFETY: made above; its subclass's reference comes back.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            assert_eq!(Rc::strong_count(&caption), 1, "given back with the window");
+            eprintln!(
+                "UISettings announced {} of these changes",
+                announced.load(Ordering::Relaxed)
+            );
+        }
+
         /// What each glass asks of Windows, which reads no accent back. Plain
         /// glass is the accent's blur, with no system backdrop and no frame
         /// under the client; with Transparency effects off, the material's

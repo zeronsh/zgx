@@ -263,12 +263,14 @@ foreign lib {
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_wheel_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, dx, dy: f32) -> bool ---
 	zgx_headless_drag_text :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, to: [^]u8, to_len: uint) -> bool ---
+	zgx_headless_drag_out :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, x, y: f32) -> bool ---
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
 	zgx_headless_scrollbar :: proc(headless: Raw_Headless, out: ^[8]f32) -> bool ---
 	zgx_headless_system :: proc(headless: Raw_Headless, prefers, held: u32) ---
 	zgx_headless_paste :: proc(headless: Raw_Headless) -> bool ---
 	zgx_headless_copy :: proc(headless: Raw_Headless, text: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_headless_save_into :: proc(headless: Raw_Headless, dir: Raw_Str) ---
+	zgx_headless_click_notification :: proc(headless: Raw_Headless, tag: Raw_Str) ---
 	zgx_headless_download :: proc(f: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_headless_sockets :: proc(headless: Raw_Headless, echo: bool) ---
 	zgx_headless_key :: proc(headless: Raw_Headless, name: [^]u8, len: uint, held: u32) -> bool ---
@@ -389,6 +391,7 @@ foreign lib {
 	zgx_open_url :: proc(at: [^]u8, len: uint) -> bool ---
 	zgx_badge :: proc(at: [^]u8, len: uint) -> bool ---
 	zgx_notify :: proc(title: [^]u8, title_len: uint, body: [^]u8, body_len: uint, tag: [^]u8, tag_len: uint, done: Raw_Notified, data, user: rawptr) ---
+	zgx_notification_clicked :: proc(tag: [^]u8, tag_len: uint, f: Raw_Callback, data, user: rawptr) ---
 	zgx_open_files :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
@@ -479,6 +482,7 @@ foreign lib {
 	zgx_term_terminal :: proc(term: rawptr) -> rawptr ---
 	zgx_term_id :: proc(term: rawptr) -> u64 ---
 	zgx_term_on_event :: proc(term: rawptr, f: proc "c" (data, user: rawptr, e: ^Raw_Term_Event), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_term_tell :: proc(term: rawptr, e: ^Raw_Term_Event) ---
 	zgx_term_on_clipboard_read :: proc(term: rawptr, f: proc "c" (data, user: rawptr, request: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
 	zgx_term_clipboard_answer :: proc(request: rawptr, allow: bool) ---
 	zgx_term_text :: proc(term: rawptr, which: u32, f: Raw_Text_Fn, data, user: rawptr) ---
@@ -497,6 +501,7 @@ foreign lib {
 	zgx_web_view :: proc(web: rawptr) -> rawptr ---
 	zgx_web_id :: proc(web: rawptr) -> u64 ---
 	zgx_web_on_event :: proc(web: rawptr, f: proc "c" (data, user: rawptr, e: ^Raw_Web_Event), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_tell :: proc(web: rawptr, e: ^Raw_Web_Event) ---
 	zgx_web_text :: proc(web: rawptr, which: u32, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_web_num :: proc(web: rawptr, which: u32) -> f64 ---
 	zgx_web_pointer :: proc(web: rawptr, out: ^[2]f32) -> bool ---

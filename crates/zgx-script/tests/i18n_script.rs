@@ -268,7 +268,7 @@ fn labels(h: &mut Harness, role: zgx::semantics::Role) -> Vec<String> {
         .borrow()
         .iter()
         .filter(|(_, node)| node.role == role)
-        .map(|(_, node)| node.label.clone())
+        .map(|(_, node)| node.label.to_string())
         .collect()
 }
 
