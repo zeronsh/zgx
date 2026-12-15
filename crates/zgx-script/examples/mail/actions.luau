@@ -6,15 +6,12 @@ local M = {}
 -- The messages the list shows now, newest first as stored, for the list
 -- and for the actions that move on to the next of them: kept in Rust as
 -- the messages change (an archive judges the one it wrote, not 4000). A
--- search reads the subject and the sender, a test of its own.
+-- search reads the subject and the sender, in Rust too.
 M.shown = ui.sorted(state.messages, function()
-	local mailbox, needle = state.mailbox:get(), string.lower(state.query:get())
+	local mailbox, needle = state.mailbox:get(), state.query:get()
 	local filter: any = if mailbox == "Starred" then { starred = true } else { mailbox = mailbox }
 	if needle ~= "" then
-		filter = function(m: state.Message): boolean
-			local here = if mailbox == "Starred" then m.starred else m.mailbox == mailbox
-			return here and string.find(string.lower(m.subject .. " " .. m.from), needle, 1, true) ~= nil
-		end
+		filter.subject = { contains = needle, case = false, also = { "from" } }
 	end
 	return { filter = filter }
 end)

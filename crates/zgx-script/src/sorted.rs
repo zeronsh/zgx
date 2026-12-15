@@ -7,7 +7,8 @@
 //! new spec sorts it all again). `by` is a field's name, read in Rust, or a
 //! function of an item; `filter` keeps the items a function is true for,
 //! or whose fields pass a table's tests, read in Rust (`{ sector = "Tech",
-//! symbol = { contains = "AB" } }`). Functions are called only for the
+//! symbol = { contains = "AB" } }`; `also = { "name" }`, other fields that
+//! may hold the text instead). Functions are called only for the
 //! items that changed, untracked. The rows `set_key` writes are logged for
 //! the views reading a list (`WriteLog`), so a view finds them without
 //! comparing every row, and its slots are written where the order moved
@@ -107,17 +108,23 @@ enum By {
     Function(Function),
 }
 /// What a table `filter` asks of a field: to equal a value, or (a string)
-/// to hold a text, `case = false` folding ASCII letters' case.
+/// to hold a text, `case = false` folding ASCII letters' case; `also`, the
+/// other fields that may hold it instead (a search of a subject and its
+/// sender).
 #[derive(Clone, PartialEq)]
 enum Test {
     Equals(Value),
-    Contains { text: Rc<str>, case: bool },
+    Contains {
+        text: Rc<str>,
+        case: bool,
+        also: Option<Rc<[Rc<str>]>>,
+    },
 }
 impl Test {
     fn passes(&self, value: Option<&Value>) -> bool {
         match self {
             Test::Equals(want) => value == Some(want),
-            Test::Contains { text, case } => {
+            Test::Contains { text, case, .. } => {
                 let held = match value {
                     Some(Value::Str(s)) => std::borrow::Cow::Borrowed(&**s),
                     Some(Value::Text(t)) => t.to_cow(),
@@ -164,9 +171,16 @@ impl Filter {
                             } else {
                                 text.to_ascii_lowercase()
                             };
+                            let also = match t.get::<Option<Vec<String>>>("also")? {
+                                Some(also) if !also.is_empty() => {
+                                    Some(also.into_iter().map(Rc::<str>::from).collect())
+                                }
+                                _ => None,
+                            };
                             Test::Contains {
                                 text: text.into(),
                                 case,
+                                also,
                             }
                         }
                         value => Test::Equals(<Value as mlua::FromLua>::from_lua(value, lua)?),
@@ -197,7 +211,17 @@ impl Filter {
         tests
             .iter()
             .zip(hints.iter_mut())
-            .all(|((name, test), hint)| test.passes(Kept::field(item, name, hint)))
+            .all(|((name, test), hint)| {
+                test.passes(Kept::field(item, name, hint))
+                    || matches!(test, Test::Contains { also: Some(also), .. }
+                    if Filter::also_passes(test, also, item))
+            })
+    }
+    /// Whether one of the `also` fields of a `contains` test holds its text.
+    #[cold]
+    fn also_passes(test: &Test, also: &[Rc<str>], item: &Value) -> bool {
+        also.iter()
+            .any(|name| test.passes(Kept::field(item, name, &mut Hint::default())))
     }
 }
 #[derive(Clone)]
