@@ -556,9 +556,15 @@ height). Asked of the iterator, not kept on each run, so walking lines pays
 nothing for it. zgx-gpu places each line's baseline from it at its own
 scale, as CSS does in device pixels (the ascent and descent each rounded, the
 half leading above floored: zgx-text's `Baselines`). A CSS line box
-(`inline_line_box`) is marked `LayoutLine::css_box` and has no strut: its
-baseline stays where layout put it. The flag sits in the line's padding, as
-any more would make every line larger and each copy of one longer.
+(`inline_line_box`) is marked `LayoutLine::css` (`css_box()`), with its
+strut, the run's reaching highest above its baseline (`css_strut()`), so a
+line of mixed sizes is placed as Chrome places it in device pixels (a 22 px
+word in 14 px text on 28 px lines a device pixel higher at 1.5x and 2x than
+its strut in points puts it). The strut is that run's ascent and line
+height in 64ths of a point, two `u16`s where the line had padding beside a
+flag (72 bytes either way, zgx-text's `a_layout_line_is_no_larger`); its
+descent follows from the line's `max_ascent`. A line holding an inline box
+has none: its baseline stays where layout put it.
 
 ## The platform's fallback, tracked
 
