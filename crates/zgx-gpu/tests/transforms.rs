@@ -1330,14 +1330,17 @@ fn a_still_shrunk_layers_edges_are_covered_once() {
 /// points at 0.9 on a display of 2×: a pixel higher). The window's scale
 /// as it is: 16 point Geist's normal line is 31 pixels at 1.5×, with no
 /// leading over its ascent and descent there, but a pixel less above its
-/// baseline at 1.35 over 0.9 in f32 (1.4999999), floored.
+/// baseline at 1.35 over 0.9 in f32 (1.4999999), floored. Lower in its
+/// box, its top between pixels of the smaller scale, the baseline is
+/// rounded with that fraction, once, as Chrome puts the glyphs on a pixel
+/// of the layer: not each rounded apart (a pixel low at 1.5x and 0.9).
 #[test]
 fn text_shown_smaller_keeps_its_baseline_where_it_is_laid_out() {
     let _gpu_fixture = gpu_fixture();
     const GEIST: &[u8] = include_bytes!("fonts/GeistVariable-subset.ttf");
     // The last row its glyphs ink at `window`, drawn at `shown` about its
     // box's corner, in Geist or the default face.
-    let last_row = |window: f32, shown: f32, size: f32, geist: bool| {
+    let last_row = |window: f32, shown: f32, size: f32, geist: bool, inset: f32| {
         let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
         gpu.set_scale_factor(window);
         let mut scene = Scene::new(SIZE as f32 / window, SIZE as f32 / window);
@@ -1346,6 +1349,10 @@ fn text_shown_smaller_keeps_its_baseline_where_it_is_laid_out() {
         scene.set_pixel_scale(window);
         let card = label(&mut scene, 10., 10., (60., 24.), size);
         let text = scene.children(card)[0];
+        // Down in its box by layout, as a padded label's text is.
+        let mut style = scene.style(text).clone();
+        style.margin.top = inset;
+        scene.set_style(text, style);
         scene.set_kind(
             text,
             NodeKind::Text {
@@ -1383,22 +1390,33 @@ fn text_shown_smaller_keeps_its_baseline_where_it_is_laid_out() {
             .find(|y| (0..SIZE).any(|x| a[(y * SIZE + x) as usize] > 127))
             .expect("inked")
     };
-    // Those where the two roundings part.
+    // Those where the roundings part, at each of a few places down in
+    // its box. A place where the baseline falls on a half exactly (35 at
+    // 0.9) goes as f32 rounds the product, in Chrome as here: none here.
     for (window, size, shown, geist) in [
         (2., 18., 0.9, false),
         (2., 18., 0.7, false),
         (2., 12., 0.8, false),
         (1.5, 16., 0.9, true),
+        (1.5, 16., 0.7, true),
     ] {
-        // Its box's corner at 10 points; its baseline the row after its ink.
-        let corner = 10. * window;
-        let laid = last_row(window, 1., size, geist) + 1 - corner as u32;
-        let expected = (corner + laid as f32 * shown).round() as u32 - 1;
-        assert_eq!(
-            last_row(window, shown, size, geist),
-            expected,
-            "{size} at {shown} at {window}x: laid out {laid} below its box"
-        );
+        // (On whole pixels of the window: its top a fraction there is
+        // scaled with that fraction, not snapped first.)
+        for inset in [0., 2., 4., 6.] {
+            // Its box's corner at 10 points; its baseline the row after its
+            // ink.
+            let corner = 10. * window;
+            let laid = last_row(window, 1., size, geist, inset) + 1 - corner as u32;
+            let exact = corner + laid as f32 * shown;
+            if (exact.fract() - 0.5).abs() < 0.01 {
+                continue;
+            }
+            assert_eq!(
+                last_row(window, shown, size, geist, inset),
+                exact.round() as u32 - 1,
+                "{size} at {shown} at {window}x, {inset} down: laid out {laid} below its box"
+            );
+        }
     }
 }
 
