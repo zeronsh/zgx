@@ -1599,6 +1599,21 @@ fn copy_blocker_of(
             {
                 return None;
             }
+            // A border drawn over what it holds (`border_over`, an editor's)
+            // paints its ring alone: a view inset past it and its corners
+            // has nothing of it over the content.
+            NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }
+                if item.border_pass
+                    && quad.decoration.is_none()
+                    && quad.outline.is_none_or(|outline| !outline.visible())
+                    && item
+                        .bounds
+                        .expand(-quad.border_width - quad.radius)
+                        .intersection(clip)
+                        == Some(clip) =>
+            {
+                return None;
+            }
             NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } => quad.paint_bounds(item.bounds),
             _ => item.bounds,
         };
@@ -27703,6 +27718,63 @@ mod copy_blocker_tests {
         compose::prelude::{rgba, *},
         widgets::Ui,
     };
+
+    /// A border drawn over a box's content (an editor's) paints its ring
+    /// alone: a list inset past it copies with nothing of the border to
+    /// repaint. A list it runs over repaints where it does.
+    #[test]
+    fn a_border_drawn_over_a_list_repaints_only_its_ring() {
+        for inset in [10., 0.] {
+            let mut ui = Ui::new(200., 160.);
+            let offset = ui.signal(0_f32);
+            let rows = virtual_list(
+                offset.clone(),
+                24.,
+                2,
+                || 1000,
+                |i| i,
+                |_, key, _| {
+                    div().w_full().h(24.).bg(if key % 2 == 0 {
+                        rgb(0x223344)
+                    } else {
+                        rgb(0x334455)
+                    })
+                },
+            )
+            .w(180. - 2. * inset)
+            .h(140. - 2. * inset);
+            let editor = div()
+                .absolute()
+                .left(10.)
+                .top(10.)
+                .size(180., 140.)
+                .p(inset)
+                .bg(rgb(0x101010))
+                .border(1.)
+                .border_color(rgb(0x505050))
+                .border_over(true)
+                .rounded(4.)
+                .child(rows);
+            ui.mount(overlay().w(200.).h(160.).child(editor));
+            ui.prepare_frame();
+            ui.scene.borrow_mut().flush();
+            offset.set(14.);
+            ui.prepare_frame();
+            let damage = ui.scene.borrow_mut().flush().damage;
+            let scene = ui.scene.borrow();
+            let items = scene.layer_items_within(None, None);
+            assert!(items.iter().any(|item| item.border_pass), "a border pass");
+            let scroll = scene.scroll_moves().last().expect("it moved").clone();
+            let mut carried = Vec::new();
+            let blocker = copy_blocker(&scene, &scroll, &damage, 1., &mut carried, &mut None);
+            assert_eq!(blocker, None, "the rows cover the view");
+            assert_eq!(
+                repaints(&carried, 100., 80.),
+                inset == 0.,
+                "inset {inset}, carried {carried:?}"
+            );
+        }
+    }
 
     /// Which paint items lie within a node, asked in paint order as the copy
     /// asks of its content's, say what `Scene::is_within` says, for every
