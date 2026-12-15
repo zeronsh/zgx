@@ -434,11 +434,7 @@ impl WordCache {
             kept.words.push((start, shape));
         }
         let align = crate::text::alignment(base);
-        let css = runs.first().is_some_and(|first| {
-            runs[1..]
-                .iter()
-                .any(|run| run.size != first.size || run.font.line_height != first.font.line_height)
-        });
+        let css = runs.len() > 1 && mixes_sizes(runs);
         if let Some(stream) = &mut kept.stream {
             let same = resumed && kept.font_size == size && kept.css == css;
             // Its lines kept only where laid out as it would lay them out,
@@ -473,6 +469,17 @@ impl WordCache {
     }
 }
 
+/// Whether `runs` differ in size or line height (`Words::css`): asked of
+/// texts of several runs alone, apart from `WordCache::words`.
+#[cold]
+#[inline(never)]
+fn mixes_sizes(runs: &[Run<'_>]) -> bool {
+    let first = &runs[0];
+    runs[1..]
+        .iter()
+        .any(|run| run.size != first.size || run.font.line_height != first.font.line_height)
+}
+
 /// CSS's line box for `line`, its words `start` to `end` of `words`, as
 /// cosmic-text's `inline_line_box` takes it for text holding no box: each
 /// glyph's run reaches its ascent and descent, each with half its line
@@ -488,6 +495,22 @@ fn css_line_box(
     font_size: f32,
     line: &mut LayoutLine,
 ) {
+    let (above, below, strut) = css_extent(words, start, end, font_size);
+    line.css = cosmic_text::CssStrut::new(strut[0], strut[1]);
+    line.max_ascent = above;
+    line.max_descent = below;
+    line.line_height_opt = Some(above + below);
+}
+
+/// How far CSS's line box of words `start` to `end` reaches above and below
+/// its baseline, and its strut (`css_line_box`).
+#[inline(always)]
+fn css_extent(
+    words: &[(usize, Arc<Shape>)],
+    start: At,
+    end: At,
+    font_size: f32,
+) -> (f32, f32, [f32; 2]) {
     let (mut above, mut below, mut strut) = (0.0f32, 0.0f32, [0.0f32; 2]);
     let last = end.0 + usize::from(end.1 != 0);
     for (i, (_, word)) in words.iter().enumerate().take(last).skip(start.0) {
@@ -510,10 +533,7 @@ fn css_line_box(
             below = below.max(d + half);
         }
     }
-    line.css = cosmic_text::CssStrut::new(strut[0], strut[1]);
-    line.max_ascent = above;
-    line.max_descent = below;
-    line.line_height_opt = Some(above + below);
+    (above, below, strut)
 }
 
 /// A word list not used after all (a text that doesn't qualify), kept for
@@ -580,19 +600,44 @@ impl Words {
     pub fn css(&self) -> bool {
         self.css
     }
+    /// Its size at `width` from its lines' bounds (`css_size`, not laid
+    /// out), then laid out: the two to compare.
+    #[cfg(test)]
+    pub fn css_sizes(&mut self, width: Option<f32>, line_height: f32) -> [(f32, f32); 2] {
+        self.laid = None;
+        let bounds = self.css_size(width, line_height);
+        self.lay_out(width);
+        [bounds, self.css_size(width, line_height)]
+    }
     /// Its size laid out at wrap width `width` (`css`): its widest line, and
     /// its lines' heights added, as `LayoutRunIter` stacks them. A stream's
     /// lines its new words don't change are kept (`lay_out`).
     #[cold]
     #[inline(never)]
     pub fn css_size(&mut self, width: Option<f32>, line_height: f32) -> (f32, f32) {
-        self.lay_out(width);
-        self.lines.iter().fold((0_f32, 0_f32), |(w, h), line| {
-            (
-                w.max(line.w),
-                h + line.line_height_opt.unwrap_or(line_height),
-            )
-        })
+        // Laid out at `width` already, or a stream's, kept where its new
+        // words don't change them: from its lines. Otherwise from its
+        // lines' bounds, no glyph placed (a text is measured at widths it
+        // isn't drawn at).
+        if self.laid == Some(width) || self.stream.is_some() {
+            self.lay_out(width);
+            return self.lines.iter().fold((0_f32, 0_f32), |(w, h), line| {
+                (
+                    w.max(line.w),
+                    h + line.line_height_opt.unwrap_or(line_height),
+                )
+            });
+        }
+        let visual = self.visual_lines(width, 0);
+        if visual.is_empty() {
+            return (0., line_height);
+        }
+        visual
+            .iter()
+            .fold((0_f32, 0_f32), |(w, h), &(start, end, line_w)| {
+                let (above, below, _) = css_extent(&self.words, start, end, self.font_size);
+                (w.max(line_w), h + above + below)
+            })
     }
     /// The word of these, `text`'s (or a text `text` starts with), from
     /// which a text continuing `text` is read again: the last after spaces

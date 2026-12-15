@@ -3483,6 +3483,14 @@ mod tests {
             cache.entries[&sizes].compact.is_none(),
             "two sizes: CSS's line box"
         );
+        // Measured from its lines' bounds as laid out, at every width.
+        let line_height = cache.entries[&sizes].metrics.line_height;
+        let words = cache.entries.get_mut(&sizes).unwrap().words.as_mut();
+        let words = words.expect("measured from its words");
+        for width in [None, Some(400.), Some(150.), Some(90.), Some(30.), Some(5.)] {
+            let [bounds, laid] = words.css_sizes(width, line_height);
+            assert_eq!(bounds, laid, "at {width:?}");
+        }
         for (runs, one) in [
             (vec![(text.len(), font.clone(), 14.)], true),
             (
