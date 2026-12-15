@@ -179,6 +179,9 @@ local function row(r, i, named)
             a = ui.text { "kind a", weight = 600 },
             b = ui.button { ui.text { "kind b" }, on_click = function() end },
         }),
+        ui.switch(function()
+            return picked:get() % 2 == 0 and "even" or "odd"
+        end, { even = ui.text { "even" }, odd = ui.div { w = 8, h = 8, bg = "#0000ff" } }, ui.text { "none" }),
         ui.div { w = 30, h = 10, tooltip = ui.text { "tip" }, bg = "#00ff00", border = 1, border_color = "#000000" },
         ui.div { p = 2, px = 6, label },
         Badge { label = r.name },
@@ -203,6 +206,9 @@ return ui.column {
     w_full = true,
     h_full = true,
     ui.text { id = "picked", "{picked}" },
+    ui.button { id = "toggle", on_click = function()
+        open:set(not open:get())
+    end, ui.text { "Toggle" } },
     ui.list {
         id = "named",
         count = #rows,
@@ -247,6 +253,8 @@ fn a_hover_and_a_click_on_a_row_do_the_same_both_ways() {
         h.click("pick3");
         h.frames(2);
         let picked = h.text("picked");
+        h.click("toggle");
+        h.frames(2);
         out.push((hovered, picked, painted(&mut h)));
     }
     zgx_script::set_direct_rows(true);
