@@ -460,7 +460,8 @@ fn ui_sorted_sorts_numbers_and_strings_as_ui_sort_does() {
 
 /// A table `filter` keeps what the same tests as a function keep: fields
 /// equal to a string, a number or a boolean, holding a text (case folded or
-/// not), rows written into and out of it, both ways round.
+/// not, in the field or one of its `also` fields), rows written into and
+/// out of it, both ways round.
 #[test]
 fn ui_sorted_table_filters_keep_what_the_same_function_keeps() {
     let mut h = Harness::inline(
@@ -468,12 +469,17 @@ fn ui_sorted_table_filters_keep_what_the_same_function_keeps() {
         local seed = 3
         local function random(n)
             seed = (seed * 1103515245 + 12345) % 2147483648
-            return seed % n
+            -- Its high bits: the low ones of this generator repeat every few calls.
+            return (seed // 65536) % n
         end
         local names = { "Alpha", "beta", "GAMMA", "alphabet", "Delta" }
+        local tags = { "red", "ALPHA team", "blue", "betamax" }
         local rows = {}
         for i = 1, 2000 do
-            rows[i] = { id = i, name = names[random(#names) + 1] .. random(10), group = random(4), live = random(2) == 0, v = random(300) }
+            rows[i] = { id = i, name = names[random(#names) + 1] .. random(10), group = random(4), live = random(2) == 0, v = random(300), tag = tags[random(#tags) + 1], note = if random(3) == 0 then nil else "a beta note" }
+        end
+        local function holds(text, needle)
+            return text ~= nil and string.find(string.lower(text), needle, 1, true) ~= nil
         end
         local list = ui.state("rows", rows)
         local spec = ui.state("spec", 1)
@@ -483,6 +489,8 @@ fn ui_sorted_table_filters_keep_what_the_same_function_keeps() {
             { table = { live = true, name = { contains = "alpha" } }, fn = function(r) return r.live and string.find(r.name, "alpha", 1, true) ~= nil end },
             { table = { name = { contains = "ALPHA", case = false } }, fn = function(r) return string.find(string.lower(r.name), "alpha", 1, true) ~= nil end },
             { table = { name = "beta3", group = 1 }, fn = function(r) return r.name == "beta3" and r.group == 1 end },
+            { table = { name = { contains = "ALPHA", case = false, also = { "tag" } } }, fn = function(r) return holds(r.name, "alpha") or holds(r.tag, "alpha") end },
+            { table = { group = 2, name = { contains = "beta", also = { "note", "tag" } } }, fn = function(r) return r.group == 2 and (string.find(r.name, "beta", 1, true) ~= nil or (r.note ~= nil and string.find(r.note, "beta", 1, true) ~= nil) or string.find(r.tag, "beta", 1, true) ~= nil) end },
         }
         local by_table = ui.sorted(list, function()
             return { by = "v", descending = descending:get(), filter = specs[spec:get()].table }
@@ -513,6 +521,7 @@ fn ui_sorted_table_filters_keep_what_the_same_function_keeps() {
                         local i = random(2000) + 1
                         list:set_key({ i, "group" }, random(4))
                         list:set_key({ i, "live" }, random(2) == 0)
+                        list:set_key({ i, "tag" }, tags[random(#tags) + 1])
                     end
                 end)
                 check(`spec {k} written`)
