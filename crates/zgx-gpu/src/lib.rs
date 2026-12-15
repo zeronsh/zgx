@@ -8743,7 +8743,8 @@ impl GpuRenderer {
         let effective = self.effective_render_scale();
         self.apply_render_scale(effective);
     }
-    /// Text falls back to other faces at its new scale (macOS's Core Text
+    /// Text is laid out at its new scale (a line's runs are whole 64ths of a
+    /// device pixel wide) and on macOS falls back to other faces (Core Text
     /// picks Han's by the size in device pixels, as Chrome asks it:
     /// `FontSystem::set_device_scale`): what was shaped is given up.
     #[cold]
@@ -8753,10 +8754,10 @@ impl GpuRenderer {
         self.fonts_replaced();
         self.text_rescaled = true;
     }
-    /// Whether its scale changed the faces text falls back to since it was
-    /// last asked: lay the scene's text out again (`Scene::fonts_replaced`).
-    /// Only on macOS (Core Text's fallback), the first scale set or a
-    /// window moved to a display of another scale.
+    /// Whether its scale changed since it was last asked: lay the scene's
+    /// text out again (`Scene::fonts_replaced`). The first scale set other
+    /// than 1 (on macOS any), or a window moved to a display of another
+    /// scale.
     #[doc(hidden)]
     pub fn take_text_rescaled(&mut self) -> bool {
         std::mem::take(&mut self.text_rescaled)
