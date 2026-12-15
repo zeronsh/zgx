@@ -307,6 +307,45 @@ fn system_font_read_as_its_first_face_draws_alike() {
     assert!(first == whole, "drawn otherwise than the whole file's face");
 }
 
+/// A bold system-ui italic has its bold instance's strokes, as Chrome's Core
+/// Text font does: SF's italic at every bold weight (600 up) with the
+/// `YAXS` of `.SFNS-BoldItalic` (430, its regular's 400), its weight the
+/// text's. Chrome's matches zgx's to the byte so from 600 to 900, and at its
+/// default from 100 to 500: a weight from 599 to 600 thickens an "H"'s
+/// crossbar (4.5 times as much ink as one from 598 to 599 adds).
+#[test]
+fn a_bold_system_italic_has_its_bold_instances_strokes() {
+    let mut db = fontdb::Database::new();
+    db.load_font_file("/System/Library/Fonts/SFNSItalic.ttf")
+        .expect("macOS's SF italic");
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+    let id = fonts.db().faces().next().expect("SF italic").id;
+    let font = fonts.get_font(id, fontdb::Weight::NORMAL).expect("a font");
+    let glyph = font.as_swash().charmap().map('H');
+    let mut ink = |weight| {
+        let (key, _, _) = CacheKey::new(
+            id,
+            glyph,
+            24.,
+            (0., 0.),
+            fontdb::Weight(weight),
+            0,
+            CacheKeyFlags::empty(),
+        );
+        let image = zgx_gpu::core_text_glyph(&mut fonts, key).expect("Core Text draws it");
+        image
+            .data
+            .iter()
+            .map(|&alpha| f32::from(alpha))
+            .sum::<f32>()
+    };
+    let (below, regular, bold) = (ink(598), ink(599), ink(600));
+    assert!(
+        bold - regular > 3. * (regular - below).abs().max(1.),
+        "ink at 598, 599 and 600: {below}, {regular}, {bold}"
+    );
+}
+
 /// A glyph drawn through a map (a turned text's, in device space) is Core
 /// Text's too, as Chrome draws a turned text's glyphs through Core Text
 /// with the turn, smoothed or not as upright text is: unturned, exactly
