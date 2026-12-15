@@ -69,6 +69,9 @@ pub struct Font {
     /// zgx: whether its glyphs' shapes are only in a table swash can't draw
     /// (Apple's `hvgl`), for the platform's rasterizer.
     platform_outlines: bool,
+    /// zgx: whether its glyphs advance by their bitmap strike's widths
+    /// (`strike_advances`).
+    strike_advances: bool,
     /// zgx: whether it has color glyphs (`is_color`): 0 until asked, then
     /// `COLOR` or `NOT_COLOR`.
     color: core::sync::atomic::AtomicU8,
@@ -133,6 +136,17 @@ impl Font {
     /// zgx: whether its glyphs' shapes are only where swash can't draw them
     /// (Apple's `hvgl`, macOS 26's PingFang): zgx-gpu draws them through Core
     /// Text. Only on macOS; elsewhere such a face gives no font.
+    /// zgx: whether its glyphs advance by their bitmap strike's widths, not
+    /// its `hmtx`: on Linux, a face of bitmap strikes alone (Noto Color
+    /// Emoji's CBDT, no outlines). FreeType can't scale such a face, so
+    /// Chrome's Skia selects a strike and gives each glyph the strike's
+    /// advance, scaled by the text's size over the strike's: Noto's 136 at
+    /// 109 ppem, 39.93 px at 32 px, where its `hmtx` gives 2550 / 2048,
+    /// 39.84 (`shape::strike_advances`).
+    pub fn strike_advances(&self) -> bool {
+        self.strike_advances
+    }
+
     pub fn needs_platform_outlines(&self) -> bool {
         self.platform_outlines
     }
@@ -300,6 +314,13 @@ impl Font {
             log::debug!("{}: no outlines to draw", info.post_script_name);
             return None;
         }
+        let strike_advances = cfg!(target_os = "linux")
+            && [b"glyf", b"CFF ", b"CFF2"]
+                .iter()
+                .all(|tag| font_ref.table_data(Tag::new(tag)).is_none())
+            && [b"CBLC", b"EBLC"]
+                .iter()
+                .any(|tag| font_ref.table_data(Tag::new(tag)).is_some());
 
         let monospace_fallback = if cfg!(feature = "monospace_fallback") {
             (|| {
@@ -367,6 +388,7 @@ impl Font {
             optical: has_optical,
             tracked,
             platform_outlines,
+            strike_advances,
             color: core::sync::atomic::AtomicU8::new(0),
             line_metrics,
             monospace_fallback,

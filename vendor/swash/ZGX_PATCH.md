@@ -36,3 +36,11 @@ adjustment and dates, hashed), else worked out, with each style's metrics
 at the face's default location (`GlyphStyles::with_metrics`), and given to
 it. `zgx-skrifa` writes the styles out and reads them back, checked against
 the face. zgx-text keeps them in the cache directory.
+
+## A bitmap strike's glyph advance (zgx-swash 0.2.13)
+
+`BitmapStrike::advance` gives a glyph's horizontal advance in a `CBLC` or
+`EBLC` strike, in pixels at the strike's `ppem`, from the metrics its bitmap
+carries (`sbix` glyphs have none). zgx-cosmic-text advances the glyphs of a
+face of strikes alone by them on Linux, as Chrome's FreeType path does: Noto
+Color Emoji's 136 at 109 ppem, where its `hmtx` gives 2550 of 2048.
