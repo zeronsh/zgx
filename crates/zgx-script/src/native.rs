@@ -955,7 +955,8 @@ impl Plain<'_> {
                     0xF000.. => {}
                     prop => {
                         if let (Some(&prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
-                            if is_transform(prop) {
+                            // A transform's CSS text is a style's own (`apply_in`).
+                            if is_transform(prop) && !matches!(lit, Lit::Str(_)) {
                                 shaped = true;
                                 whole.push((prop, lit));
                                 continue;

@@ -255,8 +255,9 @@ fn a_png_drawn_small_never_decodes_whole() {
     assert!(worst <= 2, "worst difference {worst}");
 }
 
-/// A 4000 by 3000 photo drawn 448 points wide at 2x holds about 896 pixels
-/// across, never its 48 MB; drawn larger, it decodes again at that size.
+/// A 4000 by 3000 photo drawn 448 points wide at 2x holds Chrome's level
+/// for 896 pixels across (1000, its second halving), never its 48 MB;
+/// drawn larger, it decodes again at that size.
 #[test]
 fn a_big_png_holds_the_size_it_is_drawn_at_and_decodes_again_larger() {
     let _alone = ALONE.lock().unwrap_or_else(|p| p.into_inner());
@@ -265,10 +266,10 @@ fn a_big_png_holds_the_size_it_is_drawn_at_and_decodes_again_larger() {
     image.set_decoding(zgx::image::Decoding::Sync);
     let before = NOW.load(Ordering::Relaxed);
     PEAK.store(before, Ordering::Relaxed);
-    let drawn = zgx::image::fitted_size(4000, 3000, Some((896., 672.)));
+    let drawn = zgx::image::level_size(4000, 3000, Some((896., 672.)));
     let held = image.pixels_at(drawn).expect("decoded");
     let peak = PEAK.load(Ordering::Relaxed) - before;
-    assert_eq!((held.width, held.height), (896, 672));
+    assert_eq!((held.width, held.height), (1000, 750));
     assert!(
         peak < 8 * 1024 * 1024,
         "{:.1} MB at once, not the 48 MB of the whole image",
@@ -281,7 +282,7 @@ fn a_big_png_holds_the_size_it_is_drawn_at_and_decodes_again_larger() {
         decodes,
         "the same size decodes nothing"
     );
-    assert_eq!(again.width, 896);
+    assert_eq!(again.width, 1000);
     let larger = image.pixels_at((1792, 1344)).expect("decoded");
     assert_eq!((larger.width, larger.height), (1792, 1344));
     assert_eq!(

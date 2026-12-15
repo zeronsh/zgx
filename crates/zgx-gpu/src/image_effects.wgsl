@@ -104,8 +104,33 @@ fn supersampled(v:Out)->vec4<f32> {
   +textureSampleLevel(atlas,tex_sampler,v.uv-x+y,0.)+textureSampleLevel(atlas,tex_sampler,v.uv+x+y,0.);
  return s*.25;
 }
+// A layer in perspective (`options.z` 2): its texel clamped to its content
+// (`fade`), as Chrome's render pass reads its own texture, and its edges
+// covered as Skia covers a quad's (Graphite's `per_edge_aa_quad`): by the
+// pixel's distance from the nearest, in device pixels, plus half. Each
+// distance is the layer's own (`point`, less the edge) over its gradient
+// on the screen, from the map's Jacobian at the pixel (`vs`'s divide by w).
+fn perspective_edges(v:Out)->vec4<f32> {
+ let p=v.point; let q=v.border.zw;
+ let w=max(dot(q,p)+1.-v.options.w,1e-4);
+ let d=vec2(dot(v.shape.xy,p)+v.border.x,dot(v.shape.zw,p)+v.border.y)/w;
+ // Device pixels per unit of the layer, a column for each of its axes.
+ let j=mat2x2(v.shape.x-d.x*q.x,v.shape.z-d.y*q.x,v.shape.y-d.x*q.y,v.shape.w-d.y*q.y)*(viewport.z/w);
+ let det=abs(determinant(j));
+ let across=det/max(length(j[1]),1e-20); let down=det/max(length(j[0]),1e-20);
+ let lo=p-v.fade.xy; let hi=v.fade.xy+v.fade.zw-p;
+ let c=saturate(min(min(lo.x,hi.x)*across,min(lo.y,hi.y)*down)+.5);
+ // Its texture's units per layer unit (the one maps to the other axis by
+ // axis), so where its content's texels end is known here.
+ let k=vec2(length(vec2(dpdxFine(v.uv.x),dpdyFine(v.uv.x)))/max(length(vec2(dpdxFine(p.x),dpdyFine(p.x))),1e-20),
+  length(vec2(dpdxFine(v.uv.y),dpdyFine(v.uv.y)))/max(length(vec2(dpdxFine(p.y),dpdyFine(p.y))),1e-20));
+ let half=.5/vec2<f32>(textureDimensions(atlas));
+ let uv=clamp(v.uv,v.uv-lo*k+half,v.uv+hi*k-half);
+ return textureSampleLevel(atlas,tex_sampler,uv,0.)*c;
+}
 @fragment fn zgx_image_effect(input:Out)->@location(0) vec4<f32> {
  if input.options.y<=2. {return shade(input);}
+ if input.options.z>1.5 {return shade_texel(input,perspective_edges(input),true,true);}
  var v=input;
  var tex:vec4<f32>;
  if v.options.w<-1.5 {tex=supersampled(v);}

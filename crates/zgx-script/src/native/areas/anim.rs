@@ -276,7 +276,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             for (prop, spec, scalar) in &driven {
                 let t = scalar.get();
                 let lit = match (&spec.from, &spec.to) {
-                    (Some(a), Some(b)) => crate::lower::mixed(a, b, t),
+                    (Some(a), Some(b)) => crate::lower::mixed_style(*prop, a, b, t),
                     _ => Some(Lit::Num(t)),
                 };
                 if let Some(lit) = lit {
@@ -307,7 +307,7 @@ fn hit_at_goals(view: View, bound: &[(Prop, Rc<Spec>, Option<Source>)]) -> View 
                     .filter_map(|(prop, spec, source)| {
                         let t = source();
                         let lit = match (&spec.from, &spec.to) {
-                            (Some(a), Some(b)) => crate::lower::mixed(a, b, t)?,
+                            (Some(a), Some(b)) => crate::lower::mixed_style(*prop, a, b, t)?,
                             _ => Lit::Num(t),
                         };
                         Some((*prop, lit))

@@ -289,6 +289,79 @@ fn css_clip_paths_cut_to_their_shapes() {
     assert_eq!(pixel(&p, 10, 10)[3], 0);
 }
 
+/// CSS's mask layers (`css_mask`) show a box through their alpha: tiles
+/// of a hard-edged gradient, the box where they're opaque and nothing where
+/// they're clear. Laid out again larger, its mask is made again.
+#[test]
+fn css_masks_show_through_their_alpha() {
+    use zgx::compose::prelude::*;
+    use zgx::decoration::CssMask;
+    use zgx::widgets::Ui;
+    let _gpu = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+    let size = ui.signal(100f32);
+    let s = size.clone();
+    let mut mask = CssMask::parse("linear-gradient(to right, #000 50%, transparent 50%)").unwrap();
+    assert!(mask.set_size("20px 100%"));
+    ui.mount(
+        div()
+            .bg(RED)
+            .reactive_style(move || Styles::new().size(s.get(), s.get()))
+            .css_mask(mask),
+    );
+    let mut frame = |ui: &mut Ui| {
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        gpu.readback().unwrap()
+    };
+    let p = frame(&mut ui);
+    assert_eq!(pixel(&p, 5, 50), [255, 0, 0, 255]);
+    assert_eq!(pixel(&p, 15, 50)[3], 0, "the tile's clear half");
+    assert_eq!(pixel(&p, 25, 50), [255, 0, 0, 255], "the next tile");
+    assert_eq!(pixel(&p, 145, 50)[3], 0, "past the box");
+    size.set(200.);
+    let p = frame(&mut ui);
+    assert_eq!(pixel(&p, 145, 150), [255, 0, 0, 255], "grown with its box");
+    assert_eq!(pixel(&p, 155, 150)[3], 0);
+}
+
+/// A box with a clip path and a mask both: the clip path draws, as the
+/// two aren't drawn together yet, and stays from frame to frame, the mask
+/// not taking its place at the next mount.
+#[test]
+fn a_clip_path_wins_over_a_mask_set_with_it() {
+    use zgx::compose::prelude::*;
+    use zgx::decoration::{CssClipPath, CssMask};
+    use zgx::widgets::Ui;
+    let _gpu = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+    let size = ui.signal(100f32);
+    let s = size.clone();
+    let mut mask = CssMask::parse("linear-gradient(to right, #000 50%, transparent 50%)").unwrap();
+    assert!(mask.set_size("20px 100%"));
+    ui.mount(
+        div()
+            .bg(RED)
+            .reactive_style(move || Styles::new().size(s.get(), s.get()))
+            .css_clip_path(CssClipPath::parse("circle(50% at 50% 50%)").unwrap())
+            .css_mask(mask),
+    );
+    for size_now in [100., 120.] {
+        size.set(size_now);
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        let p = gpu.readback().unwrap();
+        assert_eq!(pixel(&p, 15, 50), [255, 0, 0, 255], "the mask's clear half");
+        assert_eq!(pixel(&p, 5, 5)[3], 0, "outside the circle");
+    }
+    ui.prepare_frame();
+    assert!(ui.scene.borrow_mut().flush().damage.is_empty(), "no churn");
+}
+
 /// Its pixels what lies behind it, moved along by `params[0].x` points (a
 /// shift of the backdrop), or as it is where that's 0.
 const SHIFTED_BACKDROP: &str = "

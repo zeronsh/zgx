@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **CSS transform strings interpolate as CSS does** (zgx, zgx-script, Odin, zgx-dom): a `transform`, `translate`, `rotate`, `scale` or `transform_origin` tweened or sprung from one string to another (`ui.tween(on, { from = "rotate(0deg)", to = "rotate(270deg)" })`) now passes through the values between, as Chrome's transitions do, instead of switching halfway. Matching function lists interpolate function by function (a shorter list or `none` takes identities). From the first function that differs, the rest interpolates as a matrix, decomposed into move, scale, skew, perspective and a quaternion turn by the shorter arc. A length between points and a percentage passes through their sum. Rust has `css_transform::interpolate_property` and `css_transform_parts`. Each value checked against Chrome's own animation paused halfway matches to a thousandth.

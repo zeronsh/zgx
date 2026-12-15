@@ -27,13 +27,22 @@ fn main() {
     println!("cargo::rerun-if-changed=src/definitions.rs");
     println!("cargo::rerun-if-changed=types/zgx.d.luau");
     let full = std::fs::read_to_string("types/zgx.d.luau").expect("types/zgx.d.luau");
-    let kept = definitions::filtered(&full, |feature| {
+    let built = |feature: &str| {
         let var = format!("CARGO_FEATURE_{}", feature.to_uppercase().replace('-', "_"));
         std::env::var_os(var).is_some()
-    });
-    let out =
-        std::path::Path::new(&std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("zgx.d.luau");
-    std::fs::write(out, kept).expect("the definitions written");
+    };
+    let kept = definitions::filtered(&full, built);
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    std::fs::write(out_dir.join("zgx.d.luau"), kept).expect("the definitions written");
+    // What it leaves out (`app_types::UNBUILT`): the features, and each run
+    // of lines of theirs, so a types file a fuller build wrote is never
+    // written over without them.
+    let (missing, runs) = definitions::unbuilt(&full, built);
+    std::fs::write(
+        out_dir.join("unbuilt.rs"),
+        format!("pub(crate) const UNBUILT: (&[&str], &[&str]) = (&{missing:?}, &{runs:?});\n"),
+    )
+    .expect("the parts left out written");
     // zgx-mlua-sys says whether it built Luau without its asserts
     // (`DEP_LUA_NDEBUG`): it does wherever this crate has no debug assertions.
     println!("cargo::rustc-check-cfg=cfg(luau_asserts)");

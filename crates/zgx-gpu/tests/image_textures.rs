@@ -561,6 +561,68 @@ fn an_image_drawn_smaller_too_samples_a_mip_level() {
     }
 }
 
+/// An image drawn pixelated and smaller, then smooth at the same size beside
+/// it, in that order: the pixelated draw takes the nearest of its own
+/// pixels and the smooth one an even grey, not the nearest texels the first
+/// draw held it at, this frame or the next.
+#[test]
+fn an_image_drawn_pixelated_then_smooth_samples_each_its_own_way() {
+    let _decoded = decoded_kept();
+    use zgx::image::ImageRendering;
+    let columns = Arc::new(
+        ImageData::new(
+            64,
+            64,
+            (0..64 * 64)
+                .flat_map(|at| match at % 2 {
+                    0 => [0, 0, 0, 255],
+                    _ => [255, 255, 255, 255],
+                })
+                .collect::<Vec<u8>>(),
+        )
+        .unwrap(),
+    );
+    let mut scene = Scene::new(40., 20.);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Row));
+    let nodes = [20., 20.].map(|side| {
+        scene.append(
+            scene.root(),
+            NodeKind::Image(columns.clone()),
+            Style {
+                width: Some(side),
+                height: Some(side),
+                ..Default::default()
+            },
+        )
+    });
+    scene.set_image_rendering(nodes[0], ImageRendering::Pixelated);
+    let mut gpu = GpuRenderer::new(40, 20).unwrap();
+    for frame in 0..2 {
+        let damage = match frame {
+            0 => scene.flush().damage,
+            // All of it again: drawn from the textures held.
+            _ => vec![zgx::scene::Rect::new(0., 0., 40., 20.)],
+        };
+        gpu.render(&scene, &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let row = |from: usize| {
+            (from + 2..from + 18)
+                .map(|x| pixels[(10 * 40 + x) * 4])
+                .collect::<Vec<u8>>()
+        };
+        let hard = row(0);
+        assert!(
+            hard.iter().all(|v| *v <= 8 || *v >= 247),
+            "frame {frame}: pixelated is black or white ({hard:?})"
+        );
+        let small = row(20);
+        assert!(
+            small.iter().all(|v| (112..=144).contains(v)),
+            "frame {frame}: an even grey ({small:?})"
+        );
+    }
+}
+
 /// A script's picture (a kept file, decoded as drawn) drawn pixelated takes
 /// the nearest pixel too, once its pixels are decoded: a 4 by 4 checker at
 /// 64 by 64 is 16 hard squares (Zeron's lightbox at 300%). Said of the box

@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **CSS's `transform` as one string** (zgx, zgx-script, Odin, zgx-dom): Luau's `transform = "translate(10px, 50%) rotate(15deg) skewX(5deg)"` (Odin `ui.transform(…)`, Rust `css_transform`) takes every function Chrome does (`translate`/`X`/`Y`/`Z`/`3d`, `scale`/`X`/`Y`/`Z`/`3d`, `rotate`/`X`/`Y`/`Z`/`3d`, `skew`/`X`/`Y`, `matrix`, `matrix3d`, `perspective()`) with `transform_origin` in keywords, percentages and points (`"right top"`, `"20px 30%"`), and the individual `translate`, `rotate` and `scale` (`rotate = "x 45deg"`, `scale = "2 0.5"`), composed as Chrome composes them. A transform flat and the same at any size is the node's own scale, rotation, skew and move (animated as they are); one a percentage, an origin in points or a depth makes is made at the box's size as it is laid out, and magnified by its depth it rasterizes at the size it shows. In the browser it is CSS's own text.

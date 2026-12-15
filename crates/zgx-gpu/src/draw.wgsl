@@ -92,8 +92,10 @@ fn faded(b:vec4<f32>, f:vec4<f32>, p:vec2<f32>)->f32 {
  if v.options.z>0.5 {position=vec2(dot(v.shape.xy,p)+v.border.x,dot(v.shape.zw,p)+v.border.y);}
  // In perspective (`options.z` 2) the corner divides by w, which the GPU
  // does after interpolating, so `uv` and `point` stay true across the quad.
+ // Its constant is 1 less `options.w` (-1 where the plane's origin is
+ // behind the eye, though the quad isn't).
  var w=1.;
- if v.options.z>1.5 {w=max(dot(v.border.zw,p)+1.,1e-4);}
+ if v.options.z>1.5 {w=max(dot(v.border.zw,p)+1.-v.options.w,1e-4);}
  return Out(vec4(position.x/viewport.x*2.-w,w-position.y/viewport.y*2.,0.,w),v.uv.xy+along*v.uv.zw,v.color,p,v.fade,v.options,v.shape,v.border,v.mask);
 }
 // A box shadow's share outside its box, as CSS paints outer shadows

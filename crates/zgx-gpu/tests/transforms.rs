@@ -452,6 +452,86 @@ fn a_tilt_in_perspective_shows_the_nearer_side_larger() {
     }
 }
 
+/// A tilted layer's edges cover each pixel they cross as far as the box
+/// reaches into it, as Skia covers a quad's edges (by the pixel centre's
+/// distance from the edge, in device pixels, plus half): the far side's
+/// as the near side's, in perspective or not. Its texels' own filtering
+/// covered them otherwise (the far edge a third of what it reaches).
+#[test]
+fn a_tilted_layers_edges_cover_pixels_as_far_as_they_reach() {
+    let _gpu_fixture = gpu_fixture();
+    for direct in [true, false] {
+        for perspective in [300., 0.] {
+            let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+            gpu.set_direct_metal(direct);
+            let mut scene = scene();
+            let root = scene.root();
+            let card = rect(&mut scene, root, 50., 50., (100., 100.), RED);
+            render(&mut gpu, &mut scene);
+            let tilt = LocalTransform {
+                rotate_y: 40f32.to_radians(),
+                perspective,
+                ..LocalTransform::IDENTITY
+            };
+            scene.set_local_transform(card, tilt);
+            let (_, p) = render(&mut gpu, &mut scene);
+            // Turned about its vertical axis, its sides stay upright: on
+            // the middle row, each crosses one pixel.
+            let matrix = tilt.projective(Rect::new(50., 50., 100., 100.));
+            let (left, _) = matrix.point(50., 100.);
+            let (right, _) = matrix.point(150., 100.);
+            for (x, cover) in [
+                (left.floor(), 1. - left.fract()),
+                (right.floor(), right.fract()),
+            ] {
+                let alpha = pixel(&p, x as u32, 100)[3];
+                let expected = cover * 255.;
+                assert!(
+                    (f32::from(alpha) - expected).abs() <= 8.,
+                    "direct {direct}, perspective {perspective}: pixel {x} {alpha}, not {expected}"
+                );
+            }
+        }
+    }
+}
+
+/// So are a layer's that a CSS transform turns in perspective, its map
+/// alone saying it is transformed: its sides cross the middle row where
+/// its map puts them, each pixel covered as far as the box reaches in.
+#[test]
+fn a_css_turned_layers_edges_cover_pixels_as_far_as_they_reach() {
+    let _gpu_fixture = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut scene = scene();
+    let root = scene.root();
+    let card = rect(&mut scene, root, 50., 50., (100., 100.), RED);
+    scene.set_css_transform(
+        card,
+        Some(std::sync::Arc::new(zgx::css_transform::CssTransform {
+            transform: zgx::css_transform::parse_transform("perspective(300px) rotateY(40deg)"),
+            ..Default::default()
+        })),
+    );
+    let (_, p) = render(&mut gpu, &mut scene);
+    let (left, right) = {
+        let items = scene.layer_items(None);
+        let item = items.iter().find(|item| item.id == card).expect("painted");
+        let map = item.projective().expect("mapped");
+        (map.point(50., 100.).0, map.point(150., 100.).0)
+    };
+    for (x, cover) in [
+        (left.floor(), 1. - left.fract()),
+        (right.floor(), right.fract()),
+    ] {
+        let alpha = pixel(&p, x as u32, 100)[3];
+        let expected = cover * 255.;
+        assert!(
+            (f32::from(alpha) - expected).abs() <= 8.,
+            "pixel {x} {alpha}, not {expected} (edges at {left}, {right})"
+        );
+    }
+}
+
 /// A `size` × `size` window, cleared to transparent, at device scale 1.
 fn window(size: u32) -> (GpuRenderer, Scene) {
     let gpu = GpuRenderer::new(size, size).unwrap();
@@ -1014,6 +1094,168 @@ fn layers_not_drawn_give_way_to_a_moving_layer_and_its_new_text() {
     }
 }
 
+/// A card's two faces back to back, each with its back hidden, as CSS's
+/// `backface-visibility: hidden`: the one facing the eye shows and takes the
+/// pointer, the one turned away shows nothing of itself or what it holds;
+/// turned half a turn more, the other. Without it, a face turned away
+/// shows, mirrored, as Chrome's does.
+#[test]
+fn a_face_turned_away_with_its_back_hidden_shows_nothing() {
+    let _gpu_fixture = gpu_fixture();
+    for direct in [true, false] {
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_direct_metal(direct);
+        let mut scene = scene();
+        let root = scene.root();
+        // Each face a box holding its colour, so what it holds goes with it.
+        let face = |scene: &mut Scene, color| {
+            let face = scene.append(
+                root,
+                NodeKind::Container(Layout::Overlay),
+                fixed(100., 100.),
+            );
+            scene.set_transform(face, Transform { x: 50., y: 50. });
+            scene.append(face, NodeKind::Rect(color), fixed(100., 100.));
+            face
+        };
+        let front = face(&mut scene, RED);
+        let back = face(&mut scene, BLUE);
+        let turned = |turns: f32| LocalTransform {
+            rotate_y: turns * std::f32::consts::PI,
+            perspective: 400.,
+            ..LocalTransform::IDENTITY
+        };
+        scene.set_backface_hidden(front, true);
+        scene.set_backface_hidden(back, true);
+        scene.set_local_transform(front, turned(0.));
+        scene.set_local_transform(back, turned(1.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 100), [255, 0, 0, 255], "direct {direct}");
+        assert_eq!(pixel(&p, 60, 60), [255, 0, 0, 255], "direct {direct}");
+        let hit = scene.hit_test(100., 100.);
+        assert!(hit == Some(front) || scene.ancestors(hit.unwrap()).any(|a| a == front));
+        // Half a turn more: the back faces the eye.
+        scene.set_local_transform(front, turned(1.));
+        scene.set_local_transform(back, turned(2.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 100), [0, 0, 255, 255], "direct {direct}");
+        assert_eq!(pixel(&p, 60, 60), [0, 0, 255, 255], "direct {direct}");
+        let hit = scene.hit_test(100., 100.);
+        assert!(hit == Some(back) || scene.ancestors(hit.unwrap()).any(|a| a == back));
+        // The back alone, turned away: nothing there, nor a hit.
+        scene.set_local_transform(back, turned(1.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 100), [0; 4], "direct {direct}");
+        let hit = scene.hit_test(100., 100.);
+        assert!(hit.is_none_or(|hit| hit == root), "{hit:?}");
+        // Its back shown (CSS's default): there, mirrored.
+        scene.set_backface_hidden(back, false);
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 100), [0, 0, 255, 255], "direct {direct}");
+    }
+}
+
+/// A card turned past a quarter about its vertical axis, seen from its
+/// parent's perspective (CSS's `perspective` on the parent): its plane runs
+/// back behind the eye at the window's origin, though the card itself is
+/// in front, so its divisor's constant is negative. It shows where Chrome
+/// puts it (its corners worked out in 4×4 matrices), its near side the
+/// taller; with its back hidden it still shows (its face is to the eye),
+/// and turned the other way it shows nothing and isn't hit.
+#[test]
+fn a_child_turned_past_a_quarter_shows_where_its_parents_eye_sees_it() {
+    let _gpu_fixture = gpu_fixture();
+    for direct in [true, false] {
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_direct_metal(direct);
+        let mut scene = scene();
+        let root = scene.root();
+        // Seen from 100 points in front of (200, 100).
+        scene.set_child_perspective(root, Some((100., (1., 0.5))));
+        let card = rect(&mut scene, root, 100., 70., (60., 60.), RED);
+        let turned = |degrees: f32| LocalTransform {
+            rotate_y: degrees.to_radians(),
+            ..LocalTransform::IDENTITY
+        };
+        scene.set_local_transform(card, turned(100.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        // Corners (108.0, 57.4), (141.9, 76.8), (141.9, 123.2), (108.0, 142.6).
+        assert_eq!(pixel(&p, 125, 100), [255, 0, 0, 255], "direct {direct}");
+        assert_eq!(pixel(&p, 105, 100), [0; 4], "direct {direct}");
+        assert_eq!(pixel(&p, 145, 100), [0; 4], "direct {direct}");
+        let (near, far) = (column(&p, 110), column(&p, 140));
+        assert!(
+            (80..=86).contains(&near) && (44..=50).contains(&far),
+            "direct {direct}: {near} {far}"
+        );
+        assert_eq!(scene.hit_test(125., 100.), Some(card));
+
+        scene.set_backface_hidden(card, true);
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(
+            pixel(&p, 125, 100),
+            [255, 0, 0, 255],
+            "its face is to the eye"
+        );
+        // Turned the other way, its back is: nothing of it shows or hits.
+        scene.set_local_transform(card, turned(-100.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert!((0..SIZE).all(|x| column(&p, x) == 0), "direct {direct}");
+        assert_ne!(scene.hit_test(125., 100.), Some(card));
+        // Shown again as it turns back.
+        scene.set_backface_hidden(card, false);
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert!(column(&p, 125) > 40, "direct {direct}");
+    }
+}
+
+/// Two faces back to back in a box keeping them in 3D (`set_preserve_3d`),
+/// each hiding its back: turned a little, the front shows; turned past a
+/// quarter, the back, as a card flips. Neither is drawn flat on the box,
+/// where both would face the eye.
+#[test]
+fn faces_kept_in_3d_show_one_at_a_time_as_their_box_turns() {
+    let _gpu_fixture = gpu_fixture();
+    for direct in [true, false] {
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_direct_metal(direct);
+        let mut scene = scene();
+        let root = scene.root();
+        scene.set_child_perspective(root, Some((300., (0.5, 0.5))));
+        let card = scene.append(root, NodeKind::Container(Layout::Overlay), fixed(100., 80.));
+        scene.set_transform(card, Transform { x: 50., y: 60. });
+        scene.set_preserve_3d(card, true);
+        let front = rect(&mut scene, card, 0., 0., (100., 80.), RED);
+        let back = rect(&mut scene, card, 0., 0., (100., 80.), BLUE);
+        scene.set_local_transform(
+            back,
+            LocalTransform {
+                rotate_y: std::f32::consts::PI,
+                ..LocalTransform::IDENTITY
+            },
+        );
+        scene.set_backface_hidden(front, true);
+        scene.set_backface_hidden(back, true);
+        for (degrees, shown, hit) in [(20f32, RED, front), (160., BLUE, back)] {
+            scene.set_local_transform(
+                card,
+                LocalTransform {
+                    rotate_y: degrees.to_radians(),
+                    ..LocalTransform::IDENTITY
+                },
+            );
+            let (_, p) = render(&mut gpu, &mut scene);
+            let Color(r, g, b, a) = shown;
+            assert_eq!(
+                pixel(&p, 100, 100),
+                [r, g, b, a],
+                "direct {direct}, {degrees}"
+            );
+            assert_eq!(scene.hit_test(100., 100.), Some(hit), "{degrees}");
+        }
+    }
+}
+
 /// A layer shown smaller, still, rasterizes at the scale it shows at, its
 /// texels on the window's pixels, as Chrome draws it: a box whose edges
 /// land on whole pixels keeps them hard, though the layer's corner lands
@@ -1045,6 +1287,173 @@ fn a_still_shrunk_layer_keeps_its_edges_hard() {
             "scale {scale}"
         );
     }
+}
+
+/// A still, shrunk layer's edges between pixels are covered once, by its
+/// raster (at its scale, on the window's pixels): its composite edges it
+/// at its content's enclosing texels, as Chrome's compositor does, not at
+/// its box's edges again, which halved them (0.55 about the centre takes
+/// the box's left edge at 11 to 28.55: 45% of pixel 28 covered).
+#[test]
+fn a_still_shrunk_layers_edges_are_covered_once() {
+    use zgx::{compose::prelude::*, widgets::Ui};
+    let _gpu_fixture = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+    // Rounded: its edges where they fall, not snapped to the raster's
+    // pixels as a plain rect's are. Scaled itself, so its box is what its
+    // layer paints.
+    let shape = div()
+        .absolute()
+        .left(11.)
+        .top(11.)
+        .w(78.)
+        .h(78.)
+        .rounded(6.)
+        .bg(rgb(0xff0000))
+        .scale_xy(0.55, 0.55);
+    ui.mount(div().w(100.).h(100.).child(shape));
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let a = alphas(&gpu.readback().unwrap());
+    let row: Vec<u8> = (26..32).map(|x| a[(50 * SIZE + x) as usize]).collect();
+    // 45% of 255, give or take the raster's own filtering (covered twice,
+    // 86).
+    assert!(row[2].abs_diff(115) <= 12, "{row:?}");
+    assert!(row[3] >= 250, "{row:?}");
+}
+
+/// Text in a still layer shown smaller has its baseline where Chrome's
+/// goes: laid out on a whole pixel at the window's scale, then scaled and
+/// put on a pixel, not laid out on a pixel of the smaller scale (18
+/// points at 0.9 on a display of 2×: a pixel higher). The window's scale
+/// as it is: 16 point Geist's normal line is 31 pixels at 1.5×, with no
+/// leading over its ascent and descent there, but a pixel less above its
+/// baseline at 1.35 over 0.9 in f32 (1.4999999), floored. Lower in its
+/// box, its top between pixels of the smaller scale, the baseline is
+/// rounded with that fraction, once, as Chrome puts the glyphs on a pixel
+/// of the layer: not each rounded apart (a pixel low at 1.5x and 0.9).
+#[test]
+fn text_shown_smaller_keeps_its_baseline_where_it_is_laid_out() {
+    let _gpu_fixture = gpu_fixture();
+    const GEIST: &[u8] = include_bytes!("fonts/GeistVariable-subset.ttf");
+    // The last row its glyphs ink at `window`, drawn at `shown` about its
+    // box's corner, in Geist or the default face.
+    let last_row = |window: f32, shown: f32, size: f32, geist: bool, inset: f32| {
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_scale_factor(window);
+        let mut scene = Scene::new(SIZE as f32 / window, SIZE as f32 / window);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        // As a window's host does: its lines' normal height in its pixels.
+        scene.set_pixel_scale(window);
+        let card = label(&mut scene, 10., 10., (60., 24.), size);
+        let text = scene.children(card)[0];
+        // Down in its box by layout, as a padded label's text is.
+        let mut style = scene.style(text).clone();
+        style.margin.top = inset;
+        scene.set_style(text, style);
+        scene.set_kind(
+            text,
+            NodeKind::Text {
+                text: "HH".into(),
+                color: Color(255, 255, 255, 255),
+                font_size: size,
+            },
+        );
+        if geist {
+            zgx_gpu::text::FontData::new(GEIST.to_vec())
+                .unwrap()
+                .install(&mut gpu.text_system().borrow_mut());
+            scene.set_font(
+                text,
+                zgx::text_layout::FontStyle {
+                    family: zgx::text_layout::FontFamily::Named("Geist".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        if shown != 1. {
+            scene.set_local_transform(
+                card,
+                LocalTransform {
+                    origin: (0., 0.),
+                    ..scaled(shown)
+                },
+            );
+        }
+        let damage = scene.flush().damage;
+        gpu.render(&scene, &damage).unwrap();
+        let a = alphas(&gpu.readback().unwrap());
+        (0..SIZE)
+            .rev()
+            .find(|y| (0..SIZE).any(|x| a[(y * SIZE + x) as usize] > 127))
+            .expect("inked")
+    };
+    // Those where the roundings part, at each of a few places down in
+    // its box. A place where the baseline falls on a half exactly (35 at
+    // 0.9) goes as f32 rounds the product, in Chrome as here: none here.
+    for (window, size, shown, geist) in [
+        (2., 18., 0.9, false),
+        (2., 18., 0.7, false),
+        (2., 12., 0.8, false),
+        (1.5, 16., 0.9, true),
+        (1.5, 16., 0.7, true),
+    ] {
+        // (On whole pixels of the window: its top a fraction there is
+        // scaled with that fraction, not snapped first.)
+        for inset in [0., 2., 4., 6.] {
+            // Its box's corner at 10 points; its baseline the row after its
+            // ink.
+            let corner = 10. * window;
+            let laid = last_row(window, 1., size, geist, inset) + 1 - corner as u32;
+            let exact = corner + laid as f32 * shown;
+            if (exact.fract() - 0.5).abs() < 0.01 {
+                continue;
+            }
+            assert_eq!(
+                last_row(window, shown, size, geist, inset),
+                exact.round() as u32 - 1,
+                "{size} at {shown} at {window}x, {inset} down: laid out {laid} below its box"
+            );
+        }
+    }
+}
+
+/// A box moved toward the eye in perspective (`translateZ`) rasterizes as
+/// Chrome's composited layer does: at the scale it shows at (1.25), its
+/// texels counted from its own corner, not put on the window's pixels.
+/// So two halves that abut at its middle (texel 37.5) each cover half of
+/// the texel they share, and the ground shows a little through it, as it
+/// does in Chrome; on the window's pixels they met edge to edge.
+#[test]
+fn a_box_moved_forward_in_depth_keeps_its_texels_from_its_corner() {
+    use zgx::{compose::prelude::*, style::Styles, widgets::Ui};
+    let _gpu_fixture = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+    let half = || div().w(30.).h(40.).bg(rgb(0xff0000));
+    ui.mount(
+        div().w(SIZE as f32).h(SIZE as f32).child(
+            div()
+                .absolute()
+                .left(70.)
+                .top(80.)
+                .w(60.)
+                .h(40.)
+                .flex_row()
+                .style(Styles::new().css_transform("perspective(200px) translateZ(40px)"))
+                .child(half())
+                .child(half()),
+        ),
+    );
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let a = alphas(&gpu.readback().unwrap());
+    let row: Vec<u8> = (96..104).map(|x| a[(100 * SIZE + x) as usize]).collect();
+    assert!(row.iter().any(|a| *a < 250), "{row:?}");
+    assert!(row.iter().all(|a| *a > 128), "{row:?}");
 }
 
 /// Shrinking, a layer keeps to √2 steps, drawn once per step it crosses;

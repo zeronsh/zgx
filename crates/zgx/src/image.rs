@@ -724,7 +724,7 @@ impl ImageData {
         None
     }
     /// Ask for its pixels at least `size` (what a renderer will ask, by
-    /// [`fitted_size`]) before it is drawn, off the main thread, after any
+    /// [`level_size`]) before it is drawn, off the main thread, after any
     /// decode a picture drawn is waiting for: a list's row built ahead of its
     /// view, so the picture shows as the row does. Nothing when its pixels
     /// come as it is drawn anyway (small, not a kept file, `Decoding::Sync`),
@@ -962,7 +962,7 @@ pub fn ahead_room() -> bool {
 /// The size a texture of a `width` by `height` image holds when drawn at
 /// `drawn` device pixels (`None`: all of it): scaled down, its shape kept,
 /// to the least that is at least that large on both axes; never up. What a
-/// renderer asks `pixels_at` for, and so what a decode ahead makes.
+/// mask or a snapshot is held at.
 pub fn fitted_size(width: u32, height: u32, drawn: Option<(f32, f32)>) -> (u32, u32) {
     let Some((w, h)) = drawn.filter(|(w, h)| w.is_finite() && h.is_finite()) else {
         return (width.max(1), height.max(1));
@@ -973,6 +973,27 @@ pub fn fitted_size(width: u32, height: u32, drawn: Option<(f32, f32)>) -> (u32, 
     }
     let side = |v: u32| ((v as f32 * scale).ceil() as u32).clamp(1, v.max(1));
     (side(width), side(height))
+}
+/// The size a picture's texture holds when drawn at `drawn` device pixels
+/// (`None`: all of it), as Chrome uploads an image: its coarsest mip level
+/// (halvings, rounding up) still at least as large as it is drawn on both
+/// axes (cc's `MipMapUtil::GetLevelForSize`); never up. The renderer samples
+/// that level at the size drawn, as Chrome's GPU does
+/// (`resample::towards_next`). What it asks `pixels_at` for, and so what a
+/// decode ahead makes.
+#[doc(hidden)]
+pub fn level_size(width: u32, height: u32, drawn: Option<(f32, f32)>) -> (u32, u32) {
+    let (width, height) = (width.max(1), height.max(1));
+    let Some((w, h)) = drawn.filter(|(w, h)| w.is_finite() && h.is_finite()) else {
+        return (width, height);
+    };
+    let target = |v: f32| (v.ceil().max(1.)).min(u32::MAX as f32) as u32;
+    let (tw, th) = (target(w), target(h));
+    let (mut lw, mut lh) = (width, height);
+    while lw.div_ceil(2) >= tw && lh.div_ceil(2) >= th && (lw, lh) != (1, 1) {
+        (lw, lh) = (lw.div_ceil(2), lh.div_ceil(2));
+    }
+    (lw, lh)
 }
 /// The one thread decoding kept files, once one has been queued.
 static WORKER: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Work>>> =
@@ -1105,8 +1126,9 @@ fn decode_at(
                 straight = copy.into();
             }
         }
-        // Halved, then shrunk to the size drawn; the whole decode let go
-        // once the first half is made.
+        // Halved to the level asked for (`fitted_size`), then to a size
+        // between levels (a budget's) by area; the whole decode let go once
+        // the first half is made.
         let mut rgba: Option<Vec<u8>> = None;
         while w.div_ceil(2) >= size.0 && h.div_ceil(2) >= size.1 && (w, h) != (1, 1) {
             let half;
@@ -1246,6 +1268,25 @@ impl Eq for ImageData {}
 /// renderers and kept files' decodes share. Renderer plumbing.
 #[doc(hidden)]
 pub mod resample {
+    /// `width` by `height` RGBA at `to`, each texel the one its top left
+    /// corner falls in (nearest neighbour), as Chrome scales a `pixelated`
+    /// image to its mip level (cc's `DrawAndScaleImageRGB`; measured: a
+    /// halving keeps the even texels).
+    pub fn nearest(pixels: &[u8], width: u32, height: u32, to: (u32, u32)) -> Vec<u8> {
+        let (tw, th) = (to.0.max(1), to.1.max(1));
+        let pick = |i: u32, from: u32, to: u32| {
+            ((i as u64 * from as u64 / to as u64) as u32).min(from - 1) as usize
+        };
+        let xs: Vec<usize> = (0..tw).map(|x| pick(x, width, tw) * 4).collect();
+        let mut out = Vec::with_capacity(tw as usize * th as usize * 4);
+        for y in 0..th {
+            let row = &pixels[pick(y, height, th) * width as usize * 4..];
+            for &x in &xs {
+                out.extend_from_slice(&row[x..x + 4]);
+            }
+        }
+        out
+    }
     /// Premultiplied RGBA `width` by `height` at half the size (rounding up),
     /// each texel the mean of the two by two it covers (an odd edge repeats).
     pub fn halve(pixels: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
@@ -1458,11 +1499,126 @@ pub mod resample {
             }
         }
     }
+    /// How far towards its next mip level Chrome's GPU raster samples a
+    /// level `held` texels in size drawn at `drawn` device pixels: its level
+    /// of detail, the larger axis's shrink, sharpened by half a level as
+    /// Chrome asks of Skia (`GrContextOptions::fSharpenMipmappedTextures`),
+    /// so a level drawn smaller than 1/√2 of it takes up to half of the
+    /// next. 0: the level alone, sampled bilinearly.
+    pub fn towards_next(held: (u32, u32), drawn: (f32, f32)) -> f32 {
+        let shrink = (held.0 as f32 / drawn.0).max(held.1 as f32 / drawn.1);
+        let towards = shrink.log2() - 0.5;
+        if towards.is_nan() || held.0.max(held.1) <= 1 {
+            return 0.;
+        }
+        towards.clamp(0., 1.)
+    }
+    /// Premultiplied RGBA `width` by `height`, a mip level, blended
+    /// `towards` its next level (`halve`) brought back to its size
+    /// bilinearly: a bilinear sample of it is then Chrome's trilinear one
+    /// (`towards_next`), but for the next level's texels, filtered twice.
+    pub fn towards(pixels: &[u8], width: u32, height: u32, towards: f32) -> Vec<u8> {
+        if towards <= 0. || width == 0 || height == 0 {
+            return pixels.to_vec();
+        }
+        let (next, w, h) = halve(pixels, width, height);
+        let up = Bilinear::new(&next, w, h, (width, height));
+        let mut out = pixels.to_vec();
+        for (y, row) in out.chunks_exact_mut(width as usize * 4).enumerate() {
+            for (x, texel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let b = up.at(x, y);
+                *texel = std::array::from_fn(|k| {
+                    let a = f32::from(texel[k]);
+                    (a + (b[k] - a) * towards).round().clamp(0., 255.) as u8
+                });
+            }
+        }
+        out
+    }
+    /// A level's texels sampled bilinearly at each texel centre of a `to`
+    /// target over it, its edges clamped (a GPU's normalized coordinates):
+    /// the two texels each way and their weights, by target column and row.
+    struct Bilinear<'a> {
+        pixels: &'a [u8],
+        width: usize,
+        xs: Vec<(usize, usize, f32)>,
+        ys: Vec<(usize, usize, f32)>,
+    }
+    impl<'a> Bilinear<'a> {
+        fn new(pixels: &'a [u8], width: u32, height: u32, to: (u32, u32)) -> Self {
+            let axis = |from: u32, to: u32| -> Vec<(usize, usize, f32)> {
+                (0..to)
+                    .map(|t| {
+                        let at = (t as f32 + 0.5) * from as f32 / to as f32 - 0.5;
+                        let first = at.floor();
+                        let last = from as usize - 1;
+                        let i = (first.max(0.) as usize).min(last);
+                        let j = ((first + 1.).max(0.) as usize).min(last);
+                        (i, j, at - first)
+                    })
+                    .collect()
+            };
+            Self {
+                pixels,
+                width: width as usize,
+                xs: axis(width, to.0),
+                ys: axis(height, to.1),
+            }
+        }
+        fn at(&self, x: usize, y: usize) -> [f32; 4] {
+            let ((x0, x1, fx), (y0, y1, fy)) = (self.xs[x], self.ys[y]);
+            let texel = |x: usize, y: usize| {
+                let at = (y * self.width + x) * 4;
+                let p = &self.pixels[at..at + 4];
+                [p[0], p[1], p[2], p[3]].map(f32::from)
+            };
+            let (a, b, c, d) = (texel(x0, y0), texel(x1, y0), texel(x0, y1), texel(x1, y1));
+            std::array::from_fn(|k| {
+                let top = a[k] + (b[k] - a[k]) * fx;
+                let bottom = c[k] + (d[k] - c[k]) * fx;
+                top + (bottom - top) * fy
+            })
+        }
+    }
 }
 
 #[cfg(test)]
 mod resample_tests {
     use super::resample::{halve, shrink};
+
+    /// A pixelated picture's level keeps whole texels, each block's top
+    /// left, as Chrome's does: no mean of stripes a texel wide.
+    #[test]
+    fn a_pixelated_level_keeps_each_blocks_top_left_texel() {
+        let texel = |v: u8| [v, v, v, 255];
+        let row: Vec<u8> = [10, 20, 30, 40, 50].into_iter().flat_map(texel).collect();
+        let pixels = [row.clone(), row.iter().map(|v| v - 1).collect()].concat();
+        assert_eq!(
+            super::resample::nearest(&pixels, 5, 2, (3, 1)),
+            [10, 20, 40].into_iter().flat_map(texel).collect::<Vec<_>>()
+        );
+    }
+
+    /// Chrome's GPU raster samples a level drawn smaller than 1/√2 of it
+    /// partly from the next (fitted against it: 192 by 128 drawn at 58 by
+    /// 38 takes a quarter of its first halving's).
+    #[test]
+    fn a_shrunk_level_leans_towards_the_next_as_chromes_does() {
+        use super::resample::{towards, towards_next};
+        assert_eq!(towards_next((192, 128), (144., 96.)), 0.);
+        assert_eq!(towards_next((96, 64), (86.4, 57.6)), 0.);
+        let t = towards_next((96, 64), (57.6, 38.4));
+        assert!((t - 0.237).abs() < 0.01, "{t}");
+        assert_eq!(towards_next((1, 1), (0.25, 0.25)), 0.);
+        // A level of one texel each column, black then white, halfway to a
+        // grey next level.
+        let row = [0, 0, 0, 255, 255, 255, 255, 255];
+        assert_eq!(
+            towards(&row, 2, 1, 0.5),
+            [64, 64, 64, 255, 192, 192, 192, 255]
+        );
+        assert_eq!(towards(&row, 2, 1, 0.), row);
+    }
 
     #[test]
     fn zero_dimension_resample_returns_empty() {

@@ -106,6 +106,11 @@ pub enum CheckError {
     NoScripts(PathBuf),
     /// Running luau-lsp failed.
     Io(std::io::Error),
+    /// An app's types file holds the types of features this build is
+    /// without (a fuller build wrote it) and is stale: writing it from
+    /// here would drop them.
+    #[doc(hidden)]
+    Unbuilt(PathBuf, Vec<&'static str>),
 }
 impl fmt::Display for CheckError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -113,6 +118,14 @@ impl fmt::Display for CheckError {
             CheckError::NotInstalled => f.write_str(INSTALL),
             CheckError::NoScripts(path) => write!(f, "{}: no .luau scripts here", path.display()),
             CheckError::Io(e) => write!(f, "running luau-lsp: {e}"),
+            CheckError::Unbuilt(path, features) => write!(
+                f,
+                "{}: left as it is: it has the types of {}, which this build of zgx-script \
+                 is without; write it with a build that has them (`cargo run -p zgx-script \
+                 --all-features --bin zgx -- types <dir>`)",
+                path.display(),
+                features.join(", ")
+            ),
         }
     }
 }

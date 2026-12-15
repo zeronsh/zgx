@@ -50,14 +50,24 @@ mod backgrounds;
 mod borders;
 #[path = "chrome_parity/clips.rs"]
 mod clips;
+#[path = "chrome_parity/css_transforms.rs"]
+mod css_transforms;
 #[path = "chrome_parity/filters.rs"]
 mod filters;
+#[path = "chrome_parity/gradients.rs"]
+mod gradients;
 #[path = "chrome_parity/groups.rs"]
 mod groups;
+#[path = "chrome_parity/images.rs"]
+mod images;
+#[path = "chrome_parity/masks.rs"]
+mod masks;
 #[path = "chrome_parity/scaled.rs"]
 mod scaled;
 #[path = "chrome_parity/text_breadth.rs"]
 mod text_breadth;
+#[path = "chrome_parity/three_d.rs"]
+mod three_d;
 #[path = "chrome_parity/transforms.rs"]
 mod transforms;
 
@@ -1511,6 +1521,12 @@ fn scenes() -> Vec<Scene> {
     .chain(text_breadth::scenes())
     .chain(transforms::scenes())
     .chain(backgrounds::scenes())
+    .chain(gradients::scenes())
+    .chain(masks::scenes())
+    .chain(images::scenes())
+    .chain(three_d::scenes())
+    .chain(three_d::preserve_scenes())
+    .chain(css_transforms::scenes())
     .chain(colors::scenes())
     .chain(controls::scenes())
     .chain(scrollbars::scenes())
@@ -1762,6 +1778,15 @@ fn render(dir: &std::path::Path, scale: f32) {
         let damage = ui.scene.borrow_mut().flush().damage;
         gpu.render(&ui.scene.borrow(), &damage).unwrap();
         let pixels = gpu.readback().unwrap();
+        // `ZGX_PARITY_LAYERS=1`: what its layers' textures hold, to weigh a
+        // change of how finely they rasterize.
+        if std::env::var_os("ZGX_PARITY_LAYERS").is_some() {
+            let stats = gpu.debug_cache_stats();
+            eprintln!(
+                "layers {}@{scale}x: {} textures, {} bytes",
+                scene.name, stats.layer_textures, stats.layer_bytes
+            );
+        }
         std::fs::write(
             dir.join(format!("{}@{scale}x.zgx.json", scene.name)),
             geometry(
