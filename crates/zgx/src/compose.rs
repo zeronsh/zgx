@@ -9514,8 +9514,22 @@ fn open_element(
         let runner = item_menu
             .as_ref()
             .and_then(|_| environment.services.get::<TaskRunner>());
+        if let Some(menu) = &item_menu
+            && let Some(runner) = &runner
+        {
+            menu.set_runner(runner);
+        }
         let weak_ui = ui.downgrade();
         ui.on_event(root, true, move |cx| {
+            // Where the pointer goes over the menu's items: whether it is
+            // heading for an open submenu as it enters another
+            // (`MenuContext::hover_item`).
+            if cx.phase != EventPhase::Capture
+                && let InputEvent::PointerMove { x, y } = cx.event
+                && let Some(menu) = &item_menu
+            {
+                menu.pointer_moved((x, y));
+            }
             // Over a menu's item (or pressing it): a submenu trigger opens
             // its submenu, and any other submenu of that menu closes.
             if cx.phase != EventPhase::Capture
@@ -9543,8 +9557,8 @@ fn open_element(
                 if matches!(cx.event, InputEvent::PointerDown { .. }) {
                     menu.leave_item();
                     menu.close_children(menu_trigger.as_ref());
-                } else if !rested {
-                    menu.hover_item(runner.as_deref(), menu_trigger.as_ref());
+                } else if !rested && let Some(ui) = weak_ui.upgrade() {
+                    menu.hover_item(&ui, menu_trigger.as_ref(), false);
                 }
             }
             if cx.phase != EventPhase::Capture
