@@ -1343,7 +1343,7 @@ impl PlatformNode {
 
     pub fn n_selected_children(&self) -> Result<i32> {
         self.resolve_for_selection(|node| {
-            node.items(filter)
+            selection_items(&node)
                 .filter(|item| item.is_selected() == Some(true))
                 .count()
                 .try_into()
@@ -1353,8 +1353,7 @@ impl PlatformNode {
 
     pub fn selected_child(&self, selected_child_index: usize) -> Result<Option<NodeId>> {
         self.resolve_for_selection(|node| {
-            Ok(node
-                .items(filter)
+            Ok(selection_items(&node)
                 .filter(|item| item.is_selected() == Some(true))
                 .nth(selected_child_index)
                 .map(|node| node.id()))
@@ -1387,8 +1386,7 @@ impl PlatformNode {
 
     pub fn deselect_selected_child(&self, selected_child_index: usize) -> Result<bool> {
         self.resolve_for_selection_with_context(|node, tree, context| {
-            if let Some(child) = node
-                .items(filter)
+            if let Some(child) = selection_items(&node)
                 .filter(|c| c.is_selected() == Some(true))
                 .nth(selected_child_index)
             {
@@ -2409,6 +2407,19 @@ pub struct CacheNode {
 /// A table cell's row, column, rows and columns spanned, and whether it is
 /// selected.
 pub type CellExtents = (i32, i32, i32, i32, bool);
+
+/// zgx patch: what a selection container chooses among. A grid's are its
+/// rows, which `items` (item-like children alone) leaves out, as a
+/// GtkColumnView's selection is its rows (ZGX_PATCH.md).
+fn selection_items<'a>(node: &Node<'a>) -> impl DoubleEndedIterator<Item = Node<'a>> + use<'a> {
+    let rows = matches!(node.role(), Role::Grid | Role::Table | Role::TreeGrid);
+    node.filtered_children(move |child| match filter(child) {
+        FilterResult::Include if rows && child.role() == Role::Row => FilterResult::Include,
+        FilterResult::Include if !rows && child.is_item_like() => FilterResult::Include,
+        FilterResult::Include => FilterResult::ExcludeNode,
+        other => other,
+    })
+}
 
 fn to_i32(value: usize) -> Result<i32> {
     value.try_into().map_err(|_| Error::IndexOutOfRange)
