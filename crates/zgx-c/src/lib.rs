@@ -21,6 +21,8 @@ use zgx::{
     theme::{Themes, TokenId, TokenInput},
 };
 #[doc(hidden)]
+pub use zgx_script::native::StyleFn;
+#[doc(hidden)]
 pub use zgx_script::native::SubmitFn;
 pub use zgx_script::native::{
     BASE, COMPOUND, Callback, KeyedRowFn, KeysFn, RawLayer, RawNode, RawProp, RawRecipe, RawTree,
@@ -309,6 +311,79 @@ computed! {
     i64: ComputeInt, zgx_computed_int_new;
     f64: ComputeNum, zgx_computed_num_new;
     bool: ComputeBool, zgx_computed_bool_new;
+}
+
+/// A text state holding what `f` writes, called again as a state it read
+/// changes (and only then): `f` writes a literal text to its `out` as a
+/// followed style's does (`tag::STR`, its text lent until `f` is called
+/// again), and anything else leaves the text as it was. Otherwise as the
+/// other computed values (`zgx_computed_int_new`): a handle like any text
+/// state's, living until [`zgx_computed_release`] or its runtime ends.
+///
+/// # Safety
+/// `runtime` is live; `f` may be called, with `data` and `user`, until the
+/// value is released or its runtime ends.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_computed_str_new(
+    runtime: *const Runtime,
+    f: StyleFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    // SAFETY: the caller's.
+    let runtime = unsafe { &*runtime };
+    let out = runtime.signal(String::new());
+    let set = out.clone();
+    let effect = runtime.effect_now(move || {
+        let mut raw = RawProp {
+            prop: extra::TEXT,
+            tag: 0,
+            slot: 0,
+            word: 0,
+            a: 0,
+            b: 0,
+            c: 0,
+        };
+        // SAFETY: the caller's.
+        unsafe { f(data, user, &mut raw) };
+        if raw.tag != tag::STR {
+            return;
+        }
+        let text = match raw.b {
+            0 => "",
+            // SAFETY: `f`'s: UTF-8 at `a`, `b` long, lent until it is
+            // called again.
+            len => std::str::from_utf8(unsafe {
+                std::slice::from_raw_parts(raw.a as usize as *const u8, len as usize)
+            })
+            .unwrap_or(""),
+        };
+        // Copied only when it changed: what reads it is told only then.
+        set.mutate(|held| {
+            let changed = held != text;
+            if changed {
+                held.clear();
+                held.push_str(text);
+            }
+            changed
+        });
+    });
+    let handle = out.into_raw();
+    let release = Box::new(move || {
+        // SAFETY: the caller's handle, given back once.
+        drop(unsafe { Signal::<String>::from_raw(handle) });
+    });
+    computing(
+        handle as usize,
+        Computing {
+            runtime: runtime.downgrade(),
+            effect,
+            release,
+            key: None,
+        },
+    );
+    handle.cast()
 }
 
 macro_rules! debounced {

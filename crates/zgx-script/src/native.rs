@@ -1889,6 +1889,7 @@ unsafe fn text_of(own: &[RawProp]) -> View {
         Int(Signal<i64>),
         Num(Signal<f64>),
         Text(Signal<String>),
+        Given(Called<StyleFn>),
     }
     let mut texts = own.iter().filter(|p| p.prop == extra::TEXT);
     // Most texts are one literal: copied once, as a Rust app's `text` is.
@@ -1909,11 +1910,18 @@ unsafe fn text_of(own: &[RawProp]) -> View {
             tag::STATE_NUM => Part::Num(unsafe { held(p.a) }),
             // SAFETY: the caller's.
             tag::STATE_STR => Part::Text(unsafe { held(p.a) }),
+            // SAFETY: a function of this type, the caller's.
+            tag::FN if p.a != 0 => Part::Given(called(
+                unsafe { std::mem::transmute::<usize, StyleFn>(p.a as usize) },
+                p,
+            )),
             _ => continue,
         });
     }
     match parts.as_slice() {
         [] => text(String::new()),
+        // A proc's text alone: copied as it is, one allocation an update.
+        &[Part::Given(f)] => given_alone(f),
         _ => {
             // Room for the literals and a number or two: one allocation an
             // update, as `format!` makes.
@@ -1921,6 +1929,7 @@ unsafe fn text_of(own: &[RawProp]) -> View {
                 .iter()
                 .map(|p| match p {
                     Part::Str(s) => s.len(),
+                    Part::Given(_) => 32,
                     _ => 20,
                 })
                 .sum();
@@ -1938,6 +1947,7 @@ unsafe fn text_of(own: &[RawProp]) -> View {
                             let _ = write!(out, "{}", crate::Value::Num(n.get()));
                         }
                         Part::Text(t) => pushed(&mut out, t),
+                        Part::Given(f) => given_text(&mut out, f),
                     }
                 }
                 out
@@ -1951,6 +1961,40 @@ unsafe fn text_of(own: &[RawProp]) -> View {
 #[inline(never)]
 fn pushed(out: &mut String, t: &Signal<String>) {
     t.with(|t| out.push_str(t));
+}
+
+/// A text of one function's part: what it writes, copied at its length.
+#[inline(never)]
+fn given_alone(f: Called<StyleFn>) -> View {
+    text_signal(move || {
+        let mut out = String::new();
+        given_text(&mut out, &f);
+        out
+    })
+}
+
+/// What a text part's function ([`tag::FN`] on [`extra::TEXT`]) writes
+/// now, pushed onto `out`: a [`StyleFn`] writing a literal text to its
+/// `out` (lent until it is asked again), as a Rust app's `text(move || …)`
+/// reads its states. Nothing for anything else it writes.
+#[inline(never)]
+pub(crate) fn given_text(out: &mut String, &(f, data, user): &Called<StyleFn>) {
+    let mut raw = RawProp {
+        prop: extra::TEXT,
+        tag: 0,
+        slot: 0,
+        word: 0,
+        a: 0,
+        b: 0,
+        c: 0,
+    };
+    // SAFETY: the caller's: live as long as the view.
+    unsafe { f(data, user, &mut raw) };
+    if raw.tag == tag::STR {
+        // SAFETY: the function's: UTF-8 at `a`, `b` long, lent until it is
+        // asked again.
+        out.push_str(unsafe { str_of(&raw) });
+    }
 }
 
 unsafe fn str_of<'a>(p: &RawProp) -> &'a str {

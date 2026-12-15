@@ -2359,6 +2359,25 @@ fn shadow_sigma(blur: f32, scale: f32) -> u32 {
     }
     ((blur * scale).min(MAX_SHADOW_SIGMA) * 8.).round() as u32
 }
+/// A sharp text shadow's offset across, `x`, in device pixels at `scale`:
+/// the whole pixels its glyphs move on by and the fraction past them, which
+/// Chrome places them in (its glyphs at their own quarters there, Skia
+/// binning a glyph's place within its pixel). Under a 64th, none.
+fn shadow_shift(x: f32, scale: f32) -> (f32, f32) {
+    let x = (x * scale * 64.).round() / 64.;
+    let whole = x.floor();
+    if !whole.is_finite() {
+        return (0., 0.);
+    }
+    (whole, x - whole)
+}
+/// A text shadow's offset down, `y`, in device pixels at `scale`, on the
+/// row Skia rounds a glyph's baseline to: half a pixel down (from a 1.5x
+/// pixel's offset) or up both go to the row below, as `floor(y + 0.5)`.
+fn shadow_row(y: f32, scale: f32) -> f32 {
+    let row = (y * scale + 0.5).floor();
+    if row.is_finite() { row } else { 0. }
+}
 /// A glyph's coverage blurred (`blur_coverage`): `alpha` holds `texels`, each
 /// `size / texels` device pixels square, the glyph `reach` pixels in.
 struct BlurredCoverage {
@@ -2956,7 +2975,13 @@ struct BlurredShadows {
 struct BlurredText {
     atlas_epoch: u64,
     scale: f32,
+    /// The text's glyphs' phase (`Shaped::phase`) they were placed at.
+    phase: f32,
     sigmas: Vec<(u32, Vec<TextQuad>)>,
+    /// Sharp shadows' glyphs a fraction of a device pixel past the text's
+    /// (`shadow_shift`), per that fraction in 64ths: placed again at their
+    /// own quarters, as Chrome draws a shadow's glyphs where they land.
+    phased: Vec<(u32, Vec<TextQuad>)>,
 }
 /// The widest text shadow blur, in device pixels (as `effects`' widest).
 const MAX_SHADOW_SIGMA: f32 = 128.;
@@ -7020,12 +7045,17 @@ macro_rules! text_arm {
         // (One extend, written straight into the room it makes: a
         // push a glyph would check that room each time.)
         // Its shadows, under it: the last lowest (CSS's list),
-        // each its glyphs again, moved on whole device pixels.
+        // each its glyphs again from where they are placed (an
+        // aligned text's inset in it), moved on whole device pixels.
         let shadows = $scene.text_shadows($item.id);
         let scale = $this.scale;
         // Blurred: all its shadows placed after, under its glyphs
         // (`place_blurred_shadows`), from where they start.
-        let blurred = shadows.iter().any(|shadow| shadow.blur > 0.);
+        // Or sharp a fraction of a device pixel across: its glyphs placed
+        // again at their quarters there (`shadow_shift`).
+        let blurred = shadows
+            .iter()
+            .any(|shadow| shadow.blur > 0. || shadow_shift(shadow.offset.x, scale).1 > 0.);
         // Where its shadows' $quads went, to be drawn apart.
         let shadows_at = std::cell::Cell::new((usize::MAX, 0));
         // Rounded span backgrounds (inline code chips): each
@@ -7058,8 +7088,8 @@ macro_rules! text_arm {
                 place_text_quads(
                     $quads,
                     source,
-                    x + (shadow.offset.x * scale).round() / scale,
-                    y + (shadow.offset.y * scale).round() / scale,
+                    glyph_x + (shadow.offset.x * scale).round() / scale,
+                    y + shadow_row(shadow.offset.y, scale) / scale,
                     $fade,
                     $item.effects.edge_fade,
                     |_| shadow_color,
@@ -7301,7 +7331,7 @@ macro_rules! text_arm {
                         at,
                         ($item.id, stale),
                         shadows,
-                        (x, y, $fade),
+                        (glyph_x, y, $fade),
                         ($item.effects.edge_fade, $item.effects.opacity),
                         &mut $stats,
                     )?;
@@ -19774,8 +19804,9 @@ impl GpuRenderer {
     /// (where its glyphs start, so under them): a blurred one from its own
     /// glyphs' blurred coverage (`blurred_glyph`), kept while the text's
     /// shape, the atlas and the scale hold; a sharp one from its glyphs, as
-    /// text with no blur places them. Out of line: text with none never
-    /// comes here.
+    /// text with no blur places them. Each from `x`, where the text's
+    /// glyphs are placed from (its alignment's inset in it), not its box's
+    /// edge. Out of line: text with none never comes here.
     #[cold]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
@@ -19802,19 +19833,35 @@ impl GpuRenderer {
                 // (At least an eighth of a pixel for colour glyphs: their
                 // shadows are their alphas, as blurred ones are.)
                 let sigma = shadow_sigma(shadow.blur, scale).max(u32::from(shaped.colored));
-                let source = match blurred.filter(|_| sigma > 0) {
-                    Some(text) => match text.sigmas.iter().find(|(s, _)| *s == sigma) {
+                let (whole, fraction) = shadow_shift(shadow.offset.x, scale);
+                let key = (fraction * 64.).round() as u32;
+                let source = match blurred {
+                    Some(text) if sigma > 0 => {
+                        match text.sigmas.iter().find(|(s, _)| *s == sigma) {
+                            Some((_, quads)) => quads.as_slice(),
+                            None => continue,
+                        }
+                    }
+                    Some(text) if key > 0 => match text.phased.iter().find(|(k, _)| *k == key) {
                         Some((_, quads)) => quads.as_slice(),
                         None => continue,
                     },
-                    None => &shaped.quads,
+                    _ => &shaped.quads,
+                };
+                // A blurred one its offset on, the fraction taken by the
+                // atlas's linear sampling (a blur has no edge to keep sharp);
+                // a sharp one its whole pixels on, its fraction in its
+                // glyphs' quarters (`phased`).
+                let dx = match sigma > 0 {
+                    true => whole + fraction,
+                    false => whole,
                 };
                 let color = rgba(shadow.color, opacity);
                 place_text_quads(
                     &mut under,
                     source,
-                    x + (shadow.offset.x * scale).round() / scale,
-                    y + (shadow.offset.y * scale).round() / scale,
+                    x + dx / scale,
+                    y + shadow_row(shadow.offset.y, scale) / scale,
                     fade,
                     edge_fade,
                     |_| color,
@@ -19839,14 +19886,80 @@ impl GpuRenderer {
     ) -> Result<(), GpuError> {
         let (epoch, scale) = (self.atlas_epoch, self.scale);
         let blurred = self.blurred.get_or_insert_default();
+        let phase = shaped.phase;
         let text = blurred.texts.entry(id).or_insert_with(|| BlurredText {
             atlas_epoch: epoch,
             scale,
+            phase,
             sigmas: Vec::new(),
+            phased: Vec::new(),
         });
-        if reshaped || text.atlas_epoch != epoch || text.scale != scale {
-            (text.atlas_epoch, text.scale) = (epoch, scale);
+        if reshaped || text.atlas_epoch != epoch || text.scale != scale || text.phase != phase {
+            (text.atlas_epoch, text.scale, text.phase) = (epoch, scale, phase);
             text.sigmas.clear();
+            text.phased.clear();
+        }
+        for shadow in shadows {
+            let (_, fraction) = shadow_shift(shadow.offset.x, scale);
+            let sigma = shadow_sigma(shadow.blur, scale).max(u32::from(shaped.colored));
+            let key = (fraction * 64.).round() as u32;
+            let kept = |blurred: &Option<Box<BlurredShadows>>| {
+                blurred
+                    .as_ref()
+                    .and_then(|b| b.texts.get(&id))
+                    .is_some_and(|text| text.phased.iter().any(|(k, _)| *k == key))
+            };
+            if sigma > 0 || key == 0 || kept(&self.blurred) {
+                continue;
+            }
+            let mut placed = Vec::with_capacity(shaped.glyphs.len());
+            for glyph in &shaped.glyphs {
+                // Its quarter and pixel worked out again from where it lies,
+                // `fraction` further on (`shift_glyphs`).
+                let (was, _) = quarter_of(glyph.local, shaped.phase);
+                let (carry, bin) = quarter_of(glyph.local, shaped.phase + fraction);
+                let key = CacheKey {
+                    x_bin: bin,
+                    ..glyph.key
+                };
+                let Some(a) = self.glyph::<FRAME>(key, NO_AHEAD, stats)? else {
+                    continue;
+                };
+                let atlas = self.atlas_size as f32;
+                placed.push(TextQuad {
+                    rect: [
+                        (glyph.x + carry - was + a.left as f32) / scale,
+                        (glyph.y - a.top as f32) / scale,
+                        a.width as f32 / scale,
+                        a.height as f32 / scale,
+                    ],
+                    uv: [
+                        a.x as f32 / atlas,
+                        a.y as f32 / atlas,
+                        a.width as f32 / atlas,
+                        a.height as f32 / atlas,
+                    ],
+                    color: [0.; 4],
+                    paint: [0., glyph_texture(a.color, scale), 0., 0.],
+                });
+            }
+            let epoch = self.atlas_epoch;
+            let text = self
+                .blurred
+                .get_or_insert_default()
+                .texts
+                .entry(id)
+                .or_insert_with(|| BlurredText {
+                    atlas_epoch: epoch,
+                    scale,
+                    phase,
+                    sigmas: Vec::new(),
+                    phased: Vec::new(),
+                });
+            if text.atlas_epoch != epoch {
+                (text.atlas_epoch, text.sigmas, text.phased) = (epoch, Vec::new(), Vec::new());
+            }
+            text.phased.push((key, placed));
         }
         for shadow in shadows {
             let sigma = shadow_sigma(shadow.blur, scale).max(u32::from(shaped.colored));
@@ -19892,10 +20005,12 @@ impl GpuRenderer {
                 .or_insert_with(|| BlurredText {
                     atlas_epoch: epoch,
                     scale,
+                    phase,
                     sigmas: Vec::new(),
+                    phased: Vec::new(),
                 });
             if text.atlas_epoch != epoch {
-                (text.atlas_epoch, text.sigmas) = (epoch, Vec::new());
+                (text.atlas_epoch, text.sigmas, text.phased) = (epoch, Vec::new(), Vec::new());
             }
             text.sigmas.push((sigma, placed));
         }
