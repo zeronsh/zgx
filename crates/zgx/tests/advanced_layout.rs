@@ -532,3 +532,48 @@ fn an_accepted_grid_span_does_not_panic_in_layout() {
         );
     }
 }
+/// A row its children overflow shrinks a text from its max-content width,
+/// as CSS bases a flex item sized by its content, not from the text wrapped
+/// in the room: a one-line text 294 wide (42 characters, 7 a character)
+/// beside a box 20 wide in a row 120 wide with a gap of 8 gives up 202 in
+/// proportion to 294 and 20, as taffy lays the same row out (its children
+/// aligned by their baselines). Before, the text's base was the room's
+/// 120: 96 and 16.
+#[test]
+fn an_overflowing_row_shrinks_a_text_from_its_max_content() {
+    let lay_out = |baseline: bool| {
+        let mut ui = Ui::new(400., 200.);
+        {
+            let mut scene = ui.scene.borrow_mut();
+            scene.set_rich_text_measurer(|text, limit| {
+                let width = text.text().len() as f32 * 7.;
+                (limit.map_or(width, |room| width.min(room)), 18.)
+            });
+            scene.set_text_measurer(|text: &str, _: f32, limit: Option<f32>| {
+                let width = text.len() as f32 * 7.;
+                (limit.map_or(width, |room| width.min(room)), 18.)
+            });
+        }
+        let line = row().w(120.).gap(8.);
+        let line = match baseline {
+            true => line.items_baseline(),
+            false => line.items_center(),
+        };
+        let view = ui.mount(
+            line.child(
+                text("several words in a line wider than its row")
+                    .id("t")
+                    .line_clamp(1),
+            )
+            .child(div().id("after").w(20.).h(10.)),
+        );
+        ui.prepare_frame();
+        (bounds(&ui, &view, "t"), bounds(&ui, &view, "after"))
+    };
+    for baseline in [false, true] {
+        let (text, after) = lay_out(baseline);
+        near(text.width, 104.87);
+        near(after.width, 7.13);
+        near(after.x, text.x + text.width + 8.);
+    }
+}
