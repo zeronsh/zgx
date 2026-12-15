@@ -229,3 +229,25 @@ fn a_window_that_is_not_key_shows_no_caret_and_wakes_for_nothing() {
     assert!(ui.next_interaction_deadline().is_some());
     assert_eq!(ui.scene.borrow().effects(editor.caret).opacity, 1.);
 }
+
+/// A selection shows no caret beside it, as AppKit's, GTK's and Chrome's
+/// fields don't (Windows' edit controls keep theirs), and the caret shows
+/// again once the selection is a place: no blink runs meanwhile.
+#[test]
+fn a_selection_shows_no_caret_beside_it() {
+    let mut ui = Ui::new(400., 200.);
+    let editor = focused_editor(&mut ui);
+    let opacity = |ui: &Ui| ui.scene.borrow().effects(editor.caret).opacity;
+    assert_eq!(opacity(&ui), 1., "a place: its caret");
+    editor.set_selection(0, 3);
+    ui.prepare_frame();
+    let shown = if cfg!(windows) { 1. } else { 0. };
+    assert_eq!(opacity(&ui), shown, "a selection: no caret beside it");
+    ui.set_caret_blink(Some(BLINK));
+    if !cfg!(windows) {
+        assert_eq!(ui.next_interaction_deadline(), None, "no blink for none");
+    }
+    editor.set_selection(3, 3);
+    ui.prepare_frame();
+    assert_eq!(opacity(&ui), 1., "a place again: its caret");
+}

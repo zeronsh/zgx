@@ -1,0 +1,4 @@
+---
+section: fixed
+---
+- **A text shadow's blur is Chrome's** (zgx-gpu): each glyph's shadow is blurred as Skia's mask blur does it, as Chrome blurs a text shadow: a discrete Gaussian under a sigma of 2, and from 2 three box blurs of the window SVG's spec gives, at the device's pixels. zgx's sampled Gaussian was narrower than Chrome's at sigma 2 to 4 and wider from 5. Against Chrome 158 on macOS, blur radii 2 and 4 go from 0.09–0.28 per pixel to 0.01 (0.07 at 1.25x), radius 8 from up to 0.31 to 0.02–0.13, and radius 16 from up to 0.20 to 0.11–0.15. Past a sigma of 4 the blur is still averaged down by a power of two, as before, which keeps a 2x page's glyph atlas at 4 MB rather than 16. The blur is running sums, so its cost per pixel stays the same at any sigma. Canvas shadows keep their own blur.

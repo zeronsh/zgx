@@ -46,6 +46,10 @@
 //! - `list-measured`: a `ui.list` of fixed heights whose rows wrap text: a
 //!   row's lines depend on its text and the width, which a script can't
 //!   measure; `measured = true` gives each row its content's height.
+//! - `scroll-basis`: a growing `ui.scroll` or `ui.scroll_x` with no
+//!   `basis` beside a box of a fixed length that may shrink. A scroll's
+//!   basis is its content's length, as CSS's, so once the content is longer
+//!   than the room the column or row shrinks that box too.
 //! - `reserved-system-key`: a `ui.command` with `reserved = true` on an
 //!   editing or system key (`cmd+c`, `cmd+v`, `cmd+z`, `cmd+q`…): reserved,
 //!   it is the app's even in a web page or terminal, which then can't use it.
@@ -190,6 +194,10 @@ pub const RULES: &[(&str, &str)] = &[
     (
         "list-measured",
         "a ui.list of fixed heights whose rows wrap text",
+    ),
+    (
+        "scroll-basis",
+        "a growing scroll with no basis beside a box of a fixed length, which shrinks once the scroll's content is long",
     ),
     (
         "reserved-system-key",
@@ -727,6 +735,7 @@ fn lint_tokens(file: &Path, tokens: &[Token], comments: &[(u32, String)]) -> Vec
     linter.json_decode_state();
     linter.component_id();
     linter.list_measured();
+    linter.scroll_basis();
     linter.reserved_system_key();
     linter.canvas_view();
     linter.draw_item_state();
@@ -1166,6 +1175,172 @@ impl Linter<'_> {
             }
         }
         None
+    }
+    /// A `ui.scroll` or `ui.scroll_x` that grows (`grow`, no `basis` and no
+    /// length of its own along the line) in a `ui.column` or `ui.row` beside
+    /// a box of a fixed length along it that may shrink. A scroll's basis is
+    /// its content's length, as CSS's, so once what it holds is longer than
+    /// the room the line shrinks that box with it (to its content's length).
+    fn scroll_basis(&mut self) {
+        for at in 2..self.tokens.len() {
+            if !((self.is(at, "scroll") || self.is(at, "scroll_x"))
+                && self.is(at - 1, ".")
+                && self.is(at - 2, "ui")
+                && self.is(at + 1, "{"))
+            {
+                continue;
+            }
+            let open = at + 1;
+            let grows = self
+                .direct_field(open, "grow")
+                .is_some_and(|value| self.number(value) != Some(0.));
+            if !grows {
+                continue;
+            }
+            // Its parent's table: around it, or each one it is placed in by
+            // the name it is set to (`local body = ui.scroll { … }`).
+            let parents = match at.checked_sub(4).and_then(|k| self.name(k)) {
+                Some(name) if self.is(at - 3, "=") && self.is(at - 5, "local") => self.placed(name),
+                _ => self.enclosing_table(at - 2).into_iter().collect(),
+            };
+            for parent in parents {
+                self.scroll_beside(at - 2, open, parent);
+            }
+        }
+    }
+    /// `scroll_basis` for the scroll whose table opens at `open` (its `ui`
+    /// at `at`) as a child of the table opened at `parent`.
+    fn scroll_beside(&mut self, at: usize, open: usize, parent: usize) {
+        let (line, axis) = match self.callee(parent).as_deref() {
+            Some("ui.column") => ("column", "h"),
+            Some("ui.row") => ("row", "w"),
+            _ => return,
+        };
+        let own = ["basis", axis, "size", &format!("{axis}_full")]
+            .iter()
+            .any(|field| self.direct_field(open, field).is_some());
+        if own {
+            return;
+        }
+        let shrinking: Vec<String> = self
+            .child_tables(parent)
+            .into_iter()
+            .filter(|&child| child != open && self.fixed_and_shrinking(child, axis))
+            .map(|child| {
+                let what = self.callee(child).unwrap_or_default();
+                format!("`{what}` on line {}", self.tokens[child].line)
+            })
+            .collect();
+        if shrinking.is_empty() {
+            return;
+        }
+        let boxes = shrinking.join(", ");
+        let (them, its) = if shrinking.len() == 1 {
+            ("that box", "its")
+        } else {
+            ("those boxes", "their")
+        };
+        self.report(
+            at,
+            "scroll-basis",
+            format!(
+                "this scroll grows from its content's length (it has no `basis`), as CSS's \
+                 does: once what it holds is longer than the {line}, the {line} shrinks \
+                 what has a fixed `{axis}` beside it ({boxes}). `shrink = 0` on {them} \
+                 keeps {its} size; `basis = 0` on the scroll (CSS's `flex: 1`) does too, \
+                 the scroll growing from nothing into the room left."
+            ),
+        );
+    }
+    /// The `{` of each table that holds `name` as a child (`ui.column {
+    /// title, name }`).
+    fn placed(&self, name: &str) -> Vec<usize> {
+        (1..self.tokens.len())
+            .filter(|&j| {
+                self.name(j) == Some(name)
+                    && (self.is(j - 1, ",") || self.is(j - 1, "{"))
+                    && (self.is(j + 1, ",") || self.is(j + 1, "}"))
+            })
+            .filter_map(|j| self.enclosing_table(j))
+            .collect()
+    }
+    /// The `{` of the table directly around the token at `at`, if it is in
+    /// a table rather than a call's parentheses or an index.
+    fn enclosing_table(&self, at: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        for j in (0..at).rev() {
+            let token = &self.tokens[j];
+            if token.kind != Kind::Punct {
+                continue;
+            }
+            match token.text.as_str() {
+                ")" | "}" | "]" => depth += 1,
+                "(" | "{" | "[" if depth > 0 => depth -= 1,
+                "{" => return Some(j),
+                "(" | "[" => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+    /// The `{` of each element given straight to the table opened at
+    /// `open`, not as a field's value: written there (`ui.name { … }`), or
+    /// a name the file sets to one (`local bar = ui.row { … }`).
+    fn child_tables(&self, open: usize) -> Vec<usize> {
+        let close = self.closing(open);
+        let mut depth = 0;
+        let mut children = Vec::new();
+        for j in open + 1..close {
+            let token = &self.tokens[j];
+            if token.kind == Kind::Punct {
+                match token.text.as_str() {
+                    "(" | "{" | "[" => depth += 1,
+                    ")" | "}" | "]" => depth -= 1,
+                    _ => {}
+                }
+                continue;
+            }
+            if depth == 0
+                && self.is(j, "ui")
+                && !self.is(j - 1, "=")
+                && self.is(j + 1, ".")
+                && self.name(j + 2).is_some()
+                && self.is(j + 3, "{")
+            {
+                children.push(j + 3);
+            } else if depth == 0
+                && (self.is(j - 1, ",") || self.is(j - 1, "{"))
+                && (self.is(j + 1, ",") || self.is(j + 1, "}"))
+                && let Some(name) = self.name(j)
+                && let Some(set) = (2..self.tokens.len()).find(|&k| {
+                    self.is(k - 2, "local")
+                        && self.is(k - 1, name)
+                        && self.is(k, "=")
+                        && self.is(k + 1, "ui")
+                        && self.is(k + 2, ".")
+                        && self.is(k + 4, "{")
+                })
+            {
+                children.push(set + 4);
+            }
+        }
+        children
+    }
+    /// Whether the element table at `open` has a fixed length along `axis`
+    /// (`h = 40`, `size = 24`, a token) and may shrink below it: in flow,
+    /// with no `shrink` and no minimum along it.
+    fn fixed_and_shrinking(&self, open: usize, axis: &str) -> bool {
+        let fixed = [axis, "size"].iter().any(|field| {
+            self.direct_field(open, field).is_some_and(|value| {
+                let token = &self.tokens[value];
+                token.kind == Kind::Number
+                    || token.kind == Kind::Str && token.text.get(1..2) == Some("$")
+            })
+        });
+        fixed
+            && self.direct_field(open, "absolute").is_none()
+            && self.direct_field(open, "shrink").is_none()
+            && self.direct_field(open, &format!("min_{axis}")).is_none()
     }
     /// A `ui.list` without `key` in a file that reads a list state by index
     /// (`rows:get()[i]`, `rows:at(i)`) and removes from it or inserts into
@@ -3184,6 +3359,57 @@ local plain = ui.list { count = 10, row = function(i) return ui.text "x" end }
         assert_eq!(
             rules(source),
             vec![(6, "list-measured".into()), (7, "list-measured".into())]
+        );
+    }
+
+    #[test]
+    fn a_growing_scroll_beside_a_fixed_box_that_shrinks_is_reported() {
+        let source = r##"
+local page = ui.column {
+    ui.row { h = 40, ui.text "Title" },
+    ui.scroll { grow = 1, ui.text "long" },
+}
+local held = ui.column {
+    ui.row { h = 40, shrink = 0 },
+    ui.scroll { grow = 1 },
+}
+local zero = ui.column {
+    ui.row { h = 40 },
+    ui.scroll { grow = 1, basis = 0 },
+}
+local across = ui.row {
+    ui.column { h = 40 },
+    ui.scroll { grow = 1 },
+}
+local sideways = ui.row {
+    ui.column { w = "$app.nav" },
+    ui.scroll_x { grow = 1 },
+}
+local content = ui.column {
+    ui.text "Title",
+    ui.scroll { grow = 1 },
+}
+local field = ui.column {
+    header = ui.row { h = 40 },
+    ui.scroll { grow = 1 },
+}
+local over = ui.column {
+    ui.scroll { grow = 1 },
+    ui.row { absolute = true, h = 40 },
+}
+local bar = ui.row { h = 34 }
+local named = ui.column { ui.scroll { grow = 1 }, bar }
+local body = ui.scroll { grow = 1 }
+local placed = ui.column { bar, body }
+"##;
+        assert_eq!(
+            rules(source),
+            vec![
+                (4, "scroll-basis".into()),
+                (20, "scroll-basis".into()),
+                (35, "scroll-basis".into()),
+                (36, "scroll-basis".into()),
+            ]
         );
     }
 

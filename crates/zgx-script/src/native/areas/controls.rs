@@ -381,8 +381,9 @@ struct Read {
     decimals: Option<f64>,
     numbers: Vec<f64>,
     texts: Vec<String>,
-    /// Each text option's label (its text, unless given) and whether it is
-    /// shown but not chosen.
+    /// Each option's label (its text or number, unless given) and whether
+    /// it is shown but not chosen: a control's options are all texts or all
+    /// numbers.
     labels: Vec<(Option<String>, bool)>,
     placeholder: String,
     text: Option<RawProp>,
@@ -431,7 +432,10 @@ unsafe fn read(own: &[RawProp]) -> Read {
             extra::STEP => r.step = number(p),
             extra::DECIMALS => r.decimals = number(p),
             extra::OPTION => match p.tag {
-                tag::NUM => r.numbers.push(f64::from_bits(p.a)),
+                tag::NUM => {
+                    r.numbers.push(f64::from_bits(p.a));
+                    r.labels.push((None, false));
+                }
                 // SAFETY: the caller's.
                 tag::STR => {
                     r.texts.push(unsafe { str_of(p) }.to_string());
@@ -798,7 +802,28 @@ unsafe fn library<const COMPOSED: bool>(
     let view = match kind {
         kind::SEPARATOR => separator(r.vertical),
         kind::SEGMENTED => {
-            // SAFETY: the caller's.
+            // SAFETY (each): the caller's.
+            if let Some(value) = unsafe { r.value_of::<String>(tag::STATE_STR) } {
+                // Chosen by value, as Luau's: each option's text its value,
+                // its label (the value, if none) what it shows.
+                let shown: Vec<String> = (r.texts.iter().zip(r.labels))
+                    .map(|(value, (label, _))| label.unwrap_or_else(|| value.clone()))
+                    .collect();
+                let (label, values) = (r.label, std::rc::Rc::new(r.texts));
+                return Some(Made {
+                    view: component(move |cx| {
+                        let back = values.clone();
+                        let selected = bridged(
+                            cx,
+                            value,
+                            move |v| values.iter().position(|o| o == v).unwrap_or(0),
+                            move |i| back.get(*i).cloned().unwrap_or_default(),
+                        );
+                        segmented(label, selected, shown)
+                    }),
+                    kids_made: false,
+                });
+            }
             let value = unsafe { r.value_of::<i64>(tag::STATE_INT) }?;
             let (label, options) = (r.label, r.texts);
             component(move |cx| {
@@ -807,8 +832,31 @@ unsafe fn library<const COMPOSED: bool>(
             })
         }
         kind::SELECT => {
-            // SAFETY: the caller's.
-            let value = unsafe { r.value_of::<String>(tag::STATE_STR) }?;
+            // SAFETY (each): the caller's.
+            let Some(value) = (unsafe { r.value_of::<String>(tag::STATE_STR) }) else {
+                // Chosen by number, as Luau's by any value: each option's
+                // number its value, its label (the number, if none) what it
+                // shows.
+                let value = unsafe { r.value_of::<i64>(tag::STATE_INT) }?;
+                let options: Vec<SelectOption> = (r.numbers.iter().zip(r.labels))
+                    .map(|(n, (label, disabled))| {
+                        let value = (*n as i64).to_string();
+                        let label = label.unwrap_or_else(|| value.clone());
+                        let option = SelectOption::new(value, label);
+                        if disabled { option.disabled() } else { option }
+                    })
+                    .collect();
+                let (label, placeholder) = (r.label, r.placeholder);
+                return Some(Made {
+                    view: component(move |cx| {
+                        let value = bridged(cx, value, i64::to_string, |v: &String| {
+                            v.parse().unwrap_or(0)
+                        });
+                        select(label, value, options, placeholder)
+                    }),
+                    kids_made: false,
+                });
+            };
             if let Some((f, data, user)) = r.select_options {
                 let (label, placeholder) = (r.label, r.placeholder);
                 return Some(Made {

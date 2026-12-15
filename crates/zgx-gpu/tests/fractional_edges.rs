@@ -78,3 +78,58 @@ fn a_scaled_box_covers_half_of_the_pixel_its_edge_halves() {
     assert!(half(line[47]), "pixel 47 is half covered: {line:?}");
     assert_eq!(line[48], white, "{line:?}");
 }
+
+/// Device row `y` of `shape` drawn alone on white, in a window `width`
+/// points across, at `scale`.
+fn row_at(shape: View, scale: f32, width: f32, y: usize) -> Vec<[u8; 3]> {
+    let side = (width * scale).ceil() as u32;
+    let mut gpu = GpuRenderer::new(side, side).unwrap();
+    gpu.set_scale_factor(scale);
+    let mut ui = Ui::new(width, width);
+    ui.scene.borrow_mut().set_pixel_scale(scale);
+    ui.mount(div().w(width).h(width).bg(rgb(0xffffff)).child(shape));
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let pixels = gpu.readback().unwrap();
+    (0..side as usize)
+        .map(|x| {
+            let at = (y * side as usize + x) * 4;
+            [pixels[at], pixels[at + 1], pixels[at + 2]]
+        })
+        .collect()
+}
+
+/// A red box 60 across at x 110, scaled 1.3 across and 0.7 down from its
+/// centre and still, at 1.25x: rasterized at 1.625 both ways, its texels
+/// land on the device's pixels along x, the axis it is scaled by as much.
+/// Laid out at 137.5, it lies at 138 (a transformed box on a whole device
+/// pixel) and covers 126.75 to 224.25, so pixels 126 and 224 are a quarter
+/// red and 127 and 223 whole, as Chrome draws it (headless, 1.25x: 191 in
+/// green and blue at both); its texels a quarter pixel off them, each edge
+/// was resampled over two pixels.
+#[test]
+fn a_box_scaled_more_one_way_has_its_texels_on_pixels_along_that_way() {
+    let line = row_at(
+        div()
+            .absolute()
+            .left(110.)
+            .top(75.)
+            .w(60.)
+            .h(50.)
+            .bg(rgb(0xff0000))
+            .scale_xy(1.3, 0.7),
+        1.25,
+        200.,
+        125,
+    );
+    let red = [255, 0, 0];
+    let white = [255, 255, 255];
+    let quarter = |p: [u8; 3]| p[0] == 255 && (175..=215).contains(&p[1]);
+    assert_eq!(line[125], white, "{:?}", &line[120..230]);
+    assert!(quarter(line[126]), "pixel 126: {:?}", &line[120..230]);
+    assert_eq!(line[127], red, "{:?}", &line[120..230]);
+    assert_eq!(line[223], red, "{:?}", &line[120..230]);
+    assert!(quarter(line[224]), "pixel 224: {:?}", &line[120..230]);
+    assert_eq!(line[225], white, "{:?}", &line[120..230]);
+}

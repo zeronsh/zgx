@@ -252,6 +252,12 @@ fn transform_only_frames_composite_cached_layers_without_repainting() {
         }
         let (stats, _) = render(&mut gpu, &mut scene);
         assert_eq!(stats.layer_repaints, 4);
+        // Turned and still, their texts drew on the window (`device_text`);
+        // moving, they go back into their layers, drawn once more.
+        for card in &cards {
+            scene.set_local_transform(*card, rotated(0.2));
+        }
+        assert_eq!(render(&mut gpu, &mut scene).0.layer_repaints, 4);
         let allocated = gpu.debug_cache_stats().layer_bytes;
         for frame in 1..=5 {
             for card in &cards {
@@ -277,10 +283,12 @@ fn transform_only_frames_composite_cached_layers_without_repainting() {
             assert_eq!(stats.instances, 4, "direct={direct}");
         }
         assert_eq!(gpu.debug_cache_stats().layer_bytes, allocated);
-        // Back through identity and out again: the texture is kept.
+        // Back through identity and out again: the texture is kept. (The
+        // other three, still now, draw their texts on the window: drawn once
+        // more without them.)
         scene.set_local_transform(cards[0], LocalTransform::IDENTITY);
         let (stats, _) = render(&mut gpu, &mut scene);
-        assert_eq!(stats.layer_repaints, 0);
+        assert_eq!(stats.layer_repaints, 3);
         assert_eq!(gpu.debug_cache_stats().layer_textures, 4);
         scene.set_local_transform(cards[0], rotated(0.3));
         let (stats, _) = render(&mut gpu, &mut scene);
@@ -314,8 +322,10 @@ fn raster_scale_rerenders_only_when_it_changes() {
     // (scale, repaints). Smaller than laid out: √2 steps, three quarters
     // of a step of hysteresis. Larger, moving: the raster it has while it
     // is fine enough, else the next √2 step above (room to grow into).
+    // (Its text, drawn on the window while it held still at a right
+    // angle, goes back into the layer as it moves: drawn once more.)
     let steps = [
-        (0.9, 0),
+        (0.9, 1),
         (0.8, 0),
         (0.6, 1),
         (0.55, 0),
@@ -1390,6 +1400,42 @@ fn text_shown_smaller_keeps_its_baseline_where_it_is_laid_out() {
             "{size} at {shown} at {window}x: laid out {laid} below its box"
         );
     }
+}
+
+/// A box moved toward the eye in perspective (`translateZ`) rasterizes as
+/// Chrome's composited layer does: at the scale it shows at (1.25), its
+/// texels counted from its own corner, not put on the window's pixels.
+/// So two halves that abut at its middle (texel 37.5) each cover half of
+/// the texel they share, and the ground shows a little through it, as it
+/// does in Chrome; on the window's pixels they met edge to edge.
+#[test]
+fn a_box_moved_forward_in_depth_keeps_its_texels_from_its_corner() {
+    use zgx::{compose::prelude::*, style::Styles, widgets::Ui};
+    let _gpu_fixture = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+    let half = || div().w(30.).h(40.).bg(rgb(0xff0000));
+    ui.mount(
+        div().w(SIZE as f32).h(SIZE as f32).child(
+            div()
+                .absolute()
+                .left(70.)
+                .top(80.)
+                .w(60.)
+                .h(40.)
+                .flex_row()
+                .style(Styles::new().css_transform("perspective(200px) translateZ(40px)"))
+                .child(half())
+                .child(half()),
+        ),
+    );
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let a = alphas(&gpu.readback().unwrap());
+    let row: Vec<u8> = (96..104).map(|x| a[(100 * SIZE + x) as usize]).collect();
+    assert!(row.iter().any(|a| *a < 250), "{row:?}");
+    assert!(row.iter().all(|a| *a > 128), "{row:?}");
 }
 
 /// Shrinking, a layer keeps to √2 steps, drawn once per step it crosses;

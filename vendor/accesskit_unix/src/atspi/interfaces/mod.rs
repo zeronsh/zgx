@@ -8,6 +8,8 @@ mod action;
 mod application;
 mod cache;
 mod component;
+// zgx patch: EditableText (ZGX_PATCH.md).
+mod editable_text;
 mod hyperlink;
 mod selection;
 // zgx patch: Table and TableCell (ZGX_PATCH.md).
@@ -37,6 +39,7 @@ pub(crate) use action::*;
 pub(crate) use application::*;
 pub(crate) use cache::*;
 pub(crate) use component::*;
+pub(crate) use editable_text::*;
 pub(crate) use hyperlink::*;
 pub(crate) use selection::*;
 pub(crate) use table::*;

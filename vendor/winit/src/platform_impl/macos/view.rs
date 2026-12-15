@@ -144,6 +144,21 @@ pub struct ViewState {
     swipe: Cell<Swipe>,
 }
 
+/// zgx patch: whether `firstRectForCharacterRange:` writes each place it is
+/// asked for to stderr (`ZGX_PRESENT_LOG`, zgx's presentation log).
+fn asked_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("ZGX_PRESENT_LOG").is_some_and(|v| v != "0"))
+}
+
+/// zgx patch: what an input method asks the view (`CLIENT` lines, as the IME
+/// survey's AppKit reference writes NSTextView's), under `ZGX_PRESENT_LOG`.
+fn client_log(line: impl FnOnce() -> String) {
+    if asked_log() {
+        eprintln!("CLIENT {}", line());
+    }
+}
+
 // zgx patch: the app's answers to the Services menu
 // (`platform::macos::set_selection_services`).
 thread_local! {
@@ -298,19 +313,32 @@ declare_class!(
         fn marked_range(&self) -> NSRange {
             trace_scope!("markedRange");
             let length = self.ivars().marked_text.borrow().length();
-            if length > 0 {
-                NSRange::new(0, length)
+            let range = if length > 0 {
+                // zgx patch: where the composition is in the field's text, as
+                // NSTextView answers (`SelectionServices::input_ranges`).
+                self.input_ranges()
+                    .and_then(|(_, marked)| marked)
+                    .map_or(NSRange::new(0, length), |r| NSRange::new(r.start, r.len()))
             } else {
                 // Documented to return `{NSNotFound, 0}` if there is no marked range.
                 NSRange::new(NSNotFound as NSUInteger, 0)
-            }
+            };
+            client_log(|| format!("markedRange -> {} {}", range.location, range.length));
+            range
         }
 
         #[method(selectedRange)]
         fn selected_range(&self) -> NSRange {
             trace_scope!("selectedRange");
+            // zgx patch: the field's selection, the caret in its composition
+            // while there is one, as NSTextView answers: an input method
+            // reads the text around it, and asks where its characters are.
             // Documented to return `{NSNotFound, 0}` if there is no selection.
-            NSRange::new(NSNotFound as NSUInteger, 0)
+            let range = self.input_ranges().map_or(NSRange::new(NSNotFound as NSUInteger, 0), |(r, _)| {
+                NSRange::new(r.start, r.len())
+            });
+            client_log(|| format!("selectedRange -> {} {}", range.location, range.length));
+            range
         }
 
         #[method(setMarkedText:selectedRange:replacementRange:)]
@@ -320,8 +348,18 @@ declare_class!(
             selected_range: NSRange,
             _replacement_range: NSRange,
         ) {
-            // TODO: Use _replacement_range, requires changing the event to report surrounding text.
             trace_scope!("setMarkedText:selectedRange:replacementRange:");
+            // zgx patch: a composition over committed text (reconversion)
+            // stands in place of it: selected first, as the app's
+            // composition replaces its selection.
+            if self.ivars().marked_text.borrow().length() == 0
+                && _replacement_range.location != NSNotFound as NSUInteger
+            {
+                if let Some(services) = selection_services() {
+                    let range = _replacement_range.location.._replacement_range.end();
+                    services.select_input_range(self.input_window(), range);
+                }
+            }
 
             // SAFETY: This method is guaranteed to get either a `NSString` or a `NSAttributedString`.
             let (marked_text, string) = if string.is_kind_of::<NSAttributedString>() {
@@ -377,6 +415,16 @@ declare_class!(
                 Some((lowerbound_utf8, upperbound_utf8))
             };
 
+            if asked_log() {
+                eprintln!(
+                    "IMECALL marked {:?} selected {} {} replacing {} {}",
+                    string.to_string(),
+                    selected_range.location,
+                    selected_range.length,
+                    _replacement_range.location,
+                    _replacement_range.length
+                );
+            }
             // Send WindowEvent for updating marked text
             self.queue_event(WindowEvent::Ime(Ime::Preedit(string.to_string(), cursor_range)));
         }
@@ -384,6 +432,9 @@ declare_class!(
         #[method(unmarkText)]
         fn unmark_text(&self) {
             trace_scope!("unmarkText");
+            if asked_log() {
+                eprintln!("IMECALL unmark");
+            }
             *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
 
             let input_context = self.inputContext().expect("input context");
@@ -401,6 +452,7 @@ declare_class!(
         #[method_id(validAttributesForMarkedText)]
         fn valid_attributes_for_marked_text(&self) -> Retained<NSArray<NSAttributedStringKey>> {
             trace_scope!("validAttributesForMarkedText");
+            client_log(|| "validAttributesForMarkedText".into());
             NSArray::new()
         }
 
@@ -411,12 +463,28 @@ declare_class!(
             _actual_range: *mut NSRange,
         ) -> Option<Retained<NSAttributedString>> {
             trace_scope!("attributedSubstringForProposedRange:actualRange:");
-            None
+            // zgx patch: the field's text there, as NSTextView answers. Nil
+            // (winit's answer) and Pinyin asked where its characters were
+            // at a composition's first key only.
+            let text = (_range.location != NSNotFound as NSUInteger)
+                .then(|| selection_services())
+                .flatten()
+                .and_then(|s| {
+                    s.input_text(self.input_window(), _range.location.._range.location.saturating_add(_range.length))
+                });
+            client_log(|| format!("attributedSubstring {} {} -> {:?}", _range.location, _range.length, text.as_ref().map(|(t, _)| t)));
+            text.map(|(text, actual)| {
+                if !_actual_range.is_null() {
+                    unsafe { *_actual_range = NSRange::new(actual.start, actual.len()) };
+                }
+                NSAttributedString::from_nsstring(&NSString::from_str(&text))
+            })
         }
 
         #[method(characterIndexForPoint:)]
         fn character_index_for_point(&self, _point: NSPoint) -> NSUInteger {
             trace_scope!("characterIndexForPoint:");
+            client_log(|| "characterIndex -> 0".into());
             0
         }
 
@@ -427,18 +495,50 @@ declare_class!(
             _actual_range: *mut NSRange,
         ) -> NSRect {
             trace_scope!("firstRectForCharacterRange:actualRange:");
-            let rect = NSRect::new(
-                self.ivars().ime_position.get(),
-                self.ivars().ime_size.get()
-            );
+            // zgx patch: the range asked, where the field shows it (a range
+            // of its text, `selectedRange`'s and `markedRange`'s), as
+            // NSTextView answers; the IME cursor area otherwise.
+            let window = self.input_window();
+            let asked = (_range.location != NSNotFound as NSUInteger)
+                .then(|| _range.location.._range.location.saturating_add(_range.length));
+            let area = asked.clone().and_then(|range| {
+                selection_services().and_then(|s| s.input_area(window, range))
+            });
+            let rect = match area {
+                Some((x, y, width, height)) => {
+                    if !_actual_range.is_null() {
+                        unsafe { *_actual_range = _range };
+                    }
+                    NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+                }
+                None => NSRect::new(
+                    self.ivars().ime_position.get(),
+                    self.ivars().ime_size.get()
+                ),
+            };
             // Return value is expected to be in screen coordinates, so we need a conversion here
-            self.window()
-                .convertRectToScreen(self.convertRect_toView(rect, None))
+            let rect = self.window()
+                .convertRectToScreen(self.convertRect_toView(rect, None));
+            // zgx patch: each place an input method asks for, as the IME
+            // survey's AppKit reference writes NSTextView's
+            // (`scripts/macos_ime_survey.py`), under `ZGX_PRESENT_LOG`.
+            if asked_log() {
+                eprintln!(
+                    "FIRSTRECT asked {} {} actual {} rect {} {} {} {}",
+                    _range.location,
+                    _range.length,
+                    if area.is_some() { format!("{} {}", _range.location, _range.length) } else { "- -".into() },
+                    rect.origin.x,
+                    rect.origin.y,
+                    rect.size.width,
+                    rect.size.height
+                );
+            }
+            rect
         }
 
         #[method(insertText:replacementRange:)]
         fn insert_text(&self, string: &NSObject, _replacement_range: NSRange) {
-            // TODO: Use _replacement_range, requires changing the event to report surrounding text.
             trace_scope!("insertText:replacementRange:");
 
             // SAFETY: This method is guaranteed to get either a `NSString` or a `NSAttributedString`.
@@ -454,6 +554,31 @@ declare_class!(
 
             let is_control = string.chars().next().is_some_and(|c| c.is_control());
 
+            if asked_log() {
+                eprintln!(
+                    "IMECALL insert {:?} marked {} enabled {} replacing {} {}",
+                    string,
+                    unsafe { self.hasMarkedText() },
+                    self.is_ime_enabled(),
+                    _replacement_range.location,
+                    _replacement_range.length
+                );
+            }
+            // zgx patch: with nothing composed, text in place of committed
+            // text (Pinyin's punctuation correcting the character before
+            // the caret) goes there, through the app; as a commit, the key
+            // types nothing of its own.
+            if !unsafe { self.hasMarkedText() }
+                && _replacement_range.location != NSNotFound as NSUInteger
+                && !is_control
+                && selection_services().is_some_and(|s| {
+                    let range = _replacement_range.location.._replacement_range.end();
+                    s.replace_input_range(self.input_window(), range, &string)
+                })
+            {
+                self.ivars().ime_state.set(ImeState::Committed);
+                return;
+            }
             // Commit only if we have marked text.
             if unsafe { self.hasMarkedText() } && self.is_ime_enabled() && !is_control {
                 self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
@@ -1005,6 +1130,17 @@ impl WinitView {
         self.ivars()._ns_window.load().expect("view to have a window")
     }
 
+    /// zgx patch: the window, for the app's answers to an input method.
+    fn input_window(&self) -> crate::window::WindowId {
+        crate::window::WindowId(self.window().id())
+    }
+
+    /// zgx patch: the focused field's selection and composition in its text
+    /// (`SelectionServices::input_ranges`).
+    fn input_ranges(&self) -> Option<(std::ops::Range<usize>, Option<std::ops::Range<usize>>)> {
+        selection_services().and_then(|s| s.input_ranges(self.input_window()))
+    }
+
     fn queue_event(&self, event: WindowEvent) {
         self.ivars().app_delegate.maybe_queue_window_event(self.window().id(), event);
     }
@@ -1075,6 +1211,7 @@ impl WinitView {
         self.ivars().ime_position.set(position);
         self.ivars().ime_size.set(size);
         let input_context = self.inputContext().expect("input context");
+        client_log(|| "invalidate from set_ime_cursor_area".into());
         input_context.invalidateCharacterCoordinates();
     }
 

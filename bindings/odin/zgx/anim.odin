@@ -23,6 +23,7 @@ package zgx
 import "core:fmt"
 import "core:math"
 import "base:runtime"
+import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -135,14 +136,16 @@ Raw_Spring_To :: struct {
 }
 Spring_Run :: distinct rawptr
 @(private)
-call_done :: proc "c" (data, _: rawptr) {
+call_done :: proc "c" (data, user: rawptr) {
 	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
 	(cast(proc())data)()
 }
 // `state` run to `target` on a spring, a frame at a time in Rust: for a
 // value something else also writes (a page a drag lets go). `done` as it
-// rests. Stop it (`ui.spring_stop`) to let go of its handle.
-spring_to :: proc(state: Num, target: f64, opts := Spring_To{}, done: proc() = nil) -> Spring_Run {
+// rests, with `context.user_ptr` set to `data` if given. Stop it
+// (`ui.spring_stop`) to let go of its handle.
+spring_to :: proc(state: Num, target: f64, opts := Spring_To{}, done: proc() = nil, data: rawptr = nil) -> Spring_Run {
 	raw := Raw_Spring_To {
 		stiffness = opts.stiffness,
 		damping   = opts.damping,
@@ -153,7 +156,7 @@ spring_to :: proc(state: Num, target: f64, opts := Spring_To{}, done: proc() = n
 		delay     = opts.delay,
 		most      = opts.most,
 	}
-	return Spring_Run(zgx_spring_to(rawptr(state), target, &raw, call_done if done != nil else nil, rawptr(done), nil))
+	return Spring_Run(zgx_spring_to(rawptr(state), target, &raw, call_done if done != nil else nil, rawptr(done), data))
 }
 // Stops a run where it is (no `done`), letting go of its handle: its speed,
 // for the next run to carry.
@@ -235,6 +238,9 @@ Animate :: struct {
 	on_begin, on_complete, on_loop:         proc(a: Animation),
 	on_pause, on_update, on_before_update:  proc(a: Animation),
 	on_render:                              proc(a: Animation),
+	// Each `on_` handler runs with `context.user_ptr` set to it: which card,
+	// of many sharing one proc.
+	data:                                   rawptr,
 	// Played as the page scrolls rather than as it's made (anime's
 	// `autoplay = onScroll(…)`): `ui.on_scroll`.
 	scroll:                                 Maybe(On_Scroll),
@@ -294,8 +300,9 @@ ANIME_PATH :: 17
 ANIME_SCROLL :: 18
 
 @(private)
-anime_called :: proc "c" (animation: rawptr, data, _: rawptr) {
+anime_called :: proc "c" (animation: rawptr, data, user: rawptr) {
 	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
 	(cast(proc(a: Animation))data)(Animation(animation))
 }
 @(private)
@@ -416,18 +423,18 @@ anime_params :: proc(props: []Anime_Prop, opts: Animate) -> rawptr {
 	if opts.composition != "" {anime_put(t, "composition", anime_text(opts.composition))}
 	if opts.id != "" {anime_put(t, "id", anime_text(opts.id))}
 	if opts.modifier != nil {anime_put(t, "modifier", anime_modifier(opts.modifier))}
-	callback :: proc(t: rawptr, name: string, f: proc(a: Animation)) {
+	callback :: proc(t: rawptr, name: string, f: proc(a: Animation), data: rawptr) {
 		if f != nil {
-			anime_put(t, name, {tag = ANIME_CALLBACK, ptr = rawptr(anime_called), data = rawptr(f)})
+			anime_put(t, name, {tag = ANIME_CALLBACK, ptr = rawptr(anime_called), data = rawptr(f), user = data})
 		}
 	}
-	callback(t, "onBegin", opts.on_begin)
-	callback(t, "onComplete", opts.on_complete)
-	callback(t, "onLoop", opts.on_loop)
-	callback(t, "onPause", opts.on_pause)
-	callback(t, "onUpdate", opts.on_update)
-	callback(t, "onBeforeUpdate", opts.on_before_update)
-	callback(t, "onRender", opts.on_render)
+	callback(t, "onBegin", opts.on_begin, opts.data)
+	callback(t, "onComplete", opts.on_complete, opts.data)
+	callback(t, "onLoop", opts.on_loop, opts.data)
+	callback(t, "onPause", opts.on_pause, opts.data)
+	callback(t, "onUpdate", opts.on_update, opts.data)
+	callback(t, "onBeforeUpdate", opts.on_before_update, opts.data)
+	callback(t, "onRender", opts.on_render, opts.data)
 	if scroll, ok := opts.scroll.?; ok {anime_put(t, "autoplay", {tag = ANIME_SCROLL, ptr = scroll_params(scroll)})}
 	if len(opts.keyframes) > 0 {anime_put(t, "keyframes", {tag = ANIME_TABLE, ptr = anime_keyframes(opts.keyframes)})}
 	return t
@@ -458,24 +465,50 @@ anime_keyframes :: proc(frames: []Keyframe) -> rawptr {
 	return t
 }
 
-// Animates the elements `targets` names (`"#card"`, `".row"`, several
-// comma-separated) by `props`: the animation, the app's until
-// `ui.release_animation` (it plays on without it). Nil, and why said,
-// before an interface shows or for a value that isn't one.
+// What an animation moves: the elements a selector names (`"#card"`,
+// `".row"`, several comma-separated), or those holding a ref (each card
+// of a list its own, with no id to name it by).
+Anime_Targets :: union {
+	string,
+	Ref,
+}
+// `targets` as a selector: an element holding a ref has a class named for
+// it while animations run.
+@(private)
+anime_selector :: proc(targets: Anime_Targets, buf: []u8) -> string {
+	switch t in targets {
+	case string:
+		return t
+	case Ref:
+		prefix := ".zgx-ref-"
+		copy(buf, prefix)
+		return string(buf[:len(prefix) + len(strconv.write_uint(buf[len(prefix):], u64(uintptr(t)), 16))])
+	}
+	return ""
+}
+
+// Animates the elements `targets` names by `props`: the animation, the
+// app's until `ui.release_animation` (it plays on without it). Nil, and
+// why said, before an interface shows or for a value that isn't one.
 @(require_results)
-animate :: proc(targets: string, props: []Anime_Prop, opts := Animate{}) -> Animation {
+animate :: proc(targets: Anime_Targets, props: []Anime_Prop, opts := Animate{}) -> Animation {
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	return Animation(zgx_animate(raw_data(targets), uint(len(targets)), anime_params(props, opts), say_why, nil, nil))
 }
 // Sets `props` on the elements `targets` names now, taking each from any
 // animation holding it (anime's `utils.set`).
-set_now :: proc(targets: string, props: []Anime_Prop) -> bool {
+set_now :: proc(targets: Anime_Targets, props: []Anime_Prop) -> bool {
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	return zgx_anime_set(raw_data(targets), uint(len(targets)), anime_params(props, {}), say_why, nil, nil)
 }
 // Lets go of an animation's handle: it plays on while the interface shows.
 release_animation :: proc(a: Animation) {zgx_animation_release(rawptr(a))}
-// Calls `f` once `a` completes (at once if it has).
-animation_then :: proc(a: Animation, f: proc(a: Animation)) {
-	zgx_animation_then(rawptr(a), anime_called, rawptr(f), nil)
+// Calls `f` once `a` completes (at once if it has), with `context.user_ptr`
+// set to `data` if given.
+animation_then :: proc(a: Animation, f: proc(a: Animation), data: rawptr = nil) {
+	zgx_animation_then(rawptr(a), anime_called, rawptr(f), data)
 }
 
 @(private)
@@ -616,7 +649,7 @@ Animatable_Prop :: struct {
 }
 @(require_results)
 create_animatable :: proc(
-	targets: string,
+	targets: Anime_Targets,
 	props: []Animatable_Prop,
 	duration: f64 = -1,
 	ease := "",
@@ -635,6 +668,8 @@ create_animatable :: proc(
 	if ease != "" {anime_put(t, "ease", anime_text(ease))}
 	if modifier != nil {anime_put(t, "modifier", anime_modifier(modifier))}
 	if composition != "" {anime_put(t, "composition", anime_text(composition))}
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	return Animatable(zgx_anime_animatable(raw_data(targets), uint(len(targets)), t, say_why, nil, nil))
 }
 // Animates `a`'s property `name` to `value`, in `duration` ms and by
@@ -681,14 +716,15 @@ create_scope :: proc(defaults: Maybe(Animate) = nil) -> Scope {
 	d, ok := defaults.?
 	return Scope(zgx_anime_scope(anime_params(nil, d) if ok else nil))
 }
-// Calls `f` with `s`, the animations it makes `s`'s: false before an
-// interface shows.
-scope_add :: proc(s: Scope, f: proc(s: Scope)) -> bool {
-	called :: proc "c" (scope, data, _: rawptr) {
+// Calls `f` with `s`, the animations it makes `s`'s, and `context.user_ptr`
+// set to `data` if given: false before an interface shows.
+scope_add :: proc(s: Scope, f: proc(s: Scope), data: rawptr = nil) -> bool {
+	called :: proc "c" (scope, data, user: rawptr) {
 		context = handler_context
+		context.user_ptr = user if user != nil else context.user_ptr
 		(cast(proc(s: Scope))data)(Scope(scope))
 	}
-	return zgx_scope_add(rawptr(s), called, rawptr(f), nil)
+	return zgx_scope_add(rawptr(s), called, rawptr(f), data)
 }
 // Reverts every animation `s` holds.
 scope_revert :: proc(s: Scope) {zgx_scope_revert(rawptr(s))}
@@ -765,8 +801,10 @@ anime_at :: proc(at: Anime_Scalar, raw: ^Raw_Anime_Value) -> ^Raw_Anime_Value {
 	return raw
 }
 // Adds an animation of what `targets` names to `tl`: false for no timeline.
-timeline_add :: proc(tl: Animation, targets: string, props: []Anime_Prop, opts := Animate{}, at: Anime_Scalar = nil) -> bool {
+timeline_add :: proc(tl: Animation, targets: Anime_Targets, props: []Anime_Prop, opts := Animate{}, at: Anime_Scalar = nil) -> bool {
 	raw: Raw_Anime_Value
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	params := anime_params(props, opts)
 	return zgx_timeline_add(rawptr(tl), raw_data(targets), uint(len(targets)), params, anime_at(at, &raw), false, say_why, nil, nil)
 }
@@ -776,15 +814,18 @@ timeline_add_timer :: proc(tl: Animation, opts: Animate, at: Anime_Scalar = nil)
 	return zgx_timeline_add(rawptr(tl), nil, 0, anime_params(nil, opts), anime_at(at, &raw), false, say_why, nil, nil)
 }
 // Sets `props` on what `targets` names as `tl` passes `at`.
-timeline_set :: proc(tl: Animation, targets: string, props: []Anime_Prop, at: Anime_Scalar = nil) -> bool {
+timeline_set :: proc(tl: Animation, targets: Anime_Targets, props: []Anime_Prop, at: Anime_Scalar = nil) -> bool {
 	raw: Raw_Anime_Value
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	params := anime_params(props, {})
 	return zgx_timeline_add(rawptr(tl), raw_data(targets), uint(len(targets)), params, anime_at(at, &raw), true, say_why, nil, nil)
 }
-// Calls `f` with `tl` as it passes `at`.
-timeline_call :: proc(tl: Animation, f: proc(a: Animation), at: Anime_Scalar = nil) -> bool {
+// Calls `f` with `tl` as it passes `at`, with `context.user_ptr` set to
+// `data` if given.
+timeline_call :: proc(tl: Animation, f: proc(a: Animation), at: Anime_Scalar = nil, data: rawptr = nil) -> bool {
 	raw: Raw_Anime_Value
-	return zgx_timeline_call(rawptr(tl), anime_called, rawptr(f), nil, anime_at(at, &raw))
+	return zgx_timeline_call(rawptr(tl), anime_called, rawptr(f), data, anime_at(at, &raw))
 }
 // Names `at` in `tl`, for later positions ("name", "name+=100").
 timeline_label :: proc(tl: Animation, name: string, at: Anime_Scalar = nil) -> bool {
@@ -797,7 +838,9 @@ timeline_sync :: proc(tl: Animation, a: Animation, at: Anime_Scalar = nil) -> bo
 	return zgx_timeline_sync(rawptr(tl), rawptr(a), anime_at(at, &raw))
 }
 // Drops what `targets` names from `tl`.
-timeline_remove :: proc(tl: Animation, targets: string) -> bool {
+timeline_remove :: proc(tl: Animation, targets: Anime_Targets) -> bool {
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	return zgx_timeline_remove(rawptr(tl), raw_data(targets), uint(len(targets)))
 }
 // Where `a`'s label `name` is (its `labels`).
@@ -870,10 +913,16 @@ utils_get :: proc(targets, property: string, allocator := context.allocator) -> 
 	return nil
 }
 // Stops every animation of what `targets` names.
-utils_remove :: proc(targets: string) -> bool {return zgx_anime_remove(raw_data(targets), uint(len(targets)))}
+utils_remove :: proc(targets: Anime_Targets) -> bool {
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
+	return zgx_anime_remove(raw_data(targets), uint(len(targets)))
+}
 // Gives back what animations set on what `targets` names (only `props`,
 // if any are named): their own styles show again.
-clean_inline_styles :: proc(targets: string, props: ..string) -> bool {
+clean_inline_styles :: proc(targets: Anime_Targets, props: ..string) -> bool {
+	buf: [32]u8
+	targets := anime_selector(targets, buf[:])
 	return anime_clean(raw_data(targets), uint(len(targets)), nil, props)
 }
 // As `clean_inline_styles`, for what `a` animates.
@@ -909,6 +958,8 @@ On_Scroll :: struct {
 	// Plays once (anime's `repeat = false`).
 	once:                                    bool,
 	on_enter, on_leave, on_update, on_sync:  proc(a: Animation),
+	// Each handler runs with `context.user_ptr` set to it.
+	data:                                    rawptr,
 }
 Scroll_Sync :: union {
 	bool,
@@ -926,8 +977,9 @@ on_scroll :: proc(
 	on_leave: proc(a: Animation) = nil,
 	on_update: proc(a: Animation) = nil,
 	on_sync: proc(a: Animation) = nil,
+	data: rawptr = nil,
 ) -> On_Scroll {
-	return {container, target, enter, leave, sync, once, on_enter, on_leave, on_update, on_sync}
+	return {container, target, enter, leave, sync, once, on_enter, on_leave, on_update, on_sync, data}
 }
 @(private)
 scroll_params :: proc(o: On_Scroll) -> rawptr {
@@ -945,15 +997,15 @@ scroll_params :: proc(o: On_Scroll) -> rawptr {
 		anime_put(t, "sync", anime_text(v))
 	}
 	if o.once {anime_put(t, "repeat", {tag = 1, num = 0})}
-	callback :: proc(t: rawptr, name: string, f: proc(a: Animation)) {
+	callback :: proc(t: rawptr, name: string, f: proc(a: Animation), data: rawptr) {
 		if f != nil {
-			anime_put(t, name, {tag = ANIME_CALLBACK, ptr = rawptr(anime_called), data = rawptr(f)})
+			anime_put(t, name, {tag = ANIME_CALLBACK, ptr = rawptr(anime_called), data = rawptr(f), user = data})
 		}
 	}
-	callback(t, "onEnter", o.on_enter)
-	callback(t, "onLeave", o.on_leave)
-	callback(t, "onUpdate", o.on_update)
-	callback(t, "onSync", o.on_sync)
+	callback(t, "onEnter", o.on_enter, o.data)
+	callback(t, "onLeave", o.on_leave, o.data)
+	callback(t, "onUpdate", o.on_update, o.data)
+	callback(t, "onSync", o.on_sync, o.data)
 	return t
 }
 
@@ -1013,6 +1065,8 @@ Draggable_Params :: struct {
 	no_cursor:                             bool,
 	on_grab, on_drag, on_update:           proc(d: Draggable),
 	on_release, on_snap, on_settle:        proc(d: Draggable),
+	// Each `on_` handler runs with `context.user_ptr` set to it.
+	data:                                  rawptr,
 }
 // An axis: nil or true drags, false doesn't; snapped to steps or points.
 Drag_Axis :: union {
@@ -1023,8 +1077,9 @@ Drag_Axis :: union {
 Drag_Snap :: distinct f64
 
 @(private)
-drag_called :: proc "c" (d: rawptr, data, _: rawptr) {
+drag_called :: proc "c" (d: rawptr, data, user: rawptr) {
 	context = handler_context
+	context.user_ptr = user if user != nil else context.user_ptr
 	(cast(proc(d: Draggable))data)(Draggable(d))
 }
 @(private)
@@ -1082,17 +1137,17 @@ drag_params :: proc(o: Draggable_Params) -> rawptr {
 	number(t, "releaseStiffness", o.release_stiffness)
 	number(t, "releaseDamping", o.release_damping)
 	if o.no_cursor {anime_put(t, "cursor", {tag = 1, num = 0})}
-	callback :: proc(t: rawptr, name: string, f: proc(d: Draggable)) {
+	callback :: proc(t: rawptr, name: string, f: proc(d: Draggable), data: rawptr) {
 		if f != nil {
-			anime_put(t, name, {tag = ANIME_DRAG_FN, ptr = rawptr(drag_called), data = rawptr(f)})
+			anime_put(t, name, {tag = ANIME_DRAG_FN, ptr = rawptr(drag_called), data = rawptr(f), user = data})
 		}
 	}
-	callback(t, "onGrab", o.on_grab)
-	callback(t, "onDrag", o.on_drag)
-	callback(t, "onUpdate", o.on_update)
-	callback(t, "onRelease", o.on_release)
-	callback(t, "onSnap", o.on_snap)
-	callback(t, "onSettle", o.on_settle)
+	callback(t, "onGrab", o.on_grab, o.data)
+	callback(t, "onDrag", o.on_drag, o.data)
+	callback(t, "onUpdate", o.on_update, o.data)
+	callback(t, "onRelease", o.on_release, o.data)
+	callback(t, "onSnap", o.on_snap, o.data)
+	callback(t, "onSettle", o.on_settle, o.data)
 	return t
 }
 
@@ -1101,7 +1156,9 @@ drag_params :: proc(o: Draggable_Params) -> rawptr {
 // without it). Nil, and why said, before an interface shows or for a
 // parameter that isn't one.
 @(require_results)
-draggable :: proc(target: string, opts := Draggable_Params{}) -> Draggable {
+draggable :: proc(target: Anime_Targets, opts := Draggable_Params{}) -> Draggable {
+	buf: [32]u8
+	target := anime_selector(target, buf[:])
 	return Draggable(zgx_anime_draggable(raw_data(target), uint(len(target)), drag_params(opts), say_why, nil, nil))
 }
 // Lets go of a draggable's handle: it drags on while the interface shows.

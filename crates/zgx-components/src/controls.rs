@@ -160,6 +160,15 @@ pub fn stepper(label: impl Into<String>, value: Signal<f64>, options: StepperOpt
                     let value = value.clone();
                     move || value.get()
                 })
+                // What assistive technology is told it moves by (AT-SPI's
+                // minimum increment, UIA's SmallChange).
+                .on_mount(move |handle| {
+                    if let Some(ui) = handle.ui() {
+                        ui.scene
+                            .borrow_mut()
+                            .set_numeric_step(handle.node(), Some(step));
+                    }
+                })
                 .w(72.)
                 // Going down, before the editor (whose arrows move its caret).
                 .on_event(move |cx| {
