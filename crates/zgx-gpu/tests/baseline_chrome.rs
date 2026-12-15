@@ -44,3 +44,41 @@ fn glyphs_sit_on_chromes_baseline() {
         }
     }
 }
+
+/// On macOS Chrome gives Times (serif), Helvetica and Courier 15% more
+/// ascent, as Safari does (their Windows counterparts' metrics), and the
+/// baseline in a set line height sits lower by half of it: 13 px serif in
+/// an 18 px line was drawn a pixel high at 1x, 20 px in 28 three device
+/// pixels high at 2x. Chrome rounds the ascent and descent at the device's
+/// scale first, then adds the lift of the two rounded: 20 px in 28 at 1.5x
+/// is 23 and 8 there, lifted 28, on 31 (with the lift unrounded, 30). The
+/// rows are Chrome 158's (text_generic_families).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_lifted_faces_baseline_is_chromes() {
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    let text: zgx::TextStr = "Quartz".into();
+    for (size, line, scale, baseline) in [
+        (13., 18., 1., 13.),
+        (20., 28., 1., 20.),
+        (13., 18., 2., 26.),
+        (20., 28., 2., 41.),
+        (13., 18., 1.5, 20.),
+        (20., 28., 1.5, 31.),
+    ] {
+        let font = FontStyle {
+            family: FontFamily::Serif,
+            line_height: LineHeight::px(line),
+            ..Default::default()
+        };
+        let (places, ..) = zgx_gpu::plain_glyph_places(
+            &mut fonts, &mut cache, &text, size, &font, 1_000., 100., scale, 0.,
+        )
+        .expect("plain text");
+        for (_, _, y) in places {
+            assert_eq!(y, baseline, "{size} px in {line} at {scale}x");
+        }
+    }
+}

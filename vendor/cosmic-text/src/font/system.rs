@@ -1200,7 +1200,6 @@ impl FontSystem {
         &mut self,
         key: PitchKey,
         ask: impl FnOnce() -> PitchAsk<'a, 'f>,
-        adjust: fn(&str) -> bool,
         pitch: impl FnOnce(Option<([f32; 3], bool)>) -> f32,
     ) -> f32 {
         let ask = ask();
@@ -1218,7 +1217,7 @@ impl FontSystem {
             return self.line_pitch_keys[index].1;
         }
         let attrs = ask.attrs;
-        let found = pitch(self.primary_line_metrics(ask.family, || attrs, adjust));
+        let found = pitch(self.primary_line_metrics(ask.family, || attrs));
         // An app's few text styles and sizes; more are asked for again.
         if self.line_pitches.len() == 64 {
             self.line_pitches.clear();
@@ -1243,7 +1242,6 @@ impl FontSystem {
         &mut self,
         (family, weight, style): (Family<'_>, fontdb::Weight, fontdb::Style),
         attrs: impl FnOnce() -> Attrs<'a>,
-        adjust: fn(&str) -> bool,
     ) -> Option<([f32; 3], bool)> {
         if let Some((.., found)) = self
             .line_faces
@@ -1254,14 +1252,9 @@ impl FontSystem {
         }
         let attrs = attrs();
         let attrs = &attrs;
-        let found = self.primary_font(attrs).map(|font| {
-            let adjusted = self
-                .db
-                .face(font.id())
-                .and_then(|face| face.families.first())
-                .is_some_and(|(name, _)| adjust(name));
-            (font.line_metrics(), adjusted)
-        });
+        let found = self
+            .primary_font(attrs)
+            .map(|font| (font.line_metrics(), font.lifted()));
         // An app's few text styles; more are asked for again.
         if self.line_faces.len() == 64 {
             self.line_faces.clear();

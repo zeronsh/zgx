@@ -32,7 +32,23 @@ bitflags::bitflags! {
         /// only that font's set a line box of a set line height in Blink.
         /// Cleared from the glyphs once they take them (`Attrs::strut`).
         const STRUT = 0xffff << 16;
+        /// zgx: the glyph's face is the system's (a font file, not bytes an
+        /// app gave), set by shaping: Chrome on Linux rounds a system
+        /// font's ascent and descent as for one placed within the pixel,
+        /// a web font's not (zgx-text's `Baselines`). Rasterizers ignore it.
+        /// Bit 15: 9 is `FAKE_BOLD`'s and 10 to 14 `FAKE_BOLD_LEVEL`'s.
+        /// On macOS the bit is `LIFTED`'s.
+        const SYSTEM_FACE = 1 << 15;
     }
+}
+
+impl CacheKeyFlags {
+    /// zgx: on macOS, `SYSTEM_FACE`'s bit (which only Linux reads): the
+    /// glyph's face is one Chrome lifts (`Font::lifted`: Times, Helvetica
+    /// and Courier), set by shaping. zgx-text's `Baselines` rounds a lifted
+    /// line's ascent as Chrome does, at the device's scale: the face's own,
+    /// then the lift of it and the descent rounded. Rasterizers ignore it.
+    pub const LIFTED: Self = Self::SYSTEM_FACE;
 }
 
 /// Key for building a glyph cache

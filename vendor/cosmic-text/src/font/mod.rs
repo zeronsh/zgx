@@ -55,6 +55,10 @@ pub struct Font {
     id: fontdb::ID,
     monospace_fallback: Option<FontMonospaceFallback>,
     pub(crate) italic_or_oblique: bool,
+    /// zgx: `CacheKeyFlags::SYSTEM_FACE` for a face from a file, none for
+    /// one from bytes (on macOS `LIFTED` for a lifted face, none for any
+    /// other), each glyph's flags given it as it's shaped.
+    pub(crate) face_flags: crate::CacheKeyFlags,
     /// zgx: whether it has an optical size axis (`opsz`).
     optical: bool,
     /// zgx: whether its advances follow the size by a tracking table
@@ -69,6 +73,9 @@ pub struct Font {
     color: core::sync::atomic::AtomicU8,
     /// zgx: its ascent, descent and line gap in ems, as `line_metrics` gives.
     line_metrics: [f32; 3],
+    /// zgx: the ascent Chrome adds to it, in ems (`lifted`): its `metrics`
+    /// include it, its `line_metrics` don't.
+    lift: f32,
 }
 
 impl fmt::Debug for Font {
@@ -180,6 +187,23 @@ impl Font {
         self.line_metrics
     }
 
+    /// zgx: whether Chrome gives it more ascent than its tables do: on
+    /// macOS Times, Helvetica and Courier, as Safari, take their Windows
+    /// counterparts' vertical metrics, 15% more ascent (Blink's
+    /// `SimpleFontData::PlatformInit`). Its `metrics` (which place a line's
+    /// baseline) include it; `line_metrics` don't, for a normal line's
+    /// height adds it in device pixels.
+    pub fn lifted(&self) -> bool {
+        self.lift != 0.0
+    }
+
+    /// zgx: the ascent Chrome adds (`lifted`), in ems: 15% of its ascent
+    /// and descent, unrounded (Chrome adds it to them rounded at the size,
+    /// so now and then a device pixel apart).
+    pub fn lift(&self) -> f32 {
+        self.lift
+    }
+
     #[cfg(feature = "peniko")]
     pub fn as_peniko(&self) -> PenikoFont {
         self.data.clone()
@@ -239,7 +263,7 @@ impl Font {
                 .axes()
                 .location([(Tag::new(b"wght"), weight.0 as f32)])
         };
-        let metrics = font_ref.metrics(Size::unscaled(), &location);
+        let mut metrics = font_ref.metrics(Size::unscaled(), &location);
         let line_metrics = {
             let em = f32::from(metrics.units_per_em.max(1));
             let shared = [metrics.ascent, -metrics.descent, metrics.leading];
@@ -255,6 +279,18 @@ impl Font {
             let units = shared;
             units.map(|unit| unit / em)
         };
+        // zgx: Chrome's more ascent for Times, Helvetica and Courier on
+        // macOS (`lifted`), in the metrics a line's baseline is placed by.
+        let lifted = cfg!(target_os = "macos")
+            && matches!(
+                info.families.first().map(|(name, _)| name.as_str()),
+                Some("Times" | "Helvetica" | "Courier")
+            );
+        let lift = match lifted {
+            true => 0.15 * (line_metrics[0] + line_metrics[1]),
+            false => 0.0,
+        };
+        metrics.ascent += lift * f32::from(metrics.units_per_em);
         // zgx: a tracking table (`trak`) applies at the point size the
         // shaper is given, as HarfBuzz applies it where Chrome shapes with
         // it: Chrome's advances in SF (system-ui), `.PingFang UI` and
@@ -356,6 +392,7 @@ impl Font {
             platform_outlines,
             color: core::sync::atomic::AtomicU8::new(0),
             line_metrics,
+            lift,
             monospace_fallback,
             #[cfg(feature = "swash")]
             swash: {
@@ -387,6 +424,15 @@ impl Font {
             .ok()?,
             data: FontData::new(Blob::new(data), info.index),
             italic_or_oblique: info.style == Style::Italic || info.style == Style::Oblique,
+            face_flags: match info.source {
+                _ if cfg!(target_os = "macos") => match lift != 0.0 {
+                    true => crate::CacheKeyFlags::LIFTED,
+                    false => crate::CacheKeyFlags::empty(),
+                },
+                fontdb::Source::Binary(_) => crate::CacheKeyFlags::empty(),
+                #[cfg(feature = "std")]
+                _ => crate::CacheKeyFlags::SYSTEM_FACE,
+            },
         })
     }
 }

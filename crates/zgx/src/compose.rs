@@ -3322,6 +3322,8 @@ impl CanvasLabels {
                         ..Default::default()
                     },
                 );
+                // Its lines are a canvas's (`Scene::is_canvas_line`).
+                scene.mark_canvas_lines(group);
                 self.group = Some(group);
                 if let Some(view) = self.view {
                     self.follow(scene, view);
