@@ -2103,8 +2103,18 @@ fn styled_glyphs<'a, const FINE: bool>(
             let (run_index, level) = style(run.line_i, glyph);
             // (Shaping sets no level: `text::smoothed` without clearing one.)
             key.flags |= cosmic_text::CacheKeyFlags::from_bits_retain(u32::from(level) << 6);
-            // macOS: hinted at 1x only, as Core Text draws (`hinted_at`).
-            #[cfg(target_os = "macos")]
+            // Linux: a face the fallback found by character, past the
+            // system's, drawn as Chrome draws it: as a web font, hinted at
+            // every scale, though fontconfig found it (`FALLBACK`; text_cjk's
+            // Droid Sans Fallback). Only the key drawn: the baseline its
+            // line lends reads the glyph's own flags.
+            #[cfg(target_os = "linux")]
+            if key.flags.contains(cosmic_text::CacheKeyFlags::FALLBACK) {
+                key.flags.remove(cosmic_text::CacheKeyFlags::SYSTEM_FACE);
+            }
+            // macOS: hinted at 1x only, as Core Text draws; Linux: a system
+            // face too, as Chrome draws one (`hinted_at`).
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             let key = text::hinted_at(key, scale);
             // Its place within the pixel kept, its quarter and pixel from
             // that (`quarter_of`), as `phase_glyphs` works them out again.

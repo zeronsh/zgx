@@ -956,7 +956,7 @@ impl FontSystem {
 
     /// zgx patch: the index `Attrs::strut` takes for `face`, the primary
     /// font of a text with fallback families (1 on; 0, none, past the
-    /// 65,535th face).
+    /// 32,767th face: `CacheKeyFlags::STRUT`'s fifteen bits).
     pub fn strut_index(&mut self, face: fontdb::ID) -> u16 {
         let at = match self.struts.iter().position(|&kept| kept == face) {
             Some(at) => at,
@@ -965,7 +965,7 @@ impl FontSystem {
                 self.struts.len() - 1
             }
         };
-        u16::try_from(at + 1).unwrap_or(0)
+        u16::try_from(at + 1).ok().filter(|&index| index <= 0x7fff).unwrap_or(0)
     }
 
     /// zgx patch: the face `strut_index` gave `index`.

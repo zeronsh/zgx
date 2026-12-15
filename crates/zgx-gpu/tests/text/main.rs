@@ -31,6 +31,8 @@ mod emoji_face;
 mod emoji_presentation;
 #[path = "../fallback_baseline.rs"]
 mod fallback_baseline;
+#[path = "../fallback_face.rs"]
+mod fallback_face;
 #[path = "../fallback_per_character.rs"]
 mod fallback_per_character;
 #[path = "../fallback_span_strut.rs"]

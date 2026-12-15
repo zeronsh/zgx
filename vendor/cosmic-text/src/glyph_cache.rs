@@ -31,7 +31,15 @@ bitflags::bitflags! {
         /// its primary font, whose ascent and descent its glyphs take, as
         /// only that font's set a line box of a set line height in Blink.
         /// Cleared from the glyphs once they take them (`Attrs::strut`).
-        const STRUT = 0xffff << 16;
+        /// Fifteen bits: the last is `FALLBACK`'s.
+        const STRUT = 0x7fff << 16;
+        /// zgx: the glyph's face is one the fallback found for characters
+        /// the run's own face and the system's lack, set by shaping: Chrome
+        /// creates such a face from its file, with no family, and draws it
+        /// as a web font (hinted at every scale on Linux, `SYSTEM_FACE`
+        /// though it is). Kept out of a field of its own, which every shaped
+        /// glyph would copy. Rasterizers ignore it.
+        const FALLBACK = 1 << 31;
         /// zgx: the glyph's face is the system's (a font file, not bytes an
         /// app gave), set by shaping: Chrome on Linux rounds a system
         /// font's ascent and descent as for one placed within the pixel,

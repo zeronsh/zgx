@@ -639,6 +639,20 @@ fn is_system_face(font_system: &mut FontSystem, font: &Font) -> bool {
     font_system.is_system_family(font.id())
 }
 
+/// zgx: `glyphs`, shaped in the fallback's `font`, marked as drawn past
+/// the system's face (`CacheKeyFlags::FALLBACK`) unless `font` is it:
+/// Chrome draws a face its fallback finds by character as it draws a web
+/// font. Out of line: fallback faces are rare, and the shaping loop is hot.
+#[cold]
+#[inline(never)]
+fn mark_fallback(font_system: &mut FontSystem, font: &Font, glyphs: &mut [ShapeGlyph]) {
+    if !font_system.is_system_family(font.id()) {
+        for glyph in glyphs {
+            glyph.cache_key_flags |= CacheKeyFlags::FALLBACK;
+        }
+    }
+}
+
 /// zgx: whether `c` is presented as emoji with nothing after it saying so
 /// (Unicode's Emoji_Presentation: 😀, 🚀, ✅, a flag's regional
 /// indicators), as Chrome takes it. Chrome draws it from the text's own
@@ -867,6 +881,7 @@ fn fall_back(
         // zgx: a fallback face's glyphs keep the run's own face's ascent
         // and descent, which place the line's baseline (`own_strut`).
         own_strut(font, &mut fb_glyphs);
+        mark_fallback(font_iter.font_system(), &fb_font, &mut fb_glyphs);
         if emoji && !fb_font.is_color() {
             let found = fb_missing.len();
             let by_default = !is_system_face(font_iter.font_system(), &fb_font);
@@ -1054,7 +1069,7 @@ fn shape_run(
 
     // zgx: a span in a fallback family keeps its primary face's ascent and
     // descent (`Attrs::strut`).
-    let strut = attrs.cache_key_flags.bits() >> 16;
+    let strut = (attrs.cache_key_flags & CacheKeyFlags::STRUT).bits() >> 16;
     if strut != 0 {
         span_strut(font_system, &mut glyphs[glyph_start..], strut as u16, attrs.weight);
     }
@@ -1649,7 +1664,7 @@ fn shape_skip_glyphs_as(
                     metadata: attrs.metadata,
                     cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, &attrs),
                     metrics_opt: attrs.metrics_opt.map(Into::into),
-                }
+                        }
             }),
     );
 }
