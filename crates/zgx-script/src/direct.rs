@@ -65,6 +65,9 @@ pub(crate) struct Arena {
     /// A switch's value, its cases in `cases` (start, count) and default.
     pub switches: Vec<(crate::node::Source, u32, u32, u32)>,
     pub cases: Vec<(crate::Value, u32)>,
+    /// Whether `svgs`, `shows`, `switches` or `cases` hold anything: most
+    /// rows have none to clear.
+    pub branched: bool,
     pub kids: Vec<u32>,
     pub embeds: Vec<Rc<Node>>,
     /// A node's property list, lent to each element as `fill_from` reads
@@ -82,10 +85,12 @@ impl Arena {
         self.pseudo.clear();
         self.clicks.clear();
         self.texts.clear();
-        self.svgs.clear();
-        self.shows.clear();
-        self.switches.clear();
-        self.cases.clear();
+        if std::mem::take(&mut self.branched) {
+            self.svgs.clear();
+            self.shows.clear();
+            self.switches.clear();
+            self.cases.clear();
+        }
         self.kids.clear();
         self.embeds.clear();
         self.owner = std::rc::Weak::new();

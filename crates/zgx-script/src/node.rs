@@ -3384,7 +3384,7 @@ fn direct_element(
         arena.kids.push(kid);
     }
     let kids_len = arena.kids.len() as u32 - kids;
-    owned_by(arena, node.owner.clone());
+    owned_by(arena, &node.owner);
     let props = arena.props.len() as u32;
     arena
         .props
@@ -3408,6 +3408,7 @@ fn direct_element(
         }
         Kind::Svg { label, src } => {
             arena.svgs.push((label, src));
+            arena.branched = true;
             arena.svgs.len() as u32 - 1
         }
         _ => NONE,
@@ -3447,9 +3448,9 @@ fn branch_kid(
     Ok(crate::direct::EMBED | (arena.embeds.len() as u32 - 1))
 }
 /// The script whose row the arena holds, as its first element says.
-fn owned_by(arena: &mut crate::direct::Arena, owner: Weak<Vm>) {
+fn owned_by(arena: &mut crate::direct::Arena, owner: &Weak<Vm>) {
     if arena.owner.strong_count() == 0 {
-        arena.owner = owner;
+        arena.owner = owner.clone();
     }
 }
 
@@ -7481,8 +7482,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     };
                     let owner = owner(lua)?;
                     let mut arena = arena.borrow_mut();
-                    owned_by(&mut arena, owner);
+                    owned_by(&mut arena, &owner);
                     arena.shows.push((when, then, otherwise));
+                    arena.branched = true;
                     let at = arena.shows.len() as u32 - 1;
                     return crate::direct::push_bare(&mut arena, crate::direct::SHOW, at)
                         .map(Element::Light);
@@ -7787,11 +7789,12 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     };
                     let owner = owner(lua)?;
                     let mut arena = arena.borrow_mut();
-                    owned_by(&mut arena, owner);
+                    owned_by(&mut arena, &owner);
                     let start = arena.cases.len() as u32;
                     arena.cases.extend(list);
                     let count = arena.cases.len() as u32 - start;
                     arena.switches.push((value, start, count, default));
+                    arena.branched = true;
                     let at = arena.switches.len() as u32 - 1;
                     return crate::direct::push_bare(&mut arena, crate::direct::SWITCH, at)
                         .map(Element::Light);
