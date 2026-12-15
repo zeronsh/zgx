@@ -263,6 +263,33 @@ pub struct FontSystem {
     /// zgx: by optical size too (0: the font's default).
     font_cache: HashMap<(fontdb::ID, fontdb::Weight, u16), Option<Arc<Font>>>,
 
+    /// zgx: each face's glyphs it kerns into a space (`space_kerned`), read
+    /// once a face asked for.
+    space_kerned: HashMap<fontdb::ID, Arc<[u16]>>,
+
+    /// zgx: whether a face loaded so far kerns a glyph into a space
+    /// (`space_kerning`), worked out as each loads: until one does, no word
+    /// is looked at for it.
+    space_kerning: bool,
+
+    /// zgx: the face last asked about in `kerns_into_space`, with its
+    /// glyphs it kerns into a space.
+    last_kerned: (fontdb::ID, Option<Arc<[u16]>>),
+
+    /// zgx: each face's breaks (a hyphen) it kerns into a word after them
+    /// (`kerns_from_break`), read once a face is asked about: only where a
+    /// word ends in one.
+    break_kerned: HashMap<fontdb::ID, Arc<[u16]>>,
+
+    /// zgx: the face last asked about in `kerns_from_break`, with its
+    /// breaks it kerns.
+    last_break_kerned: (fontdb::ID, Arc<[u16]>),
+
+    /// zgx: `SPACE` once `space_kerning`, and `BROKEN` once a word ending
+    /// in a break its face kerns has been shaped alone (`ShapeWord::plain`,
+    /// `shaped_break`): one field for `kerning_past_words`.
+    past_kerning: u8,
+
     /// Sorted unique ID's of all Monospace fonts in DB
     monospace_font_ids: Vec<fontdb::ID>,
 
@@ -576,6 +603,12 @@ impl FontSystem {
             monospace_font_ids,
             per_script_monospace_font_ids,
             font_cache: HashMap::default(),
+            space_kerned: HashMap::default(),
+            space_kerning: false,
+            last_kerned: (fontdb::ID::dummy(), None),
+            break_kerned: HashMap::default(),
+            last_break_kerned: (fontdb::ID::dummy(), Arc::from([])),
+            past_kerning: 0,
             font_matches_cache: HashMap::default(),
             first_font: Vec::new(),
             first_fallback: Vec::new(),
@@ -773,6 +806,10 @@ impl FontSystem {
         self.line_pitches.clear();
         self.line_pitch_keys.clear();
         self.scanned.clear();
+        self.space_kerned.clear();
+        self.last_kerned = (fontdb::ID::dummy(), None);
+        self.break_kerned.clear();
+        self.last_break_kerned = (fontdb::ID::dummy(), Arc::from([]));
         #[cfg(feature = "std")]
         if let Some(platform) = &mut self.platform {
             platform.faces.clear();
@@ -1022,6 +1059,88 @@ impl FontSystem {
         (self.locale, self.db)
     }
 
+    /// zgx: whether any face loaded so far kerns a glyph into a space after
+    /// it (`space_kerned`): where none does, words are shaped alone without
+    /// looking at their last glyphs.
+    #[inline]
+    pub fn space_kerning(&self) -> bool {
+        self.space_kerning
+    }
+
+    /// zgx: whether a word shaped alone may need shaping again with what
+    /// follows it: a face kerns into a space (`space_kerning`), or a word
+    /// that may end in a break has been shaped alone (`broken`). One field,
+    /// for a caller's check of every text it lays out.
+    #[inline]
+    pub fn kerning_past_words(&self) -> bool {
+        self.past_kerning != 0
+    }
+
+    /// zgx: `past_kerning`'s bit for a face kerning into a space.
+    const SPACE: u8 = 1;
+    /// zgx: `past_kerning`'s bit for a word ending in a break its face
+    /// kerns (`shaped_break`).
+    pub(crate) const BROKEN: u8 = 2;
+
+    /// zgx: whether a word shaped alone (`ShapeWord::plain`) has ended in a
+    /// break (a hyphen) its face kerns into a word after it: until one has,
+    /// a caller keeping words shaped alone (zgx's word cache) has none to
+    /// shape again.
+    #[inline]
+    pub fn broken(&self) -> bool {
+        self.past_kerning & Self::BROKEN != 0
+    }
+
+    /// zgx: a word whose last byte may end a break (`may_end_in_break`)
+    /// shaped alone into `glyphs`: `BROKEN` where its last glyph is a break
+    /// its face kerns (`kerns_from_break`). Out of line: most words end in
+    /// no break, and where no face kerns one (Geist, Inter), a text's words
+    /// are never looked at again for one.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn shaped_break(&mut self, glyphs: &[crate::ShapeGlyph]) {
+        if let Some(glyph) = glyphs.last() {
+            if self.kerns_from_break(glyph.font_id, glyph.glyph_id) {
+                self.past_kerning |= Self::BROKEN;
+            }
+        }
+    }
+
+    /// zgx: whether glyph `glyph` is a break (a hyphen, a dash, a slash)
+    /// face `id` kerns into a word after it (`kerns_from_breaks`, read the
+    /// first time a face is asked), the last face asked about kept.
+    pub fn kerns_from_break(&mut self, id: fontdb::ID, glyph: u16) -> bool {
+        if self.last_break_kerned.0 != id {
+            let db = &self.db;
+            let glyphs = self.break_kerned.entry(id).or_insert_with(|| break_kerned(db, id));
+            self.last_break_kerned = (id, glyphs.clone());
+        }
+        self.last_break_kerned.1.binary_search(&glyph).is_ok()
+    }
+
+    /// zgx: whether face `id` kerns glyph `glyph` into a space after it
+    /// (`space_kerned`), the last face asked about kept.
+    pub fn kerns_into_space(&mut self, id: fontdb::ID, glyph: u16) -> bool {
+        if self.last_kerned.0 != id {
+            self.last_kerned = (id, self.space_kerned(id));
+        }
+        (self.last_kerned.1.as_ref()).is_some_and(|glyphs| glyphs.binary_search(&glyph).is_ok())
+    }
+
+    /// zgx: the glyphs face `id` kerns into a space after them, in order, if
+    /// any (SF's comma, full stop and ellipsis, closer by up to a pixel at
+    /// 24 px): a word ending in one before a space is shaped with the space
+    /// (`shape::respace`), as Blink shapes such a face's runs whole
+    /// rather than word by word (`HasSpaceInLigaturesOrKerning`).
+    pub fn space_kerned(&mut self, id: fontdb::ID) -> Option<Arc<[u16]>> {
+        let db = &self.db;
+        let glyphs = self
+            .space_kerned
+            .entry(id)
+            .or_insert_with(|| space_kerned(db, id));
+        (!glyphs.is_empty()).then(|| glyphs.clone())
+    }
+
     /// Get a font by its ID and weight.
     pub fn get_font(&mut self, id: fontdb::ID, weight: fontdb::Weight) -> Option<Arc<Font>> {
         self.get_font_at(id, weight, 0)
@@ -1063,7 +1182,16 @@ impl FontSystem {
             self.db.make_shared_face_data(id);
         }
         let font = match Font::new_at(&self.db, id, weight, optical) {
-            Some(font) => Some(Arc::new(font)),
+            Some(font) => {
+                // Its `GPOS` read for pairs into a space as it loads
+                // (`space_kerned`, once a face): a word's glyphs are in
+                // faces loaded before it is looked at.
+                if !self.space_kerning {
+                    self.space_kerning = self.space_kerned(id).is_some();
+                    self.past_kerning |= u8::from(self.space_kerning) * Self::SPACE;
+                }
+                Some(Arc::new(font))
+            }
             None => {
                 log::warn!(
                     "failed to load font '{}'",
@@ -1553,6 +1681,49 @@ mod han_locale_tests {
             assert_eq!(han_locale(locale), han, "{locale}");
         }
     }
+}
+
+/// zgx: the breaks face `id` kerns into a word (`FontSystem::kerns_from_break`).
+#[cold]
+fn break_kerned(db: &fontdb::Database, id: fontdb::ID) -> Arc<[u16]> {
+    db.with_face_data(id, |data, index| {
+        skrifa::FontRef::from_index(data, index)
+            .map_or_else(|_| Arc::from([]), |face| super::kerns_from_breaks(&face))
+    })
+    .unwrap_or_else(|| Arc::from([]))
+}
+
+/// zgx: the glyphs face `id` kerns into a space (`FontSystem::space_kerned`).
+/// A file's are kept for the process, so new font systems don't read a
+/// system face's `GPOS` again: files don't change under a running app.
+#[cold]
+fn space_kerned(db: &fontdb::Database, id: fontdb::ID) -> Arc<[u16]> {
+    let scan = || {
+        db.with_face_data(id, |data, index| {
+            skrifa::FontRef::from_index(data, index)
+                .map_or_else(|_| Arc::from([]), |face| super::kerns_into_space(&face))
+        })
+        .unwrap_or_else(|| Arc::from([]))
+    };
+    #[cfg(feature = "std")]
+    if let Some(face) = db.face(id) {
+        if let fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) = &face.source {
+            // FxHash, not std's: each `RandomState` made takes the thread's
+            // next keys, and every map made after it would hash otherwise.
+            type Files = HashMap<(std::path::PathBuf, u32), Arc<[u16]>>;
+            static FILES: std::sync::Mutex<Option<Files>> = std::sync::Mutex::new(None);
+            let key = (path.clone(), face.index);
+            if let Some(glyphs) = FILES.lock().ok().and_then(|files| files.as_ref()?.get(&key).cloned()) {
+                return glyphs;
+            }
+            let glyphs = scan();
+            if let Ok(mut files) = FILES.lock() {
+                files.get_or_insert_with(Default::default).insert(key, glyphs.clone());
+            }
+            return glyphs;
+        }
+    }
+    scan()
 }
 
 /// zgx: the locale a text saying it is in language `said` stands for

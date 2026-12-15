@@ -60,6 +60,7 @@ std = [
     "fontdb/std",
     "harfrust/std",
     "linebender_resource_handle/std",
+    "memchr/std",
     "skrifa/std",
     "swash?/std",
     "sys-locale",
@@ -119,6 +120,10 @@ optional = true
 
 [dependencies.linebender_resource_handle]
 version = "0.1.1"
+default-features = false
+
+[dependencies.memchr]
+version = "2.7"
 default-features = false
 
 [dependencies.log]
