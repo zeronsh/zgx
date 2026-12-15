@@ -22,6 +22,11 @@ pub(crate) struct MenuContext {
     /// What the pointer resting on an item will do (`hover_item`): dropped
     /// as it moves off the item, which cancels it.
     hover: RefCell<Option<crate::compose::TaskToken>>,
+    /// The task runner its items were given, which times them.
+    runner: RefCell<Option<Rc<crate::compose::TaskRunner>>>,
+    /// The last two places the pointer moved to over its items, the latest
+    /// first: where it came from as it enters another (`aiming`).
+    trail: Cell<[Option<(f32, f32)>; 2]>,
 }
 impl MenuContext {
     pub(crate) fn new(
@@ -39,6 +44,8 @@ impl MenuContext {
             submenu,
             children: RefCell::new(Vec::new()),
             hover: RefCell::new(None),
+            runner: RefCell::new(None),
+            trail: Cell::new([None; 2]),
         });
         if let Some(parent) = &context.parent {
             let mut children = parent.children.borrow_mut();
@@ -63,52 +70,119 @@ impl MenuContext {
             }
         }
     }
-    /// The pointer moved onto an item of this menu (`trigger`: the submenu
-    /// it opens, if it does): its other submenus close and its own opens,
-    /// at once or once the pointer has rested there as long as the
-    /// platform's menus wait (`hover_delay`). Moving off it first cancels
-    /// it (`leave_item`); with no task runner it is done at once.
+    /// The task runner that times what resting on its items does.
+    pub(crate) fn set_runner(&self, runner: &Rc<crate::compose::TaskRunner>) {
+        let mut current = self.runner.borrow_mut();
+        if current.is_none() {
+            *current = Some(runner.clone());
+        }
+    }
+    /// The pointer moved to `at` over one of its items.
+    pub(crate) fn pointer_moved(&self, at: (f32, f32)) {
+        let [last, _] = self.trail.get();
+        if last != Some(at) {
+            self.trail.set([Some(at), last]);
+        }
+    }
+    /// The pointer (`by_key`: the keyboard) moved onto an item of this menu
+    /// (`trigger`: the submenu it opens, if it does): its other submenus
+    /// close and its own opens, each at once or as long after as the
+    /// platform's menus wait (`hover_plan`). Moving off it first cancels
+    /// what hasn't happened yet (`leave_item`); with no task runner it all
+    /// happens at once.
     pub(crate) fn hover_item(
         self: &Rc<Self>,
-        runner: Option<&crate::compose::TaskRunner>,
+        ui: &Ui,
         trigger: Option<&Signal<bool>>,
+        by_key: bool,
     ) {
         let pending = self.hover.borrow_mut().take();
         drop(pending);
-        let others_open = self
+        let open_other = self
             .children
             .borrow()
             .iter()
             .filter_map(Weak::upgrade)
-            .any(|child| {
+            .find(|child| {
                 trigger.is_none_or(|trigger| !trigger.same(&child.open))
                     && child.open.with_untracked(|o| *o)
             });
         let opens = trigger.is_some_and(|trigger| !trigger.with_untracked(|o| *o));
-        if !others_open && !opens {
+        if open_other.is_none() && !opens {
             return;
         }
+        let aiming = !by_key
+            && cfg!(target_os = "macos")
+            && open_other
+                .as_ref()
+                .is_some_and(|other| self.aiming(ui, other));
+        let plan = hover_plan(open_other.is_some(), aiming);
         let menu = Rc::downgrade(self);
-        let trigger = trigger.cloned();
-        let act = move || {
+        let keep = trigger.cloned();
+        let close = move || {
             if let Some(menu) = menu.upgrade() {
-                menu.close_children(trigger.as_ref());
-            }
-            if let Some(open) = &trigger {
-                open.set(true);
+                menu.close_children(keep.as_ref());
             }
         };
-        let delay = hover_delay(others_open);
-        match runner {
-            Some(runner) if !delay.is_zero() => {
-                let task = runner.spawn(Box::pin(async move {
-                    crate::timer::sleep(delay).await;
-                    act();
-                }));
-                *self.hover.borrow_mut() = Some(task);
+        let open = trigger.filter(|_| opens).cloned();
+        // Opened under the keyboard's highlight, focus stays on the item
+        // until Right goes in, as AppKit's highlight does.
+        let (weak, item) = (ui.downgrade(), by_key.then(|| ui.input.focused()).flatten());
+        let open = open.map(|open| {
+            move || {
+                open.set(true);
+                if let Some(item) = item
+                    && let Some(ui) = weak.upgrade()
+                {
+                    ui.input.focus(&ui.scene, Some(item));
+                }
             }
-            _ => act(),
+        });
+        let runner = self.runner.borrow().clone();
+        let Some(runner) = runner.filter(|_| !plan.close.is_zero() || !plan.open.is_zero()) else {
+            close();
+            if let Some(open) = open {
+                open();
+            }
+            return;
+        };
+        if plan.close.is_zero() {
+            close();
         }
+        let task = runner.spawn(Box::pin(async move {
+            if !plan.close.is_zero() {
+                crate::timer::sleep(plan.close).await;
+                close();
+            }
+            if let Some(open) = open {
+                crate::timer::sleep(plan.open.saturating_sub(plan.close)).await;
+                open();
+            }
+        }));
+        *self.hover.borrow_mut() = Some(task);
+    }
+    /// Whether the pointer is heading for the open submenu `other`: where it
+    /// is now lies in the triangle between where it came from and the
+    /// submenu's nearer side, as AppKit's menus tell a pointer aiming at a
+    /// submenu across its siblings from one moving on.
+    fn aiming(&self, ui: &Ui, other: &MenuContext) -> bool {
+        let (Some(now), Some(panel)) = (ui.input.pointer(), other.panel.get()) else {
+            return false;
+        };
+        let from = match self.trail.get() {
+            [Some(last), previous] if last == now => previous,
+            [last, _] => last,
+        };
+        let Some(from) = from else { return false };
+        let b = {
+            let scene = ui.scene.borrow();
+            if !scene.contains(panel) {
+                return false;
+            }
+            scene.bounds(panel)
+        };
+        let side = if b.x >= from.0 { b.x } else { b.x + b.width };
+        in_triangle(now, from, (side, b.y), (side, b.y + b.height))
     }
     /// The pointer moved off an item: what resting on it would do is not.
     pub(crate) fn leave_item(&self) {
@@ -135,22 +209,56 @@ impl MenuContext {
         }
     }
 }
-/// How long the pointer rests on a menu's item before its submenu opens
-/// or another of the menu's closes (`others_open`: one is open). Windows'
-/// menus wait the system's menu show delay, 400 ms unless changed
-/// (`SPI_GETMENUSHOWDELAY`; WPF's `MenuItem` waits `MenuShowDelay` to open
-/// a submenu and to close a sibling's). GTK's open a submenu at once but
-/// wait 80 ms while another is open (`gtkmodelbutton.c`, `OPEN_TIMEOUT`),
-/// so a pointer crossing an item on its way into the open one keeps it.
-/// AppKit's are not measured yet: at once, as before.
-fn hover_delay(others_open: bool) -> Duration {
+/// When an item the pointer moved onto (or the keyboard, on macOS) closes
+/// another open submenu (`close`, with `others_open`) and opens its own
+/// (`open`), from the moment it got there.
+#[derive(Clone, Copy)]
+struct HoverPlan {
+    close: Duration,
+    open: Duration,
+}
+/// The platform's menus' timing:
+/// - Windows' wait the system's menu show delay, 400 ms unless changed
+///   (`SPI_GETMENUSHOWDELAY`; WPF's `MenuItem` waits `MenuShowDelay` to
+///   open a submenu and to close a sibling's).
+/// - GTK's open a submenu at once but wait 80 ms while another is open
+///   (`gtkmodelbutton.c`, `OPEN_TIMEOUT`), so a pointer crossing an item on
+///   its way into the open one keeps it.
+/// - AppKit's (measured: `scripts/macos_menu_survey.py`) open a submenu
+///   200 ms after its item is highlighted; an open one closes at once as
+///   the pointer moves on, unless it is `aiming` at it, when the item it
+///   crosses takes over only after those 200 ms (and its own submenu opens
+///   200 ms later).
+fn hover_plan(others_open: bool, aiming: bool) -> HoverPlan {
+    let ms = Duration::from_millis;
     if cfg!(windows) {
-        Duration::from_millis(400)
-    } else if cfg!(all(unix, not(target_os = "macos"))) && others_open {
-        Duration::from_millis(80)
+        HoverPlan {
+            close: ms(400),
+            open: ms(400),
+        }
+    } else if cfg!(target_os = "macos") {
+        let close = if aiming { ms(200) } else { Duration::ZERO };
+        HoverPlan {
+            close,
+            open: close + ms(200),
+        }
+    } else if others_open {
+        HoverPlan {
+            close: ms(80),
+            open: ms(80),
+        }
     } else {
-        Duration::ZERO
+        HoverPlan {
+            close: Duration::ZERO,
+            open: Duration::ZERO,
+        }
     }
+}
+/// Whether `p` lies in the triangle `a`, `b`, `c` (its edges included).
+fn in_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
+    let side = |u: (f32, f32), v: (f32, f32)| (v.0 - u.0) * (p.1 - u.1) - (v.1 - u.1) * (p.0 - u.0);
+    let (ab, bc, ca) = (side(a, b), side(b, c), side(c, a));
+    (ab >= 0. && bc >= 0. && ca >= 0.) || (ab <= 0. && bc <= 0. && ca <= 0.)
 }
 /// Of a menu's `items`, those whose mnemonic is `typed` (either case).
 fn keyed_items(ui: &Ui, items: &[NodeId], typed: &str) -> Vec<NodeId> {
@@ -342,12 +450,13 @@ pub(crate) fn mount(
         if !cues.with_untracked(|cues| *cues) {
             cues.set(true);
         }
-        // Escape in a submenu: on Linux every menu of the chain closes, as
-        // GTK's popover menus cascade (`gtk_popover_set_cascade_popdown`,
-        // focus back where the first opened from): the submenus here, then
-        // the first as its own Escape does. Elsewhere the submenu alone, as
-        // Win32's and WPF's (the overlay's own Escape).
-        if *key == Key::Escape && menu.submenu && cfg!(all(unix, not(target_os = "macos"))) {
+        // Escape in a submenu: on Linux and macOS every menu of the chain
+        // closes, as GTK's popover menus cascade (`cascade_popdown`, focus
+        // back where the first opened from) and AppKit's close (measured):
+        // the submenus here, then the first as its own Escape does. On
+        // Windows the submenu alone, as Win32's and WPF's (the overlay's
+        // own Escape).
+        if *key == Key::Escape && menu.submenu && !cfg!(windows) {
             let mut closing = Some(menu.clone());
             while let Some(current) = closing {
                 if current.parent.is_none() {
@@ -429,6 +538,11 @@ pub(crate) fn mount(
                 .filter_map(Weak::upgrade)
                 .find(|child| child.submenu && child.trigger == Some(cx.target));
             if let Some(child) = child {
+                // Open already (AppKit's, under the keyboard's highlight),
+                // focus goes in, as opening it does.
+                if child.open.with_untracked(|open| *open) {
+                    menu.focus_submenu(&ui, &child.open);
+                }
                 child.open.set(true);
                 cx.prevent_default();
                 cx.stop_propagation();
@@ -527,6 +641,18 @@ pub(crate) fn mount(
         };
         if let Some(target) = target {
             ui.input.focus(&ui.scene, Some(target));
+            // AppKit's menus open an item's submenu the keyboard moved onto
+            // after the wait the pointer's does (and close another at once).
+            if cfg!(target_os = "macos") {
+                let trigger = menu
+                    .children
+                    .borrow()
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .find(|child| child.trigger == Some(target))
+                    .map(|child| child.open.clone());
+                menu.hover_item(&ui, trigger.as_ref(), true);
+            }
         }
         cx.prevent_default();
         cx.stop_propagation();
