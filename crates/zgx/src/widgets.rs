@@ -296,9 +296,36 @@ struct NaturalMetrics {
     early: Cell<bool>,
     queued: Cell<bool>,
     spans: Cell<u64>,
+    /// Its line caches, made the first time it is measured: most editors
+    /// never are, and a line cache's maps are made and dropped with it.
+    caches: std::cell::OnceCell<NaturalCaches>,
+    sample: Cell<Option<EditorTextMetrics>>,
+}
+/// `NaturalMetrics`' line caches: one for its lines wrapped at the width
+/// asked, one for them unwrapped (a query doesn't evict the other's).
+struct NaturalCaches {
     wrapped: Rc<crate::editor_lines::LineCache>,
     unwrapped: Rc<crate::editor_lines::LineCache>,
-    sample: Cell<Option<EditorTextMetrics>>,
+}
+impl NaturalCaches {
+    /// Two line caches styling lines as `lines` (the editor's own) does:
+    /// with its highlighter and its lines' room, given before these were
+    /// made.
+    #[cold]
+    #[inline(never)]
+    fn new(lines: Option<&crate::editor_lines::LineCache>) -> Self {
+        let caches = Self {
+            wrapped: Rc::default(),
+            unwrapped: Rc::default(),
+        };
+        if let Some(lines) = lines {
+            for cache in [&caches.wrapped, &caches.unwrapped] {
+                cache.set_highlighter(lines.highlighter());
+                cache.set_insets(lines.insets());
+            }
+        }
+        caches
+    }
 }
 impl NaturalMetrics {
     fn new(runtime: &Runtime) -> Self {
@@ -310,8 +337,7 @@ impl NaturalMetrics {
             early: Cell::new(false),
             queued: Cell::new(false),
             spans: Cell::new(0),
-            wrapped: Rc::default(),
-            unwrapped: Rc::default(),
+            caches: std::cell::OnceCell::new(),
             sample: Cell::new(None),
         }
     }
@@ -362,8 +388,10 @@ impl NaturalMetrics {
 impl Drop for NaturalMetrics {
     fn drop(&mut self) {
         // Each line cache and its last layout hold each other.
-        self.wrapped.forget_last();
-        self.unwrapped.forget_last();
+        if let Some(caches) = self.caches.get() {
+            caches.wrapped.forget_last();
+            caches.unwrapped.forget_last();
+        }
     }
 }
 /// A mounted text editor (a `text_input` or `text_area`): its editing
@@ -1469,13 +1497,21 @@ impl EditorHandle {
         // The layouts are made with the scene and model borrowed, and their
         // lines shaped with neither: a script highlighter runs as a line is,
         // and may edit or measure this editor.
+        let caches = (self.natural.caches).get_or_init(|| {
+            NaturalCaches::new(
+                self.hint
+                    .code()
+                    .and_then(|c| c.lines.borrow().clone())
+                    .as_deref(),
+            )
+        });
         let (unwrapped, wrapped) = {
             let scene = self.scene.borrow();
             let e = self.editor.borrow();
             let mut source = e
                 .long_text()
                 .cloned()
-                .unwrap_or_else(|| self.natural.wrapped.text_of(&e.text()));
+                .unwrap_or_else(|| caches.wrapped.text_of(&e.text()));
             if let Some(preedit) = e.preedit() {
                 source.replace_range(e.selection().range(), &preedit.text);
             }
@@ -1485,7 +1521,7 @@ impl EditorHandle {
             // Separate width caches keep a query from evicting viewport shaping.
             // Both use the editor's rich/plain shapers and span highlighter.
             let unwrapped = long_layout(
-                &self.natural.unwrapped,
+                &caches.unwrapped,
                 &scene,
                 || source.clone(),
                 Some(revision),
@@ -1494,7 +1530,7 @@ impl EditorHandle {
                 &font,
             );
             let wrapped = long_layout(
-                &self.natural.wrapped,
+                &caches.wrapped,
                 &scene,
                 || source,
                 Some(revision),
@@ -1506,12 +1542,12 @@ impl EditorHandle {
         };
         let mut unwrapped_width = 0f32;
         for i in 0..unwrapped.line_count() {
-            self.natural.unwrapped.spans(&unwrapped, i);
+            caches.unwrapped.spans(&unwrapped, i);
             unwrapped_width = unwrapped_width.max(unwrapped.line(i).size().0);
         }
         let mut wrapped_height = 0.;
         for i in 0..wrapped.line_count() {
-            self.natural.wrapped.spans(&wrapped, i);
+            caches.wrapped.spans(&wrapped, i);
             wrapped.line(i);
             wrapped_height += wrapped.height(i);
         }
@@ -2016,9 +2052,12 @@ impl EditorHandle {
         if !self.multiline {
             return;
         }
-        self.hint.line_cache().set_highlighter(highlighter.clone());
-        self.natural.wrapped.set_highlighter(highlighter.clone());
-        self.natural.unwrapped.set_highlighter(highlighter);
+        if let Some(caches) = self.natural.caches.get() {
+            caches.wrapped.set_highlighter(highlighter.clone());
+            caches.unwrapped.set_highlighter(highlighter.clone());
+        }
+        // (Caches made later take it from this one: `NaturalCaches::new`.)
+        self.hint.line_cache().set_highlighter(highlighter);
         self.natural.invalidate_spans();
         self.refresh();
     }
@@ -2034,9 +2073,11 @@ impl EditorHandle {
         if insets.is_none() {
             self.release_groups();
         }
-        self.hint.line_cache().set_insets(insets.clone());
-        self.natural.wrapped.set_insets(insets.clone());
-        self.natural.unwrapped.set_insets(insets);
+        if let Some(caches) = self.natural.caches.get() {
+            caches.wrapped.set_insets(insets.clone());
+            caches.unwrapped.set_insets(insets.clone());
+        }
+        self.hint.line_cache().set_insets(insets);
         self.natural.invalidate_spans();
         self.refresh();
     }
@@ -2183,8 +2224,10 @@ impl EditorHandle {
     /// lines otherwise as they were (`rehighlight` asks for what they leave
     /// the next too).
     pub(crate) fn recolor(&self) {
-        self.natural.wrapped.recolor();
-        self.natural.unwrapped.recolor();
+        if let Some(caches) = self.natural.caches.get() {
+            caches.wrapped.recolor();
+            caches.unwrapped.recolor();
+        }
         self.natural.invalidate_spans();
         if let Some(lines) = self.hint.code().and_then(|c| c.lines.borrow().clone()) {
             lines.recolor();
@@ -2194,8 +2237,10 @@ impl EditorHandle {
     /// Ask the highlighter for the lines anew (what it gives changed: a
     /// theme's colours).
     pub fn rehighlight(&self) {
-        self.natural.wrapped.rehighlight();
-        self.natural.unwrapped.rehighlight();
+        if let Some(caches) = self.natural.caches.get() {
+            caches.wrapped.rehighlight();
+            caches.unwrapped.rehighlight();
+        }
         self.natural.invalidate_spans();
         if let Some(lines) = self.hint.code().and_then(|c| c.lines.borrow().clone()) {
             lines.rehighlight();

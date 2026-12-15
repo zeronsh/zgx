@@ -357,6 +357,14 @@ impl Text {
     }
     /// Line `line`'s bytes, its break excluded.
     pub fn line_range(&self, line: usize) -> Range<usize> {
+        if let Some((i, range)) = self.line_in_chunk(line) {
+            let base = self.0.bytes[i];
+            return base + range.start..base + range.end;
+        }
+        self.line_range_across(line)
+    }
+    /// `line_range` of a line not in one chunk (or the last, or past it).
+    fn line_range_across(&self, line: usize) -> Range<usize> {
         let start = self.line_start(line);
         let end = if line + 1 < self.line_count() {
             self.line_start(line + 1) - 1
@@ -367,7 +375,39 @@ impl Text {
     }
     /// Line `line`, its break excluded: borrowed when in one chunk.
     pub fn line(&self, line: usize) -> Cow<'_, str> {
-        self.slice(self.line_range(line))
+        if let Some((i, range)) = self.line_in_chunk(line) {
+            return Cow::Borrowed(&self.0.chunks[i].text[range]);
+        }
+        self.slice(self.line_range_across(line))
+    }
+    /// Line `line` as the chunk holding it and its bytes there, its break
+    /// excluded, if it lies in one chunk and a break ends it (most lines:
+    /// chunks end after a break where they can): found with one search,
+    /// where `line_start` twice and `slice` made four.
+    #[inline]
+    fn line_in_chunk(&self, line: usize) -> Option<(usize, Range<usize>)> {
+        let chunks = &self.0;
+        // The chunk the line starts in, and where there.
+        let (i, start) = match line {
+            0 => (0, 0),
+            _ => {
+                // The chunk holding the break before it (`line_start`).
+                let i = (chunks.breaks)
+                    .partition_point(|before| *before < line)
+                    .checked_sub(1)?;
+                let chunk = chunks.chunks.get(i)?;
+                let nth = line - chunks.breaks[i] - 1;
+                let start = usize::from(*chunk.breaks.get(nth)?) + 1;
+                if start < chunk.text.len() {
+                    let end = usize::from(*chunk.breaks.get(nth + 1)?);
+                    return Some((i, start..end));
+                }
+                // That break ends its chunk: the line starts the next.
+                (i + 1, 0)
+            }
+        };
+        let end = usize::from(*chunks.chunks.get(i)?.breaks.first()?);
+        Some((i, start..end))
     }
     /// The bytes this and `other` start with in common: the chunks they
     /// share skipped by pointer (an edit's copy shares all but its own).
@@ -1099,6 +1139,50 @@ mod tests {
         // The copy taken before the edits is as it was.
         assert!(before == *lines(3_000));
         assert!(!before.ptr_eq(&text));
+    }
+
+    /// Every line reads as its string's, its range too: one in a chunk
+    /// (found in it), one starting a chunk (its break ended the last), one
+    /// across chunks, empty lines, and the last with and without a break.
+    #[test]
+    fn every_line_reads_as_its_strings_lines() {
+        let check = |plain: &str| {
+            let text = Text::new(plain);
+            let mut start = 0;
+            for (line, want) in plain.split('\n').enumerate() {
+                assert_eq!(text.line(line), want, "line {line}");
+                assert_eq!(
+                    text.line_range(line),
+                    start..start + want.len(),
+                    "line {line}"
+                );
+                start += want.len() + 1;
+            }
+            let past = plain.split('\n').count();
+            assert_eq!(text.line(past), "");
+            assert_eq!(text.line_range(past), plain.len()..plain.len());
+            text
+        };
+        check("");
+        check("\n");
+        check("one line");
+        check("a\n\nb\n");
+        let text = check(&lines(3_000));
+        assert!(text.0.chunks.len() > 10);
+        // A line in one chunk is borrowed from it, the first of a chunk too.
+        let first = text.line_count() / 2;
+        assert!(matches!(text.line(first), Cow::Borrowed(_)));
+        let starts_chunk = text.line_of(text.0.bytes[3]);
+        assert_eq!(text.line_start(starts_chunk), text.0.bytes[3]);
+        assert!(matches!(text.line(starts_chunk), Cow::Borrowed(_)));
+        // Lines longer than a chunk, and short ones between.
+        let long = format!(
+            "{}\nshort\n{}\n\nend",
+            "x".repeat(20_000),
+            "y".repeat(9_000)
+        );
+        check(&long);
+        check(&format!("{long}\n"));
     }
 
     /// Two copies of a text, one edited, find what they share as two
