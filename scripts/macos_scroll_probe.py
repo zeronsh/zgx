@@ -40,6 +40,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SCENES = ROOT / "scroll_probe"
 TAPES = {"steady": 12, "fling": 6}
+# Feel: a gesture's motion over time, against AppKit's (`scripts/
+# macos_scroll_feel.py` compares the frames): a flick's coast, slow and
+# fast; a pull past the top and its spring back; a fling into the top and
+# its bounce; a wheel's notches, apart and in a burst.
+TAPES |= {"coast-slow": 4, "coast-fast": 6, "rubber": 4, "bounce": 6, "wheel": 6}
 # Steady animations, no input: an animated list offset (zgx: `anime.animate`
 # on its `offset` state; AppKit: the clip view's animator) and a transform
 # (zgx: `anime.animate` on `y`; AppKit: a Core Animation position animation),

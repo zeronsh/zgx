@@ -4,7 +4,8 @@ import AppKit
 // index as 12 cells of 8 pt (black 0, white 1, most significant first) and a
 // line of text, as the stripes scene has. On SIGUSR1 it plays TAPE (a zgx
 // wheel tape: `ms pixel dx dy phase`) into its window, each event a
-// continuous pixel scroll with its phase, posted to its own process at its
+// continuous pixel scroll with its phase (or, `ms lines dx dy`, a wheel's
+// notches, lines with no phase, as a mouse's come), posted to its own process at its
 // time from the start, and prints the start on the host clock ("tape from
 // host time S s").
 //
@@ -77,6 +78,9 @@ scroll.backgroundColor = bg
 let table = NSTableView()
 table.headerView = nil
 table.intercellSpacing = .zero
+// Its rows' height, as a table of rows all alike has it: a wheel's line
+// scrolls a row (the default, 24, scrolled 24 points a line here).
+table.rowHeight = 40
 table.backgroundColor = bg
 table.style = .plain
 table.selectionHighlightStyle = .none
@@ -106,16 +110,17 @@ if tapePath == "anim-move" {
 window.makeKeyAndOrderFront(nil)
 app.activate(ignoringOtherApps: true)
 
-struct Event { let at: Double; let dy: Int32; let phase: Int64 }
+struct Event { let at: Double; let dy: Int32; let phase: Int64; let lines: Bool }
 func readTape() -> [Event] {
     let text = (try? String(contentsOfFile: tapePath, encoding: .utf8)) ?? ""
     return text.split(separator: "\n").compactMap { line in
         if line.hasPrefix("#") { return nil }
         let p = line.split(separator: " ")
-        guard p.count >= 5, p[1] == "pixel", let at = Double(p[0]), let dy = Double(p[3]) else { return nil }
+        guard p.count >= 5, p[1] == "pixel" || p[1] == "lines", let at = Double(p[0]), let dy = Double(p[3]) else { return nil }
+        if p[1] == "lines" { return Event(at: at, dy: Int32(dy.rounded()), phase: 0, lines: true) }
         // CGScrollPhase: began 1, changed 2, ended 4.
         let phase: Int64 = p[4] == "started" ? 1 : p[4] == "ended" ? 4 : 2
-        return Event(at: at, dy: Int32(dy.rounded()), phase: phase)
+        return Event(at: at, dy: Int32(dy.rounded()), phase: phase, lines: false)
     }
 }
 // A source of its own, for the events it posts.
@@ -138,9 +143,11 @@ func play() {
         print(String(format: "tape from host time %.6f s, %d events", host, events.count)); fflush(stdout)
         for e in events {
             mach_wait_until(start + UInt64(e.at * 1e6 * Double(tb.denom) / Double(tb.numer)))
-            guard let cg = CGEvent(scrollWheelEvent2Source: privateSource, units: .pixel, wheelCount: 1, wheel1: e.dy, wheel2: 0, wheel3: 0) else { continue }
-            cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-            cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: e.phase)
+            guard let cg = CGEvent(scrollWheelEvent2Source: privateSource, units: e.lines ? .line : .pixel, wheelCount: 1, wheel1: e.dy, wheel2: 0, wheel3: 0) else { continue }
+            if !e.lines {
+                cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: e.phase)
+            }
             cg.location = point
             // The window it goes to (field 51, the event's window number: the
             // public "under the pointer" fields leave it without one, and
@@ -156,6 +163,9 @@ func play() {
 // would there. Its responsive scrolling then tracks the gesture itself.
 NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
     guard event.window === window else { return event }
+    if ProcessInfo.processInfo.environment["STRIPES_LOG"] != nil {
+        print(String(format: "wheel %.6f dy %.3f sdy %.3f precise %d phase %lu momentum %lu", event.timestamp, event.deltaY, event.scrollingDeltaY, event.hasPreciseScrollingDeltas ? 1 : 0, event.phase.rawValue, event.momentumPhase.rawValue)); fflush(stdout)
+    }
     scroll.scrollWheel(with: event)
     return nil
 }

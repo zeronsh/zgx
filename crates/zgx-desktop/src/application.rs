@@ -2503,10 +2503,11 @@ struct Host {
     /// resampling and coasting advance on the display's exact refresh clock
     /// rather than jittery CPU wake-up times.
     current_frame: Option<Frame>,
-    /// True while dispatching synthetic events from `wheel_tape` replay so
-    /// macOS does not read an unrelated hardware `NSEvent` timestamp.
+    /// While dispatching an event from a `wheel_tape` replay, when the tape
+    /// has it (`Tape::played_at`): its time, as macOS stamps a real one's
+    /// (`coast::event_time`), not an unrelated hardware `NSEvent`'s.
     #[cfg(target_os = "macos")]
-    replaying_tape: bool,
+    replaying_tape: Option<std::time::Instant>,
     /// The frame being drawn is the one a display refresh asked for (not
     /// input's, drawn at once): it may wait to be handed over (`align_wait`).
     #[cfg(target_os = "macos")]
@@ -3013,7 +3014,7 @@ impl Host {
             frame_arrived: false,
             current_frame: None,
             #[cfg(target_os = "macos")]
-            replaying_tape: false,
+            replaying_tape: None,
             #[cfg(target_os = "macos")]
             refresh_frame: false,
             trim_at: None,
@@ -6734,11 +6735,7 @@ impl Host {
                     self.modifiers.shift && !self.modifiers.control,
                 );
                 #[cfg(target_os = "macos")]
-                let event_at = if self.replaying_tape {
-                    std::time::Instant::now()
-                } else {
-                    crate::coast::event_time()
-                };
+                let event_at = self.replaying_tape.unwrap_or_else(crate::coast::event_time);
                 #[cfg(not(target_os = "macos"))]
                 let event_at = std::time::Instant::now();
                 #[cfg(target_os = "macos")]
@@ -7821,17 +7818,19 @@ impl Host {
             let due = {
                 let mut tape = self.wheel_tape.borrow_mut();
                 let due = tape.due(std::time::Instant::now(), self.scale_factor);
-                due.map(|due| (due, tape.at))
+                due.map(|due| (due, tape.at, tape.played_at()))
             };
-            let Some((due, at)) = due else {
+            let Some((due, at, played)) = due else {
                 break;
             };
+            #[cfg(not(target_os = "macos"))]
+            let _ = played;
             match due {
                 crate::wheel_tape::Due::Wheel(delta, phase) => {
                     self.cursor = at;
                     #[cfg(target_os = "macos")]
                     {
-                        self.replaying_tape = true;
+                        self.replaying_tape = Some(played.unwrap_or_else(std::time::Instant::now));
                     }
                     let res = self.window_event(WindowEvent::MouseWheel {
                         device_id: winit::event::DeviceId::dummy(),
@@ -7840,7 +7839,7 @@ impl Host {
                     });
                     #[cfg(target_os = "macos")]
                     {
-                        self.replaying_tape = false;
+                        self.replaying_tape = None;
                     }
                     res?;
                 }
