@@ -1106,7 +1106,7 @@ Wayland caret none wide (`wayland-ime`), and a commit-mode composition
 committed into the field losing focus (`x11-ibus`). Run 49079391200 shows
 them alike. On Wayland zgx sent no surrounding text, where GTK sends it
 with every state it commits and answers each update that changes the text
-or its preedit: zgx now does both (`wayland-ime-state`), and run
+or its preedit: zgx now does both, the preedit left unanswered (`wayland-ime-state`), and run
 49079460761 shows it told at all 15 steps GTK told it, in each field.
 
 ## Real Wayland input-method composition
@@ -1160,9 +1160,11 @@ with an input method of the probe's own (`wayland_input_method.py`, on
 it. Focusing the field, it is told the text around the caret (empty, cause
 other: `set_surrounding_text`, `set_text_change_cause`); committing "hello",
 the text "hello" with the caret at 5, cause input method; Left, the caret at
-4, cause other; a preedit shown, the same text again, cause input method
-(the text excludes the preedit; GTK answers each update that changes its
-preedit so); then deleting one byte each side of the caret and committing "p"
+4, cause other; a preedit shown, nothing told with cause input method and
+nothing with the preedit in it (GTK answers each update that changes its
+preedit, which moves the serial past the input method's next preedits:
+wlroots dropped Fcitx5's "ni" to "ni hao" after zgx answered "n" so, in
+`wayland-ime-burst`); then deleting one byte each side of the caret and committing "p"
 in one update leaves "help", as GTK and Chrome apply `delete_surrounding_text`.
 
 The [initial passing run](platform-validation/wayland-ime/native/result.json)

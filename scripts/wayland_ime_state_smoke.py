@@ -11,10 +11,11 @@ The native_ime fixture's first field, clicked: active, its purpose normal,
 its text empty. "hello" committed: the field holds it, and the input method
 is told so (the caret after it, the change its own). Left: the caret moved,
 told as another's change. A preedit shows in the field, and the input
-method is answered with the text around the caret as it was (the preedit
-left out, the change its own), as GTK answers each update that changes its
-preedit (`scripts/linux_ime_survey.py`). One byte deleted each side of the
-caret, then "p" committed: "help", told so.
+method is not answered: the text around the caret is as it was (the
+preedit is never in it), and an answer would move the serial past the
+preedits it sends next, which wlroots drops (GTK answers it,
+`scripts/linux_ime_survey.py`; `wayland-ime-burst` shows the cost). One
+byte deleted each side of the caret, then "p" committed: "help", told so.
 """
 from sway_host import openbox_command, wait_for_openbox, sway_config
 import argparse
@@ -144,13 +145,14 @@ def main():
                 if time.monotonic() > deadline:
                     raise AssertionError('the preedit never showed in the field')
                 time.sleep(.05)
-            answered = im.wait(lambda s: s['cause'] == INPUT_METHOD and len(im.history) > told_before, 5,
-                               'the preedit answered')['surrounding']
             time.sleep(.5)
-            if answered != ('hello', 4, 4) or im.state['surrounding'] != ('hello', 4, 4):
-                raise AssertionError(f'the preedit reached the surrounding text: {answered!r}, '
-                                     f'then {im.state["surrounding"]!r}')
-            result['while composing'] = answered
+            told_since = [(state['surrounding'], state['cause']) for state in im.history[told_before:]]
+            if any(surrounding != ('hello', 4, 4) for surrounding, _ in told_since):
+                raise AssertionError(f'the preedit reached the surrounding text: {told_since!r}')
+            if any(cause == INPUT_METHOD for _, cause in told_since):
+                raise AssertionError(f'the preedit was answered, moving the serial past the input '
+                                     f'method\'s next updates: {told_since!r}')
+            result['while composing'] = {'told': told_since, 'surrounding': im.state['surrounding']}
             im.preedit('')
 
             im.delete_surrounding(1, 1)

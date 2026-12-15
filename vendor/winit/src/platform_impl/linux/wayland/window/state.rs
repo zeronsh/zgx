@@ -1187,14 +1187,14 @@ impl WindowState {
         self.commit_ime_state();
     }
 
-    /// zgx patch: answer a `done` that commits, deletes or changes the
-    /// preedit's text, at once, as GTK answers it in its handler: the state
-    /// it leaves, the cause the input method. An answer a frame later moves
-    /// the serial on past updates the input method has in flight, which the
-    /// compositor then drops. The text around the caret is foreseen as the
-    /// app applies the `done`: `delete` bytes before and after the selection
-    /// deleted with it, then `commit` in its place, the caret after it; the
-    /// app's own telling follows (`set_ime_surrounding_text`).
+    /// zgx patch: answer a `done` that commits or deletes, at once, as GTK
+    /// answers it in its handler: the state it leaves, the cause the input
+    /// method. An answer a frame later moves the serial on past updates the
+    /// input method has in flight, which the compositor then drops. The text
+    /// around the caret is foreseen as the app applies the `done`: `delete`
+    /// bytes before and after the selection deleted with it, then `commit` in
+    /// its place, the caret after it; the app's own telling follows
+    /// (`set_ime_surrounding_text`).
     pub(crate) fn answer_ime_done(&mut self, delete: Option<(usize, usize)>, commit: Option<&str>) {
         if let Some((text, cursor, anchor)) = &mut self.ime_surrounding {
             if delete.is_some() || commit.is_some() {
