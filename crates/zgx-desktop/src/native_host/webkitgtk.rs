@@ -5878,6 +5878,10 @@ pub(crate) fn page_ime(ui: &Ui, target: Option<NodeId>, event: &winit::event::Im
             Ime::Preedit(text.clone(), at as u32)
         }
         winit::event::Ime::Commit(text) => Ime::Commit(text.clone()),
+        // A page is not told the text around its caret, so an input method
+        // has nothing there to delete.
+        #[cfg(zgx_winit_patched)]
+        winit::event::Ime::DeleteSurrounding { .. } => return true,
     };
     page.ime(ime);
     #[cfg(debug_assertions)]

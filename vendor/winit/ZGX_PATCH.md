@@ -373,6 +373,48 @@ replace; the client's answers (`selectedRange`, `markedRange`,
 `attributedSubstringForProposedRange:`, `characterIndexForPoint:`,
 `validAttributesForMarkedText`) write `CLIENT` lines.
 
+## Wayland: an input method reads the text around the caret, and deletes there
+
+text-input-v3 lets a client tell an input method the text around the
+caret (`set_surrounding_text`, with `set_text_change_cause`: whether the
+input method's own edit changed it) and an input method delete there
+(`delete_surrounding_text`, applied before its commit in the same `done`).
+winit sent neither and dropped the deletion, so an input method could not
+predict from the text before the caret nor correct what it had committed,
+as it does in GTK and Chrome.
+
+`platform::wayland::WindowExtWayland::set_ime_surrounding_text` (a no-op
+on X11) tells it; it is kept and forgotten when the input method is turned
+off. Set before the input method is allowed, the enable carries it: wlroots
+forwards surrounding text only if the enable's commit had it.
+`Ime::DeleteSurrounding { before_bytes, after_bytes }` (`event.rs`) comes
+after the `done`'s empty preedit and before its commit
+(`seat/text_input/mod.rs`). zgx-desktop tells it the caret's line and
+applies the deletion; `scripts/wayland_ime_state_smoke.py` (zgx) checks
+both with an input method of its own.
+
+And the state was told in pieces, each its own commit: the area, the
+purpose, the text. GTK (`gtkimcontextwayland.c`, `notify_im_change`)
+commits all of it each time, and answers each `done` that commits, deletes
+or changes its preedit's text with the state that leaves, if that `done`
+answers its last commit (a `done` answering an older one would have its
+answer move the serial past the input method's updates in flight). zgx
+answers those that commit or delete: a preedit leaves the text as it was,
+and its answer moves the serial past the preedits the input method sends
+as the user types on, which wlroots drops (`im_commit`; Fcitx5 typing
+"nihao" in `wayland_ime_smoke.py --burst` showed "n").
+`scripts/linux_ime_survey.py` records it under Fcitx5 for GtkEntry and
+GtkTextView. Each commit now carries the text around the caret and why it
+last changed, the content type and the caret's area (`send_ime_state`,
+`commit_ime_state`, `window/state.rs`), counted (`commit_state`); a `done`
+such as GTK answers is answered in its handler (`answer_ime_done`, from
+`seat/text_input/mod.rs`), the cause input method, its text foreseen as
+the app applies the deletion and commit (the selection with the deleted
+bytes, then the commit, the caret after it), the app's own telling
+following. An answer a frame later, after the app had the events, made
+Fcitx5's next updates stale (`wayland-ime-burst` stopped at its first
+preedit).
+
 ## macOS: a trackpad's swipe between pages
 
 Safari, Finder and Xcode go back and forward on a trackpad's swipe between
@@ -409,6 +451,20 @@ scrolls that way, and winit had no way to.
 
 `scripts/macos_swipe_probe.py` (zgx) checks the three-finger path, and the
 two-finger one where the system swipes with two fingers.
+
+## Wayland: an input method's candidates open beside the caret
+
+`set_ime_cursor_area` rounded the area's origin and size to whole logical
+pixels each, so at a fractional scale the rectangle told the input method
+(`set_cursor_rectangle`) ended up to half a pixel inside the caret and its
+candidates covered that much of it. It is now the whole pixels enclosing
+the area (left and top down, right and bottom up, as Chrome's
+`ToEnclosingRect`; `window/state.rs`, `window/mod.rs`). And the rectangle
+was told once: a text input entering (an input method started, or the
+window first focused) is enabled, which resets it, and candidates opened at
+the window's corner until the caret moved. The area is kept and told again
+as a text input enters and as the IME is allowed (`send_ime_state`).
+`scripts/wayland_ime_caret_smoke.py` (zgx) checks both at scale 1.5.
 
 ## Wayland: a window's blur through `ext-background-effect-v1`
 
