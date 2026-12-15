@@ -1956,6 +1956,32 @@ impl Baselines {
             set,
         }
     }
+    /// `run`'s baseline in a layer rasterized at `scale` that shows at
+    /// `shown` (a box shown smaller), as Chrome puts it: laid out on whole
+    /// pixels of `shown`, the scale outside, then scaled with the layer and
+    /// rounded once together with the text's top, whose fraction past its
+    /// pixel at `scale` is the text's phase (`begin_line_phase`). Rounded
+    /// apart from that fraction, a line came out a pixel low or high
+    /// where the two added up past a half. Cold: only text in such a
+    /// layer is placed so.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn shown<'a>(
+        &mut self,
+        run: &cosmic_text::LayoutRun<'a>,
+        runs: &impl StrutRuns<'a>,
+        scale: f32,
+        shown: f32,
+    ) -> f32 {
+        // Laid out at `shown` with no phase: the text's phase is a fraction
+        // of a pixel at `scale`, not of one at `shown`.
+        let (phase, _) = LINE_PHASE.replace((0, false));
+        let laid = self.of(run, runs, shown);
+        // Each line placed by the phase.
+        LINE_PHASE.set((phase, true));
+        floor_px(laid * (scale / shown) + phase as f32 / 64. + 0.5)
+    }
     /// `run`'s baseline at `scale`, `runs` the iterator it came from.
     #[inline]
     pub fn of<'a>(
