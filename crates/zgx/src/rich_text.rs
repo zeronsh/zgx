@@ -91,25 +91,93 @@ pub struct Decoration {
     /// None, as CSS's `auto`: a device pixel, or half its thickness where
     /// that is more.
     offset: Option<f32>,
+    /// Which of CSS's `text-decoration-line`s it draws as a run's
+    /// `underline` (`lines`): `NO_UNDER`, `OVER`.
+    lines: u8,
+    /// How its thickness is found (`thickness_from`).
+    thick: LineThickness,
+    /// Where an underline sits (`position`).
+    position: UnderlinePosition,
+    /// Where it leaves out glyphs' ink (`skip_ink`).
+    skip: SkipInk,
 }
+/// Where an underline or overline leaves out the glyphs' ink it would cross,
+/// as CSS's `text-decoration-skip-ink` says (`Decoration::skip_ink`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SkipInk {
+    /// CSS's `auto`, Chrome's default: wherever a glyph's ink crosses it,
+    /// but for CJK glyphs, whose strokes would leave it in pieces.
+    #[default]
+    Auto,
+    /// CSS's `none`: never; it runs through the glyphs.
+    None,
+    /// CSS's `all`: wherever any glyph's ink crosses it, CJK too.
+    All,
+}
+/// How a decoration's thickness is found, as CSS's
+/// `text-decoration-thickness` says (`Decoration::thickness_from`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineThickness {
+    /// The length it was made with (`Decoration::new`), in whole pixels.
+    #[default]
+    Length,
+    /// CSS's `auto`: a tenth of the font size.
+    Auto,
+    /// CSS's `from-font`: the font's own underline thickness (its `post`
+    /// table's), or `Auto`'s where it has none.
+    FromFont,
+}
+/// Where an underline sits, as CSS's `text-underline-position` says
+/// (`Decoration::position`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnderlinePosition {
+    /// CSS's `auto`: a pixel below the baseline, or half its thickness
+    /// where that is more (or its `offset`).
+    #[default]
+    Auto,
+    /// CSS's `under`: below the font's em box (its typographic descent),
+    /// clear of descenders.
+    Under,
+    /// CSS's `from-font`: where the font's `post` table puts it, or
+    /// `Auto`'s where it has none.
+    FromFont,
+}
+/// `Decoration::lines`: no line under the text.
+const NO_UNDER: u8 = 1;
+/// `Decoration::lines`: a line over the text (an overline).
+const OVER: u8 = 2;
 impl Decoration {
     /// A decoration `thickness` logical pixels thick (1 unless that is
     /// finite and positive), in the run's colour.
     pub fn new(thickness: f32) -> Self {
+        let thickness = if thickness.is_finite() && thickness > 0. {
+            thickness
+        } else {
+            1.
+        };
+        if thickness > 1. {
+            crate::text_layout::note_line_past_box();
+        }
         Self {
             color: None,
-            thickness: if thickness.is_finite() && thickness > 0. {
-                thickness
-            } else {
-                1.
-            },
+            thickness,
             line: LineStyle::Solid,
             offset: None,
+            lines: 0,
+            thick: LineThickness::Length,
+            position: UnderlinePosition::Auto,
+            skip: SkipInk::Auto,
         }
     }
     /// Drawn as `line`.
     pub fn line(mut self, line: LineStyle) -> Self {
         self.line = line;
+        if line != LineStyle::Solid {
+            crate::text_layout::note_line_past_box();
+        }
         self
     }
     /// How its line is drawn.
@@ -119,7 +187,36 @@ impl Decoration {
     /// Below the baseline by `px` (an underline's; CSS `text-underline-offset`).
     pub fn offset(mut self, px: f32) -> Self {
         self.offset = px.is_finite().then_some(px);
+        if self.offset.is_some() {
+            crate::text_layout::note_line_past_box();
+        }
         self
+    }
+    /// How far past its text's box, below and above, it can draw in a
+    /// `font_size` run (`text_layout::line_reach`): nothing where it lies in
+    /// the line's descent, inside its text's ink, as a solid underline at
+    /// `auto` no thicker than CSS's `auto` (a tenth of the font size) does.
+    /// Set lower (or `under`, or where its font puts it), thicker (or as
+    /// thick as its font says), doubled or waved, or over its text, it can
+    /// draw past.
+    #[doc(hidden)]
+    pub fn reach(self, font_size: f32) -> f32 {
+        let thin = match self.thick {
+            LineThickness::Length => self.thickness <= (font_size / 10.).max(1.),
+            LineThickness::Auto => true,
+            LineThickness::FromFont => false,
+        };
+        let within = self.offset.is_none()
+            && !self.has_overline()
+            && self.line == LineStyle::Solid
+            && self.position == UnderlinePosition::Auto
+            && thin;
+        match within {
+            true => 0.,
+            false => {
+                crate::text_layout::line_reach(self.offset.unwrap_or(0.), font_size, self.thickness)
+            }
+        }
     }
     /// How far below the baseline an underline sits (`offset`); `None`, as
     /// CSS's `auto`.
@@ -134,6 +231,76 @@ impl Decoration {
     /// Its thickness, in logical pixels.
     pub fn thickness(self) -> f32 {
         self.thickness
+    }
+    /// As a run's `underline`, the lines of CSS's `text-decoration-line` it
+    /// draws: under its text (the default), over it (`overline`), or both,
+    /// in one style, colour and thickness as CSS draws them.
+    #[doc(hidden)]
+    pub fn lines(mut self, under: bool, over: bool) -> Self {
+        self.lines = (u8::from(!under) * NO_UNDER) | (u8::from(over) * OVER);
+        if over {
+            crate::text_layout::note_line_past_box();
+        }
+        self
+    }
+    /// Whether it draws a line under its text (`lines`).
+    #[doc(hidden)]
+    pub fn has_underline(self) -> bool {
+        self.lines & NO_UNDER == 0
+    }
+    /// Whether it draws a line over its text (`lines`).
+    #[doc(hidden)]
+    pub fn has_overline(self) -> bool {
+        self.lines & OVER != 0
+    }
+    /// Its thickness found as `thick` says (CSS's
+    /// `text-decoration-thickness`), not the length it was made with.
+    #[doc(hidden)]
+    pub fn thickness_from(mut self, thick: LineThickness) -> Self {
+        self.thick = thick;
+        if thick == LineThickness::FromFont {
+            crate::text_layout::note_line_past_box();
+        }
+        self
+    }
+    /// How its thickness is found (`thickness_from`).
+    #[doc(hidden)]
+    pub fn thickness_kind(self) -> LineThickness {
+        self.thick
+    }
+    /// As a run's `underline`, sitting where `position` says (CSS's
+    /// `text-underline-position`); its `offset` moves it from there.
+    #[doc(hidden)]
+    pub fn position(mut self, position: UnderlinePosition) -> Self {
+        self.position = position;
+        if position != UnderlinePosition::Auto {
+            crate::text_layout::note_line_past_box();
+        }
+        self
+    }
+    /// Where an underline sits (`position`).
+    #[doc(hidden)]
+    pub fn underline_position(self) -> UnderlinePosition {
+        self.position
+    }
+    /// As a run's `underline`, leaving out glyphs' ink as `skip` says
+    /// (CSS's `text-decoration-skip-ink`).
+    #[doc(hidden)]
+    pub fn skip_ink(mut self, skip: SkipInk) -> Self {
+        self.skip = skip;
+        self
+    }
+    /// Where it leaves out glyphs' ink (`skip_ink`).
+    #[doc(hidden)]
+    pub fn skip_ink_mode(self) -> SkipInk {
+        self.skip
+    }
+    /// What says where and how it is drawn: all of it but its colour.
+    fn geometry(self) -> Self {
+        Self {
+            color: None,
+            ..self
+        }
     }
 }
 impl Default for Decoration {
@@ -447,6 +614,16 @@ impl RichText {
         self.box_spans = true;
         self
     }
+    /// How far below and above its box its underlines and overlines can
+    /// draw (`Decoration::reach`): 0 with none. Worked out from its runs each
+    /// time: only where some text's lines reach past their box is it asked.
+    #[doc(hidden)]
+    pub fn line_reach(&self) -> f32 {
+        self.runs
+            .iter()
+            .filter_map(|run| run.underline.map(|line| line.reach(run.font_size)))
+            .fold(0., f32::max)
+    }
     /// Whether it is said to hold a span that is a box of its own
     /// (`with_box_spans`).
     #[doc(hidden)]
@@ -500,10 +677,10 @@ impl RichText {
         self.same_metrics(other)
             && self.runs.iter().zip(other.runs.iter()).all(|(a, b)| {
                 a.background.is_some() == b.background.is_some()
-                    && a.underline.map(|d| (d.thickness(), d.offset, d.line))
-                        == b.underline.map(|d| (d.thickness(), d.offset, d.line))
-                    && a.strikethrough.map(|d| (d.thickness(), d.line))
-                        == b.strikethrough.map(|d| (d.thickness(), d.line))
+                    && a.underline.map(Decoration::geometry)
+                        == b.underline.map(Decoration::geometry)
+                    && a.strikethrough.map(Decoration::geometry)
+                        == b.strikethrough.map(Decoration::geometry)
             })
     }
     pub(crate) fn same_metrics(&self, other: &Self) -> bool {
@@ -867,6 +1044,27 @@ impl RichText {
 }
 #[cfg(test)]
 mod tests {
+    /// A decoration reaches past its text's box wherever CSS can draw it
+    /// there: set lower, under the em box or where its font says, thicker,
+    /// doubled or waved, or over its text. A solid line at `auto` doesn't.
+    #[test]
+    fn a_decoration_reaches_past_its_box_where_css_draws_it() {
+        let line = Decoration::new(1.);
+        assert_eq!(line.reach(16.), 0.);
+        assert_eq!(line.thickness_from(LineThickness::Auto).reach(30.), 0.);
+        for past in [
+            line.offset(3.),
+            line.position(UnderlinePosition::Under),
+            line.position(UnderlinePosition::FromFont),
+            line.thickness_from(LineThickness::FromFont),
+            Decoration::new(4.),
+            line.line(LineStyle::Double),
+            line.line(LineStyle::Wavy),
+            line.lines(false, true),
+        ] {
+            assert!(past.reach(16.) >= 7., "{past:?}: {}", past.reach(16.));
+        }
+    }
     /// A grid in a rich run reads as no tracking: the estimate's 0.6 em.
     #[test]
     fn an_estimate_on_a_grid_is_a_plain_cell() {
