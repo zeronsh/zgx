@@ -17,6 +17,9 @@ mod color_glyphs;
 mod core_text_glyphs;
 #[path = "../decoration_lines.rs"]
 mod decoration_lines;
+#[cfg(target_os = "macos")]
+#[path = "../device_scale_faces.rs"]
+mod device_scale_faces;
 #[cfg(windows)]
 #[path = "../direct_write_glyphs.rs"]
 mod direct_write_glyphs;
@@ -24,6 +27,12 @@ mod direct_write_glyphs;
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
 mod editor_selection;
+#[cfg(target_os = "macos")]
+#[path = "../emoji_core_text.rs"]
+mod emoji_core_text;
+#[cfg(target_os = "macos")]
+#[path = "../emoji_device_size.rs"]
+mod emoji_device_size;
 #[cfg(target_os = "macos")]
 #[path = "../emoji_face.rs"]
 mod emoji_face;

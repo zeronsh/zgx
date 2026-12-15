@@ -590,6 +590,86 @@ pub fn core_text_advance_from(
     }
 }
 
+/// The size (pixels) Core Text sets Apple Color Emoji's glyphs at for `size`
+/// pixels on the device, as Blink makes its fonts (no optical size:
+/// `NSCTFontOpticalSizeAttribute` 0): its emoji's advance, an em at the
+/// size it is set at. Below 25 it is larger (12 → 15, 16 → 20, 20 → 22),
+/// and Chrome, laying out in device pixels, draws and advances emoji so.
+/// Asked once a size (cosmic-text's `FontSystem::set_emoji_size`).
+pub(crate) fn emoji_size(size: u16) -> f32 {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static SIZES: [AtomicU32; 25] = [const { AtomicU32::new(0) }; 25];
+    let Some(kept) = SIZES.get(usize::from(size)) else {
+        return f32::from(size);
+    };
+    match kept.load(Relaxed) {
+        0 => {
+            let _pool = Pool::push();
+            let set = emoji_advance(f64::from(size)).map_or(f32::from(size), |a| a as f32);
+            kept.store(set.to_bits(), Relaxed);
+            set
+        }
+        bits => f32::from_bits(bits),
+    }
+}
+
+/// Core Text's advance of Apple Color Emoji's 😀 at `size`, with no optical
+/// size (`emoji_size`).
+fn emoji_advance(size: f64) -> Option<f64> {
+    let utf16 = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+    let (name, smiley) = (utf16("AppleColorEmoji"), utf16("😀"));
+    // SAFETY: a string of the units above and a font made by name, each
+    // released once; one glyph's advance.
+    unsafe {
+        let name = Owned::new(CFStringCreateWithCharacters(
+            std::ptr::null(),
+            name.as_ptr(),
+            name.len() as isize,
+        ))?;
+        let font = Owned::new(CTFontCreateWithName(name.0, size, std::ptr::null()))?;
+        let font = Owned::new(without_optical_size(font.0, size)?)?;
+        let mut glyphs = [0u16; 2];
+        if !CTFontGetGlyphsForCharacters(
+            font.0,
+            smiley.as_ptr(),
+            glyphs.as_mut_ptr(),
+            smiley.len() as isize,
+        ) {
+            return None;
+        }
+        let advance = CTFontGetAdvancesForGlyphs(
+            font.0,
+            HORIZONTAL,
+            glyphs.as_ptr(),
+            std::ptr::null_mut(),
+            1,
+        );
+        (advance > 0.).then_some(advance)
+    }
+}
+
+/// A copy of `font` at `size` with no optical size
+/// (`NSCTFontOpticalSizeAttribute` 0), as Chrome asks Core Text for an emoji
+/// face: Apple Color Emoji sets its glyphs larger so below 25 pixels
+/// (`emoji_size`). Owned by the caller, who releases it once.
+pub(crate) fn without_optical_size(font: CFTypeRef, size: f64) -> Option<CFTypeRef> {
+    let key: Vec<u16> = "NSCTFontOpticalSizeAttribute".encode_utf16().collect();
+    // SAFETY: a string of the units above, a number, a dictionary and a
+    // descriptor, each released once; the copy is handed over.
+    unsafe {
+        let key = Owned::new(CFStringCreateWithCharacters(
+            std::ptr::null(),
+            key.as_ptr(),
+            key.len() as isize,
+        ))?;
+        let none = number_f64(0.)?;
+        let attributes = dictionary(&[(key.0, none.0)])?;
+        let descriptor = Owned::new(CTFontDescriptorCreateWithAttributes(attributes.0))?;
+        let copy = CTFontCreateCopyWithAttributes(font, size, std::ptr::null(), descriptor.0);
+        (!copy.is_null()).then_some(copy)
+    }
+}
+
 /// `font` with its optical size axis at `size` (Core Text clamps it to the
 /// axis), its other axes kept; itself without the axis.
 fn with_optical(font: Owned, size: f64) -> Option<Owned> {
@@ -689,6 +769,7 @@ pub(crate) fn chrome_standard_families(locale: &str) -> &'static [&'static str] 
 #[doc(hidden)]
 pub fn install_core_text_fallback(fonts: &mut cosmic_text::FontSystem) {
     fonts.set_platform_fallback(Some(Box::new(face)), standard_families);
+    fonts.set_emoji_size(Some(emoji_size));
 }
 
 /// Install Core Text's fallback on `fonts` with Chrome's standard fonts
@@ -697,6 +778,7 @@ pub fn install_core_text_fallback(fonts: &mut cosmic_text::FontSystem) {
 #[doc(hidden)]
 pub fn install_chrome_core_text_fallback(fonts: &mut cosmic_text::FontSystem) {
     fonts.set_platform_fallback(Some(Box::new(face)), chrome_standard_families);
+    fonts.set_emoji_size(Some(emoji_size));
 }
 
 #[cfg(test)]

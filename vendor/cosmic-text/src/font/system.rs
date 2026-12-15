@@ -365,6 +365,12 @@ pub struct FontSystem {
     #[cfg(feature = "std")]
     pub(crate) platform: Option<Box<Platform>>,
 
+    /// zgx patch: the size (pixels) Core Text sets Apple Color Emoji's
+    /// glyphs at for a size on the device, where it differs
+    /// (`set_emoji_size`).
+    #[cfg(target_os = "macos")]
+    pub(crate) emoji_size: Option<fn(u16) -> f32>,
+
     /// Scratch buffer for shaping and laying out.
     pub(crate) shape_buffer: ShapeBuffer,
 
@@ -462,12 +468,30 @@ struct FirstFont {
 struct FirstFallback {
     attrs: FontMatchAttrs,
     optical: u16,
+    /// The size the platform's fallback was asked at (`Attrs::platform_size`).
+    #[cfg(target_os = "macos")]
+    platform_size: u16,
     font: Arc<Font>,
     scripts: Vec<unicode_script::Script>,
     /// What Han characters' language was (`ShapeBuffer::han`), with Han among
     /// `scripts`.
     han: u32,
     place: crate::font::fallback::SearchPlace,
+}
+
+impl FirstFallback {
+    /// Whether the platform's fallback was asked at the size `attrs` asks
+    /// it at (always, but on macOS).
+    #[inline]
+    fn platform_matches(&self, attrs: &Attrs<'_>) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.platform_size == attrs.fallback_size();
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = attrs;
+            true
+        }
+    }
 }
 
 impl FontSystem {
@@ -624,6 +648,8 @@ impl FontSystem {
             full_scans: 0,
             #[cfg(feature = "std")]
             platform: None,
+            #[cfg(target_os = "macos")]
+            emoji_size: None,
             hyphenator: None,
             weight_axes: HashMap::default(),
             nearest_weight: cfg!(windows),
@@ -839,6 +865,29 @@ impl FontSystem {
                 faces: HashMap::default(),
             })
         });
+    }
+
+    /// zgx patch: Apple Color Emoji's glyphs set at `size(device px)`
+    /// pixels where that size on the device is less than 25, as Core Text
+    /// sets them (and Chrome, laying out in device pixels): a 16 px emoji
+    /// is 20 px at 1x, its advance and its picture. None: at their size.
+    #[cfg(target_os = "macos")]
+    pub fn set_emoji_size(&mut self, size: Option<fn(u16) -> f32>) {
+        self.emoji_size = size;
+        #[cfg(feature = "shape-run-cache")]
+        self.shape_run_cache.clear();
+    }
+
+    /// zgx patch: the size Apple Color Emoji is set at for `device` pixels
+    /// on the device (`set_emoji_size`): `device` itself from 25 up, or
+    /// where none is set.
+    #[cfg(target_os = "macos")]
+    #[inline]
+    pub fn emoji_size(&self, device: u16) -> f32 {
+        match self.emoji_size {
+            Some(size) if device < 25 => size(device),
+            _ => f32::from(device),
+        }
     }
 
     /// zgx patch: the device pixels a pixel of the text it shapes is drawn
@@ -1439,6 +1488,7 @@ impl FontSystem {
             .find(|first| {
                 first.attrs.matches(attrs)
                     && (first.optical == attrs.optical || !first.font.sized())
+                    && first.platform_matches(attrs)
                     && first.scripts == scripts
                     && (first.han == han || !scripts.contains(&unicode_script::Script::Han))
             })
@@ -1459,6 +1509,8 @@ impl FontSystem {
         self.first_fallback.push(FirstFallback {
             attrs: attrs.into(),
             optical: attrs.optical,
+            #[cfg(target_os = "macos")]
+            platform_size: attrs.fallback_size(),
             font: font.clone(),
             scripts: scripts.to_vec(),
             han: self.shape_buffer.han,
