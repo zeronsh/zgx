@@ -92,7 +92,7 @@ def main():
         if app.returncode:
             raise RuntimeError(output)
         reports=re.findall(r"SNAPSHOT (\d+) offset=([\d.]+) position=Some\((\d+)\) live=(\d+) built=(\d+)",output)
-        expected_positions=[1_000_000,999_995,1,2]
+        expected_positions=[1_000_000,999_996,1,2]  # Page Up: the first row showing whole
         if len(reports)!=4:
             raise AssertionError(output)
         for sample,report_values,position in zip(samples,reports,expected_positions):
