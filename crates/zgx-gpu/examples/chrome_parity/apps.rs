@@ -7,7 +7,7 @@
 //! geometry compared too.
 use super::{INK, PAPER, Scene, css, scene};
 use zgx::compose::prelude::*;
-use zgx::scene::{Color, Insets};
+use zgx::scene::{BoxShadow, Color, Insets, Transform};
 
 const MUTED: Color = Color(113, 113, 122, 255);
 const LINE: Color = Color(228, 228, 231, 255);
@@ -146,6 +146,35 @@ impl B {
     }
     fn clip(self) -> Self {
         self.with(|v| v.overflow_hidden(), "overflow:hidden;")
+    }
+    /// At (`x`, `y`) in its positioned ancestor, out of the flow.
+    fn at(self, x: f32, y: f32) -> Self {
+        self.with(
+            |v| v.absolute().left(x).top(y),
+            format!("position:absolute;left:{x}px;top:{y}px;"),
+        )
+    }
+    /// Held at its scroll view's top once scrolled past (CSS's `position:
+    /// sticky`).
+    fn sticky(self) -> Self {
+        self.with(|v| v.sticky_top(0.), "position:sticky;top:0;")
+    }
+    /// A drop shadow: `blur` as CSS has it (twice sigma).
+    fn shadow(self, dx: f32, dy: f32, blur: f32, spread: f32, color: Color) -> Self {
+        self.with(
+            |v| {
+                v.shadow(BoxShadow {
+                    color,
+                    offset: Transform { x: dx, y: dy },
+                    blur_radius: blur / 2.,
+                    spread,
+                })
+            },
+            format!(
+                "box-shadow:{dx}px {dy}px {blur}px {spread}px {};",
+                css(color)
+            ),
+        )
     }
     fn max_w(self, w: f32) -> Self {
         self.with(|v| v.max_w(w), format!("max-width:{w}px;"))
@@ -1103,6 +1132,203 @@ fn clamp_sizes() -> Scene {
     screen("app_clamp_sizes", (420., 260.), PAPER, root)
 }
 
+/// An issue tracker: tabs with counts, a list scrolled two rows down under
+/// its sticky header row, each row a title cut to fit, an owner's avatar, a
+/// progress bar and a status badge; over it an open menu and, at the
+/// bottom, a toast, both with shadows.
+fn tracker() -> Scene {
+    let pill = |label: &str, fill: Color, ink: Color| {
+        row()
+            .p(1., 8.)
+            .rounded(10.)
+            .bg(fill)
+            .child(t(label, 11., 600, 16., ink).done())
+            .done()
+    };
+    let tab = |k: usize, label: &str, count: &str, active: bool| {
+        row()
+            .h(40.)
+            .gap(6.)
+            .center()
+            .sides([0., 0., 2., 0.], if active { BLUE } else { PAPER })
+            .child(
+                t(label, 13., 500, 18., if active { INK } else { MUTED })
+                    .id(&format!("trk.tab{k}"))
+                    .done(),
+            )
+            .child(pill(count, SOFT, MUTED))
+            .done()
+    };
+    let cols = |title: El, owner: El, progress: El, status: El| {
+        row()
+            .h(36.)
+            .p(0., 16.)
+            .gap(12.)
+            .center()
+            .sides([0., 0., 1., 0.], LINE)
+            .child(title)
+            .child(row().w(28.).child(owner).done())
+            .child(row().w(72.).child(progress).done())
+            .child(row().w(80.).child(status).done())
+    };
+    let issues = [
+        ("Wheel scrolling eases in whole pixels", 0.9, 2),
+        (
+            "A focus ring at 1.5x lands between pixels on Windows",
+            0.35,
+            1,
+        ),
+        ("Text in a scaled layer keeps its baseline", 0.6, 1),
+        ("Sticky headers hold while a long list streams in", 0.15, 0),
+        ("Menus open beside the pointer on a second display", 1.0, 2),
+        ("Overlay scrollbars fade after the view settles", 0.5, 1),
+        ("A toast's shadow is cut by its window's edge", 0.0, 0),
+        ("Tabs keep their counts when renamed", 0.75, 1),
+        ("Dark controls take the theme's raised surface", 0.25, 0),
+        ("Selection washes cross right-to-left words", 0.4, 1),
+    ];
+    let status = [
+        ("Todo", SOFT, MUTED),
+        ("In progress", Color(219, 234, 254, 255), BLUE),
+        ("Done", Color(220, 252, 231, 255), GREEN),
+    ];
+    let avatars = [
+        Color(244, 114, 182, 255),
+        Color(129, 140, 248, 255),
+        Color(52, 211, 153, 255),
+    ];
+    let bar = |k: usize, done: f32| {
+        row()
+            .size(72., 6.)
+            .rounded(3.)
+            .bg(SOFT)
+            .clip()
+            .child(
+                row()
+                    .size(72. * done, 6.)
+                    .bg(if done >= 1. { GREEN } else { BLUE })
+                    .id(&format!("trk.bar{k}"))
+                    .done(),
+            )
+            .done()
+    };
+    let head = cols(
+        t("Title", 12., 500, 16., MUTED).grow().id("trk.th").done(),
+        t("", 12., 500, 16., MUTED).done(),
+        t("Progress", 12., 500, 16., MUTED).done(),
+        t("Status", 12., 500, 16., MUTED).done(),
+    )
+    .bg(Color(250, 250, 250, 255))
+    .sticky()
+    .id("trk.head")
+    .done();
+    let list = B {
+        view: component(|cx| scroll(cx.state(72.)).scrollbar(false)),
+        css: "box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;".into(),
+        kids: String::new(),
+        id: None,
+        ids: Vec::new(),
+    }
+    .fill()
+    .id("trk.list")
+    .child(
+        col()
+            .child(head)
+            .children(issues.iter().enumerate().map(|(k, &(title, done, st))| {
+                let (label, fill, ink) = status[st];
+                cols(
+                    t(title, 13., 400, 18., INK)
+                        .grow()
+                        .truncate()
+                        .id(&format!("trk.title{k}"))
+                        .done(),
+                    dot(20., avatars[k % 3]),
+                    bar(k, done),
+                    pill(label, fill, ink),
+                )
+                .done()
+            }))
+            .done(),
+    );
+    let item = |k: usize, label: &str, keys: &str, ink: Color, hot: bool| {
+        row()
+            .h(30.)
+            .p(0., 10.)
+            .center()
+            .between()
+            .rounded(4.)
+            .bg(if hot { SOFT } else { PAPER })
+            .child(
+                t(label, 13., 400, 18., ink)
+                    .id(&format!("trk.item{k}"))
+                    .done(),
+            )
+            .child(t(keys, 12., 400, 16., MUTED).done())
+            .done()
+    };
+    let menu = col()
+        .at(280., 96.)
+        .w(180.)
+        .p(4., 4.)
+        .rounded(8.)
+        .border(1., LINE)
+        .bg(PAPER)
+        .shadow(0., 8., 24., -4., Color(0, 0, 0, 40))
+        .child(item(0, "Assign to me", "I", INK, false))
+        .child(item(1, "Move to Done", "D", INK, true))
+        .child(item(2, "Copy link", "Ctrl+L", INK, false))
+        .child(
+            row()
+                .h(1.)
+                .bg(LINE)
+                .with(|v| v.my(4.), "margin:4px 0;")
+                .done(),
+        )
+        .child(item(3, "Delete", "Del", Color(220, 38, 38, 255), false))
+        .id("trk.menu")
+        .done();
+    let toast = row()
+        .at(16., 316.)
+        .h(40.)
+        .p(0., 14.)
+        .gap(16.)
+        .center()
+        .rounded(8.)
+        .bg(CODE_BG)
+        .shadow(0., 4., 12., 0., Color(0, 0, 0, 60))
+        .child(
+            t("Moved 3 issues to Done", 13., 400, 18., CODE_INK)
+                .id("trk.toast")
+                .done(),
+        )
+        .child(t("Undo", 13., 600, 18., Color(147, 197, 253, 255)).done())
+        .done();
+    screen(
+        "app_tracker",
+        (480., 380.),
+        PAPER,
+        col()
+            .child(
+                row()
+                    .p(0., 16.)
+                    .gap(20.)
+                    .center()
+                    .sides([0., 0., 1., 0.], LINE)
+                    .child(t("Issues", 15., 600, 20., INK).id("trk.title").done())
+                    .child(tab(0, "Open", "24", true))
+                    .child(tab(1, "Closed", "112", false))
+                    .done(),
+            )
+            .child(list.done())
+            .child(menu)
+            .child(toast),
+    )
+    .after_mount(|_, _| {}, TRACKER_SCROLLED)
+}
+
+/// Chrome's list scrolled as zgx's starts, two rows down.
+const TRACKER_SCROLLED: &str = "document.fonts.ready.then(() => { const e = document.getElementById('trk.list'); if (e) e.scrollTop = 72; });";
+
 pub(super) fn scenes() -> Vec<Scene> {
     vec![
         chat(),
@@ -1111,5 +1337,6 @@ pub(super) fn scenes() -> Vec<Scene> {
         editor(),
         mail(),
         clamp_sizes(),
+        tracker(),
     ]
 }
