@@ -3261,7 +3261,38 @@ impl Rows {
 }
 /// `rich` cut to `limit` lines at `width` with an ellipsis, from its
 /// layout uncut there (`rows`); None where it fits uncut.
+///
+/// A single line too long for its box is set from its start whatever its
+/// alignment, as CSS sets a line whose content overflows, and is then cut
+/// at its end: a centred or right-aligned label cut by an ellipsis starts
+/// where a left-aligned one does.
 pub(crate) fn truncated(
+    fonts: &mut FontSystem,
+    rich: &zgx::rich_text::RichText,
+    width: Option<f32>,
+    limit: usize,
+    rows: &Rows,
+) -> Option<Buffer> {
+    let mut buffer = cut(fonts, rich, width, limit, rows)?;
+    // Its one line goes on past its width: wider than it uncut, or wrapped
+    // onto a row of the same line (a new line's row is cut below it, not
+    // across it).
+    let overflows = limit == 1
+        && rows.rows.first().is_some_and(|row| {
+            width.is_some_and(|w| row.3 > w + 0.001)
+                || rows.rows.get(1).is_some_and(|next| next.0 == row.0)
+        });
+    if overflows
+        && let [line] = &mut buffer.lines[..]
+        && line.align().is_some()
+    {
+        line.set_align(None);
+        buffer.shape_until_scroll(fonts, false);
+    }
+    Some(buffer)
+}
+/// `truncated`'s cut, aligned as `rich` says.
+fn cut(
     fonts: &mut FontSystem,
     rich: &zgx::rich_text::RichText,
     width: Option<f32>,
@@ -3878,6 +3909,46 @@ mod rich_tests {
             shown.ends_with("b…"),
             "cut inside the long word, not after `aa`: {shown:?}"
         );
+    }
+    #[test]
+    fn a_line_cut_by_its_ellipsis_starts_at_its_start_whatever_its_alignment() {
+        use zgx::text_layout::{FontStyle, TextAlign, TextLayout, TextOptions, TextOverflow};
+        let mut fonts = FontSystem::new();
+        let set = |fonts: &mut FontSystem, text: &str, align: TextAlign| {
+            let rich = RichText::new(
+                text,
+                vec![TextRun {
+                    range: 0..text.len(),
+                    font_size: 14.,
+                    font: FontStyle {
+                        align,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }],
+            )
+            .unwrap()
+            .with_options(TextOptions {
+                overflow: TextOverflow::Ellipsis,
+                line_clamp: std::num::NonZeroU32::new(1),
+            });
+            let layout = ShapedText::with_runs(fonts, &rich, Some(120.));
+            (TextLayout::caret(&layout, 0).x, layout.has_ellipsis)
+        };
+        let long = "Retained views lay out once and repaint only what changed";
+        let (left, cut) = set(&mut fonts, long, TextAlign::Left);
+        assert!(cut);
+        // CSS sets a line whose content overflows from its start, then cuts
+        // it at its end: the cut line doesn't move with its alignment.
+        for align in [TextAlign::Center, TextAlign::Right] {
+            let (x, cut) = set(&mut fonts, long, align);
+            assert!(cut);
+            assert!((x - left).abs() < 0.01, "{align:?}: {x} against {left}");
+        }
+        // A line that fits keeps its alignment.
+        let (short, cut) = set(&mut fonts, "Short", TextAlign::Center);
+        assert!(!cut);
+        assert!(short > left + 20., "{short}");
     }
     #[test]
     fn a_clamp_of_several_lines_ends_its_ellipsis_at_a_word() {

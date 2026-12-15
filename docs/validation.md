@@ -349,6 +349,16 @@ SVG edges differ from Chrome's by a step of coverage, on Linux 0.59 and 0.49 at 
 
 The controls scenes compare zgx's controls with the same controls written in CSS (`chrome_parity/controls.rs`), not with Chrome's own: Chrome draws default checkboxes, radios, range inputs and selects in its own design, not the platform's, while zgx draws them from its theme. So `controls_toggles`, `controls_range` and `controls_select` give Chrome `appearance: none` controls drawn as zgx draws them, from the light theme's tokens: a 16 px box or circle with a 1 px border and the checkmark's path or the radio's dot, a square thumb over a rail on a filled panel, and the select's filled button with its `⌄` at the end. On macOS they are within Chrome's own noise at 1x and 2x, their geometry exact. At 1.25x the slider differs by 0.90: zgx adds its rail, fill and thumb's translations after snapping the slider's box, so each lands a device pixel from where Blink snaps the same edges. Fields and buttons have no look of their own in either, so `controls_fields` and `controls_buttons` style both alike and match.
 
+`chrome_parity/coverage.rs` covers CSS that the other scenes leave out. In CI's Linux image, at 1x, 1.5x and 2x:
+
+- `text_shadows_wrapped`: text shadows on wrapped, heavy and light-on-dark text, with several shadows each. 0.17, 0.97 and 0.11. At 1.5x every shadow is offset by a fraction of a device pixel, which #3315 leaves as its follow-up.
+- `clip_rounded_nested`: rounded `overflow: hidden` inside rounded clips and inside a thick border, with uneven corners. 0.05, 0.17 and 0.01.
+- `layout_rtl`: rows, spreads and columns laid out right to left, with a left-to-right box inside one. 0.02, 0.02 and 0.01.
+- `layout_wrap`: wrapped flex rows of chips and of growing tiles, and `aspect-ratio`. 0.01 at each scale.
+- `text_ellipsis`: ellipses in centred, right-aligned, right-to-left and clamped text. 3.1 to 3.4.
+
+A line cut by its ellipsis is set from its start, as CSS sets an overflowing line. That took `text_ellipsis` down from 5.8. What remains is left-to-right text in a right-to-left box: Chrome cuts it at its visual end (the left) and shows its last words, while zgx keeps its first words.
+
 ```sh
 cargo build -p zgx-gpu --example chrome_parity
 python3 scripts/parity/run.py --chrome <chrome-headless-shell> [--out DIR]
