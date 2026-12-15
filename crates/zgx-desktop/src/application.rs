@@ -2906,7 +2906,7 @@ impl Host {
             window_cursor: WindowCursor::default(),
             scroll: {
                 let mut scroll = crate::scroll_resample::ScrollResampler::default();
-                scroll.set_wheel_eases(cfg!(not(target_os = "macos")));
+                scroll.set_wheel_eases(crate::scrollers::wheel_eases());
                 scroll
             },
             touch: Default::default(),
@@ -6632,19 +6632,7 @@ impl Host {
                     }
                     self.dispatch(InputEvent::ScrollGesture(gesture))?;
                 }
-                let step = crate::scrollers::wheel_step(
-                    self.context.viewport.with_untracked(|viewport| *viewport),
-                );
-                // A list's line is its row (`Ui::wheel_line_at`), as a table's
-                // is an `NSTableView`'s: measured, 3 lines of 24-point rows
-                // scrolled 72 points where a scroll view's moved 30.
-                #[cfg(target_os = "macos")]
-                let step = match self.context.ui.wheel_line_at(self.cursor.0, self.cursor.1) {
-                    Some(line) if matches!(delta, MouseScrollDelta::LineDelta(..)) => {
-                        (step.0, line)
-                    }
-                    _ => step,
-                };
+                let step = self.wheel_step_for(delta);
                 let (dx, dy) = shift_wheel(
                     delta,
                     wheel_delta(delta, self.scale_factor, step),
@@ -7064,6 +7052,50 @@ impl Host {
     /// A device pixel, in the window's zoomed points: where scrolled content
     /// rests crisp (`Touches::coast`, `Touches::wheel`, `Coast::sample_step`).
     /// `scale_factor` is already `display_scale * zoom` (`content_scale`).
+    /// A wheel's step across and down for `delta`, in logical pixels, where
+    /// the pointer is (`scrollers::wheel_step`): on macOS a list's row under
+    /// it, on a GTK desktop GTK's step for the view under it.
+    fn wheel_step_for(&self, delta: MouseScrollDelta) -> (f32, f32) {
+        let viewport = self.context.viewport.with_untracked(|viewport| *viewport);
+        let step = crate::scrollers::wheel_step(viewport);
+        // On a GTK desktop a notch steps by the page of the view under
+        // the pointer (`scrollers::gtk_step`), as GTK 4's does: 62 in
+        // a 488-pixel view, where a browser's line moved 40.
+        #[cfg(target_os = "linux")]
+        let step = match delta {
+            MouseScrollDelta::LineDelta(..) if crate::scrollers::gtk_wheel() => {
+                let (across, down) = self
+                    .context
+                    .ui
+                    .wheel_page_at(self.cursor.0, self.cursor.1)
+                    .unwrap_or(viewport);
+                // In whole device pixels, so a view a notch moves
+                // rests crisp (pow(500, 2/3) is 62.996).
+                let unit = self.device_pixel();
+                let whole = |page: f32| {
+                    let step = crate::scrollers::gtk_step(page);
+                    if unit > 0. {
+                        (step / unit).round() * unit
+                    } else {
+                        step
+                    }
+                };
+                (whole(across), whole(down))
+            }
+            _ => step,
+        };
+        // A list's line is its row (`Ui::wheel_line_at`), as a table's
+        // is an `NSTableView`'s: measured, 3 lines of 24-point rows
+        // scrolled 72 points where a scroll view's moved 30.
+        #[cfg(target_os = "macos")]
+        let step = match self.context.ui.wheel_line_at(self.cursor.0, self.cursor.1) {
+            Some(line) if matches!(delta, MouseScrollDelta::LineDelta(..)) => (step.0, line),
+            _ => step,
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = delta;
+        step
+    }
     fn device_pixel(&self) -> f32 {
         1. / self.scale_factor as f32
     }
@@ -13433,7 +13465,9 @@ mod tests {
                 }
                 host.context.ui.prepare_frame();
                 self.scrolled = Some(offset.get());
-                self.step = crate::scrollers::wheel_step(host.context.viewport.get()).1;
+                self.step = host
+                    .wheel_step_for(winit::event::MouseScrollDelta::LineDelta(0., -1.))
+                    .1;
                 self.clicks = pressed;
                 host.suspend();
                 event_loop.exit();

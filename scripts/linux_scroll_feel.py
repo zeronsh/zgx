@@ -23,7 +23,10 @@ start (the median round of each).
     cargo build -p zgx-desktop --example scroll_feel
     python3 scripts/linux_scroll_feel.py --zgx target/debug/examples/scroll_feel --output out
 
-`--check` (the scroll-feel smoke) flicks zgx alone and fails unless it
+zgx runs as on a GTK desktop (`XDG_CURRENT_DESKTOP=GNOME`), where its
+wheel is GTK's. `--check` (the scroll-feel smoke) flicks zgx alone and
+turns its wheel, and fails unless a notch steps as GTK's did (`GTK_WHEEL`),
+settles within 40 ms and leaves the list on a whole pixel, and unless it
 coasts as far as GTK 4.22 did here, within a tenth (`GTK`), and for at
 least three quarters as long, and its frames keep to the refresh: never
 more than two moves within 2 ms (a coast's frames that drew nothing new
@@ -48,6 +51,9 @@ GESTURES = ["coast-slow", "coast-fast", "rubber", "bounce", "wheel"]
 # GTK 4.22.4's flicks in this rig (medians of 3 rounds, CI's image): how far,
 # and when it last moved, in ms. Runs on other runners went 6% further.
 GTK = {"coast-slow": (874., 1780.), "coast-fast": (5249., 2195.)}
+# Its wheel in the same window: a notch's step, ten notches', and how long a
+# notch takes to settle (ms), at most.
+GTK_WHEEL = (62., 630., 40.)
 
 
 def gesture(pointer, name):
@@ -127,7 +133,7 @@ def main():
             "zgx": [str(args.zgx.resolve())]}
     if args.check:
         apps.pop("gtk4")
-        args.rounds, args.gestures = 1, ",".join(GTK)
+        args.rounds, args.gestures = 1, ",".join([*GTK, "wheel"])
     results = {}
     for round in range(args.rounds):
         for name in args.gestures.split(","):
@@ -136,7 +142,9 @@ def main():
                     os.chmod(private, 0o700)
                     env = dict(os.environ, XDG_RUNTIME_DIR=private, WLR_BACKENDS="headless",
                                WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1", GDK_BACKEND="wayland",
-                               WINIT_UNIX_BACKEND="wayland")
+                               WINIT_UNIX_BACKEND="wayland",
+                               # A GTK desktop's, where zgx's wheel is GTK's.
+                               XDG_CURRENT_DESKTOP="GNOME")
                     for key in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
                         env.pop(key, None)
                     config = pathlib.Path(private, "sway.conf")
@@ -214,6 +222,20 @@ def main():
                 failed.append(f"{name}: coasted {m['distance']:.0f} px, GTK {far:.0f}")
             if m["last_move_ms"] < long * .75:
                 failed.append(f"{name}: stopped at {m['last_move_ms']:.0f} ms, GTK {long:.0f}")
+        wheel = results.get(("wheel", "zgx"))
+        if not wheel:
+            failed.append("wheel: zgx never moved")
+        else:
+            m = wheel[0][0]
+            step, burst, settle = GTK_WHEEL
+            if abs(m["first_step"] - step) > 2:
+                failed.append(f"wheel: a notch stepped {m['first_step']:.0f} px, GTK {step:.0f}")
+            if abs(m["burst_steps"] - burst) > 20:
+                failed.append(f"wheel: ten notches stepped {m['burst_steps']:.0f} px, GTK {burst:.0f}")
+            if abs(m["distance"] - int(m["distance"] + .5)) > .01:
+                failed.append(f"wheel: rests at {m['distance']:.3f} px, between pixels")
+            if m["notch_settle_ms"] > settle:
+                failed.append(f"wheel: a notch settled in {m['notch_settle_ms']:.0f} ms, GTK's at once")
         if failed:
             raise SystemExit("scroll feel: " + "; ".join(failed))
         print("scroll feel: zgx coasts as GTK 4 does")
