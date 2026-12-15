@@ -83,7 +83,9 @@ fn a_text_areas_scrollbar_sits_at_its_edge_and_takes_no_room() {
     // The box's right edge and whole height, over its padding.
     assert_eq!(track.x + track.width, field.x + field.width);
     assert_eq!((track.y, track.height), (field.y, field.height));
-    assert!(track.width > 0. && track.width <= 12.);
+    // At most a classic scrollbar's 15 (Chrome's, where scrollbars always
+    // show).
+    assert!(track.width > 0. && track.width <= 15.);
     // The text wraps where it does without a scrollbar.
     let mut plain_ui = Ui::new(500., 400.);
     let plain = notes(&mut plain_ui, false);
