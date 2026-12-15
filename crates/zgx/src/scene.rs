@@ -3151,28 +3151,34 @@ fn fitting_room_in_line(node: &Node, bits: u8, constraints: &mut Constraints) {
         constraints.percent_height = constraints.percent_height.or(constraints.height);
     }
 }
-/// Put `evicted` (most recent first) ahead of `sizes`' older entries, each
-/// constraint kept once, at most `PROBE_SIZES`.
-fn keep_sizes(sizes: &mut Vec<ProbeSize>, mut evicted: Vec<ProbeSize>) {
-    if evicted.is_empty() {
-        return;
-    }
-    // A constraint evicted is rarely among the sizes already (it was kept
-    // whole until now): looked for, and only then taken out.
-    if evicted
+/// Push `size`, evicted, onto `sizes`, whose entries from `from` on were
+/// evicted before it (`keep_sizes` then puts them first). An older entry
+/// with its constraint goes, and the oldest go to keep at most
+/// `PROBE_SIZES`, those the end would drop (older entries are each kept
+/// once): the list never grows past it, and nothing is allocated.
+#[inline(never)]
+fn evict_size(sizes: &mut Vec<ProbeSize>, from: &mut usize, size: ProbeSize) {
+    if let Some(at) = sizes[..*from]
         .iter()
-        .any(|m| sizes.iter().any(|kept| kept.constraints == m.constraints))
+        .position(|kept| kept.constraints == size.constraints)
     {
-        sizes.retain(|kept| !evicted.iter().any(|m| m.constraints == kept.constraints));
+        sizes.remove(at);
+        *from -= 1;
     }
-    // The oldest past the few kept go first, so only the rest move.
-    if evicted.len() >= PROBE_SIZES {
-        evicted.truncate(PROBE_SIZES);
-        *sizes = evicted;
-        return;
+    if sizes.len() >= PROBE_SIZES && *from > 0 {
+        *from -= 1;
+        sizes.remove(*from);
     }
-    sizes.truncate(PROBE_SIZES - evicted.len());
-    sizes.splice(0..0, evicted);
+    sizes.push(size);
+}
+/// The sizes evicted (`evict_size`), from `from` on, put ahead of the
+/// older ones, at most `PROBE_SIZES`.
+fn keep_sizes(sizes: &mut Vec<ProbeSize>, from: usize) {
+    if from < sizes.len() {
+        sizes.truncate(from + PROBE_SIZES);
+        let evicted = sizes.len() - from;
+        sizes.rotate_right(evicted);
+    }
 }
 /// A size flex distribution gives, on a 1/256 point grid: sharing out the
 /// room in floats drifts (644.00073 where 644 fits), and the drift would
@@ -17640,22 +17646,6 @@ impl Scene {
             // Results from before a node changed are stale; of the rest, all of
             // this pass's and the most recent few of earlier ones.
             // Earlier results past the few kept whole keep their sizes.
-            let mut earlier = 0;
-            let mut evicted = Vec::new();
-            node.alternates.retain(|m| {
-                let valid = m.constraints != constraints && (m.pass == pass || !dirty);
-                let whole = m.pass == pass || earlier < MEASUREMENT_ALTERNATES;
-                earlier += usize::from(valid && whole && m.pass != pass);
-                if valid && !whole {
-                    evicted.push(ProbeSize::from(m));
-                }
-                valid && whole
-            });
-            evicted.extend(
-                node.alternates
-                    .drain(PASS_RESULTS.min(node.alternates.len())..)
-                    .map(|m| ProbeSize::from(&m)),
-            );
             if dirty {
                 node.sizes
                     .retain(|m| m.constraints != constraints && m.pass == pass);
@@ -17664,7 +17654,24 @@ impl Scene {
                 // goes, rarely kept (looked for first).
                 node.sizes.retain(|m| m.constraints != constraints);
             }
-            keep_sizes(&mut node.sizes, evicted);
+            let mut earlier = 0;
+            let mut from = node.sizes.len();
+            node.alternates.retain(|m| {
+                let valid = m.constraints != constraints && (m.pass == pass || !dirty);
+                let whole = m.pass == pass || earlier < MEASUREMENT_ALTERNATES;
+                earlier += usize::from(valid && whole && m.pass != pass);
+                if valid && !whole {
+                    evict_size(&mut node.sizes, &mut from, ProbeSize::from(m));
+                }
+                valid && whole
+            });
+            for m in node
+                .alternates
+                .drain(PASS_RESULTS.min(node.alternates.len())..)
+            {
+                evict_size(&mut node.sizes, &mut from, ProbeSize::from(&m));
+            }
+            keep_sizes(&mut node.sizes, from);
         }
         let overfull = node.alternates.len() == MEASUREMENT_ALTERNATES + 1;
         node.arrange_dirty = true;
@@ -18347,12 +18354,11 @@ impl Scene {
             if self.contains(id) {
                 let node = self.node_mut(id);
                 let at = MEASUREMENT_ALTERNATES.min(node.alternates.len());
-                let evicted: Vec<_> = node
-                    .alternates
-                    .drain(at..)
-                    .map(|m| ProbeSize::from(&m))
-                    .collect();
-                keep_sizes(&mut node.sizes, evicted);
+                let mut from = node.sizes.len();
+                for m in node.alternates.drain(at..) {
+                    evict_size(&mut node.sizes, &mut from, ProbeSize::from(&m));
+                }
+                keep_sizes(&mut node.sizes, from);
             }
         }
         self.pending_layout_nodes += report.layout_nodes;
@@ -18566,11 +18572,11 @@ impl Scene {
                 continue;
             };
             if !node.alternates.is_empty() {
-                let sizes = std::mem::take(&mut node.alternates)
-                    .iter()
-                    .map(ProbeSize::from)
-                    .collect();
-                keep_sizes(&mut node.sizes, sizes);
+                let mut from = node.sizes.len();
+                for m in &std::mem::take(&mut node.alternates) {
+                    evict_size(&mut node.sizes, &mut from, ProbeSize::from(m));
+                }
+                keep_sizes(&mut node.sizes, from);
             }
         }
         // The lowest taken first from now on: what mounts next leaves the
@@ -24949,7 +24955,11 @@ mod tests {
                 let old: Vec<_> = (0..kept).map(size).collect();
                 let out: Vec<_> = evicted.iter().copied().map(size).collect();
                 let (mut ours, mut theirs) = (old.clone(), old);
-                keep_sizes(&mut ours, out.clone());
+                let mut from = ours.len();
+                for size in &out {
+                    evict_size(&mut ours, &mut from, *size);
+                }
+                keep_sizes(&mut ours, from);
                 before(&mut theirs, out);
                 assert_eq!(
                     widths(&ours),
