@@ -2080,10 +2080,11 @@ fn styled_glyphs<'a, const FINE: bool>(
         let baseline = match FINE && shown != 0. {
             false => baselines.of(&run, &runs, scale),
             // Its baselines where Chrome's go: laid out on whole pixels of
-            // the scale outside, then scaled and put on a pixel. That scale
-            // as it is, not `scale` over `fine`: 1.5 times 0.9 is 1.3499999
-            // in f32, and over 0.9 that is 1.4999999, a half that rounds down.
-            true => (baselines.of(&run, &runs, shown) * (scale / shown)).round(),
+            // the scale outside, then scaled and put on a pixel with its
+            // top's fraction (`Baselines::shown`). That scale as it is, not
+            // `scale` over `fine`: 1.5 times 0.9 is 1.3499999 in f32, and
+            // over 0.9 that is 1.4999999, a half that rounds down.
+            true => baselines.shown(&run, &runs, scale, shown),
         };
         for glyph in run.glyphs {
             // Each glyph in its subpixel place at every scale, as Chrome's
