@@ -4,7 +4,7 @@ use crate::platform::TextFn;
 use std::{ffi::c_void, rc::Rc};
 use zgx_script::native::{
     Callback,
-    areas::anim::{RawAnim, RawSpringTo, SpringRun, spec, spring_to},
+    areas::anim::{RawAnim, RawSpringTo, SpringRun, eased_raw, spec, spring_to},
 };
 
 /// A binding's curve (`ui.tween`, `ui.spring`, `ui.loop`), for an
@@ -25,6 +25,41 @@ pub unsafe extern "C" fn zgx_anim(
     // SAFETY: the caller's.
     match unsafe { spec(&*raw) } {
         Ok(spec) => spec.cast(),
+        Err(e) => {
+            // SAFETY: the caller's.
+            unsafe { crate::media::told(why, data, user, &e) };
+            std::ptr::null()
+        }
+    }
+}
+
+/// A number state following `state` (a state of the type `tag` says) along
+/// `spec`'s curve (`zgx_anim`'s: a tween or a spring), eased in Rust a
+/// frame at a time as a bound style is, for what follows a number with no
+/// view (a sound's gain): the caller's, until `zgx_state_num_release`; it
+/// eases while anything holds it. Null, and `why` told, before an interface
+/// shows, for a loop, or for ends that aren't numbers.
+///
+/// # Safety
+/// `state` is a live state of the type `tag` says; `spec` came from
+/// `zgx_anim`; `why` may be called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_eased(
+    tag: u8,
+    state: *const c_void,
+    spec: *const c_void,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    if state.is_null() || spec.is_null() {
+        // SAFETY: the caller's.
+        unsafe { crate::media::told(why, data, user, "an eased number follows a state") };
+        return std::ptr::null();
+    }
+    // SAFETY: the caller's.
+    match unsafe { eased_raw(tag, state as u64, spec.cast()) } {
+        Ok(state) => state,
         Err(e) => {
             // SAFETY: the caller's.
             unsafe { crate::media::told(why, data, user, &e) };
