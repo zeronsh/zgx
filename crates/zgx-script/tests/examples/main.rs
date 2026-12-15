@@ -15,6 +15,8 @@ mod code_editor_example;
 mod composed_example;
 #[path = "../dashboard_example.rs"]
 mod dashboard_example;
+#[path = "../direct_rows.rs"]
+mod direct_rows;
 #[path = "../example_scripts.rs"]
 mod example_scripts;
 #[path = "../examples.rs"]
