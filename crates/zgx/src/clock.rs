@@ -73,6 +73,16 @@ pub fn system_now() -> SystemTime {
     SystemTime::now()
 }
 
+/// Which clock this thread's time is: its virtual clock's start, or `None`
+/// for the system's. Instants of two clocks don't compare: each virtual one
+/// starts at the system's now and runs ahead of it as far as it is moved.
+pub(crate) fn clock() -> Option<Instant> {
+    if INSTALLED.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    CURRENT.with_borrow(|current| current.as_ref().map(|current| current.start))
+}
+
 /// Whether this thread's time is a virtual clock's.
 pub fn is_virtual() -> bool {
     INSTALLED.load(Ordering::Relaxed) != 0 && virtual_now().is_some()
