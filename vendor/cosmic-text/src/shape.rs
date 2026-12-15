@@ -4,7 +4,7 @@
 
 use crate::fallback::FontFallbackIter;
 use crate::{
-    math, Align, Attrs, AttrsList, AttrsOwned, CacheKeyFlags, Color, DecorationMetrics,
+    math, Align, Attrs, AttrsList, AttrsOwned, CacheKeyFlags, Color, CssStrut, DecorationMetrics,
     DecorationSpan, Ellipsize, EllipsizeHeightLimit, Family, Font, FontFeatures, FontSystem,
     GlyphDecorationData, Hinting, InlineBox, LetterSpacing,
     LayoutGlyph, LayoutLine, Metrics, Wrap,
@@ -3808,7 +3808,8 @@ impl ShapeLine {
     /// half its leading), any box's margin box, and each box's run font's
     /// strut; then the boxes at the line's top or bottom, growing it down
     /// (or up) if taller. Its boxes' `y_offset`s are then where their tops
-    /// are. `None`, laid out as before, for a line holding none.
+    /// are. `None`, laid out as before, for a line holding none. With them
+    /// the strut of the run reaching highest (`LayoutLine::css_strut`).
     #[cold]
     #[inline(never)]
     fn inline_line_box(
@@ -3817,7 +3818,7 @@ impl ShapeLine {
         hyphenation: Option<&Hyphenation>,
         font_size: f32,
         glyphs: &mut [LayoutGlyph],
-    ) -> Option<(f32, f32)> {
+    ) -> Option<(f32, f32, CssStrut)> {
         if !self.css
             && !glyphs
                 .iter()
@@ -3827,6 +3828,9 @@ impl ShapeLine {
         }
         let normal = self.metrics_opt.map(|m| m.line_height);
         let (mut above, mut below, mut at_top, mut at_bottom) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        // The strut of the run reaching highest (its ascent and line
+        // height), none once a box is seen.
+        let (mut strut, mut boxed) = ([0.0f32; 2], false);
         for r in &visual_line.ranges {
             let words = match hyphenation {
                 Some(hyphenation) if r.span == HYPHEN_SPAN => &hyphenation.span.words[..],
@@ -3849,6 +3853,7 @@ impl ShapeLine {
                         .or(normal)
                         .unwrap_or(a + d);
                     if glyph.cache_key_flags.contains(CacheKeyFlags::INLINE_BOX) {
+                        boxed = true;
                         // The run font's strut, as the text beside it reaches.
                         let strut = glyph.x_offset * size;
                         above = above.max(strut);
@@ -3863,6 +3868,9 @@ impl ShapeLine {
                         }
                     } else {
                         let half = (line_height - a - d) / 2.0;
+                        if a + half > above || strut[1] == 0.0 {
+                            strut = [a, line_height];
+                        }
                         above = above.max(a + half);
                         below = below.max(d + half);
                     }
@@ -3886,7 +3894,11 @@ impl ShapeLine {
                 glyph.y_offset = (glyph.y_offset * size - below) / size;
             }
         }
-        Some((above, below))
+        let css = match boxed {
+            true => CssStrut::BOXED,
+            false => CssStrut::new(strut[0], strut[1]),
+        };
+        Some((above, below, css))
     }
 
     fn get_span_words(&self, span_index: usize) -> &[ShapeWord] {
@@ -4948,7 +4960,7 @@ impl ShapeLine {
 
             // zgx: a line holding an inline box takes CSS's line box.
             if self.boxes || self.css {
-                if let Some((above, below)) =
+                if let Some((above, below, css)) =
                     self.inline_line_box(visual_line, hyphenation.as_deref(), font_size, &mut glyphs)
                 {
                     layout_lines.push(LayoutLine {
@@ -4964,7 +4976,7 @@ impl ShapeLine {
                         line_height_opt: Some(above + below),
                         glyphs,
                         decorations,
-                        css_box: true,
+                        css,
                     });
                     continue;
                 }
@@ -4993,7 +5005,7 @@ impl ShapeLine {
                 line_height_opt,
                 glyphs,
                 decorations,
-                css_box: false,
+                css: CssStrut::NONE,
             });
         }
 
@@ -5006,7 +5018,7 @@ impl ShapeLine {
                 line_height_opt: self.metrics_opt.map(|x| x.line_height),
                 glyphs: Vec::default(),
                 decorations: Vec::new(),
-                css_box: false,
+                css: CssStrut::NONE,
             });
         }
 

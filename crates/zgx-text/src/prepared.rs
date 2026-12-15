@@ -489,7 +489,7 @@ impl Compact {
             let shape = line.shape_opt()?;
             // (The box test here, not in `TextCache::prepare`: there it cost
             // every call into the cache a larger frame.)
-            if shape.rtl || shape.boxes || line.align() == Some(Align::Justified) {
+            if shape.rtl || shape.boxes || shape.css || line.align() == Some(Align::Justified) {
                 return None;
             }
             spans += shape.spans.len();
@@ -1163,6 +1163,8 @@ impl Entry {
         // spans; the height of the line empty, and how many spans it has.
         let mut words = Vec::new();
         let (empty, spans) = match &self.words {
+            // A line's height is not its words' (`Words::css`).
+            Some(plain) if plain.css() => return None,
             Some(plain) => {
                 for (offset, word) in &plain.words {
                     let (Some(first), Some(last)) = (word.glyphs.first(), word.glyphs.last())
@@ -1286,6 +1288,10 @@ impl Entry {
         }
         let size = match (&mut self.compact, &mut self.words) {
             (Some(compact), _) => compact.size(slab, width, self.metrics.line_height),
+            // Lines of CSS's line box: laid out, and their heights added.
+            (None, Some(words)) if words.css() => {
+                words.css_size(crate::text::wrap_width(width), self.metrics.line_height)
+            }
             // A stream's paragraph, grown from its last state: measured
             // from its words, from the lines its new words can change.
             (None, Some(words)) => words.measure(width, self.metrics.line_height).0,
@@ -2412,11 +2418,14 @@ impl TextCache {
             // from the lines its new words change, where packing them all
             // again would cost its whole length each chunk. Measured
             // without its words (detached), it needs one.
-            let compact = match taken > 0 && !detached {
+            // Lines of CSS's line box (runs of different sizes) are
+            // measured from their words laid out (`Words::css`), detached
+            // too: no word's height alone gives its line's.
+            let compact = match (taken > 0 && !detached) || plain.css() {
                 true => None,
                 false => Some(Compact::of_words(&plain, &mut self.slab, grew)),
             };
-            let words = if detached {
+            let words = if detached && !plain.css() {
                 self.recycle_words(Some(plain));
                 None
             } else {
@@ -3428,10 +3437,20 @@ mod tests {
     fn a_compact_is_no_larger() {
         assert_eq!(size_of::<Compact>(), 64);
     }
+    /// A laid-out line's size: every text keeps one per line, so a field
+    /// added is rest memory per line. A CSS line box's flag and strut
+    /// (`CssStrut`, two halves of a word) sit in what was its padding.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_layout_line_is_no_larger() {
+        assert_eq!(size_of::<cosmic_text::LayoutLine>(), 72);
+    }
     /// Where every word of a text sets one line height, its broken lines
     /// take that one without looking at their words: the size looking at
-    /// each word gives, to the bit, at every width. A text in two sizes
-    /// sets two, and its words are looked at.
+    /// each word gives, to the bit, at every width. A text in two families
+    /// (their normal lines' heights) sets two, and its words are looked at;
+    /// one in two sizes is CSS's line box, measured laid out, with no
+    /// compact (`Words::css`).
     #[test]
     fn broken_lines_take_the_one_height_their_words_set() {
         let mut fonts = FontSystem::new();
@@ -3452,15 +3471,46 @@ mod tests {
             })
             .collect();
         let text = "small words then large words then small again";
+        let mono = FontStyle {
+            family: zgx::text_layout::FontFamily::Monospace,
+            ..font.clone()
+        };
+        let sizes = cache.entry(
+            &mut fonts,
+            Source::Rich(&rich(
+                text,
+                &[
+                    (17, font.clone(), 14.),
+                    (34, font.clone(), 30.),
+                    (text.len(), font.clone(), 14.),
+                ],
+            )),
+            false,
+            Need::Measure,
+        );
+        assert!(
+            cache.entries[&sizes].compact.is_none(),
+            "two sizes: CSS's line box"
+        );
+        // Measured from its lines' bounds as laid out, at every width.
+        let line_height = cache.entries[&sizes].metrics.line_height;
+        let words = cache.entries.get_mut(&sizes).unwrap().words.as_mut();
+        let words = words.expect("measured from its words");
+        for width in [None, Some(400.), Some(150.), Some(90.), Some(30.), Some(5.)] {
+            let [bounds, laid] = words.css_sizes(width, line_height);
+            assert_eq!(bounds, laid, "at {width:?}");
+        }
         for (runs, one) in [
             (vec![(text.len(), font.clone(), 14.)], true),
             (
                 vec![
                     (17, font.clone(), 14.),
-                    (34, font.clone(), 30.),
+                    (34, mono.clone(), 14.),
                     (text.len(), font.clone(), 14.),
                 ],
-                false,
+                // (One where the system's two faces' lines are as tall.)
+                crate::text::line_pitch(&mut fonts, &font, 14.)
+                    == crate::text::line_pitch(&mut fonts, &mono, 14.),
             ),
         ] {
             let hash = cache.entry(
@@ -4879,45 +4929,62 @@ mod tests {
     }
 
     /// A streamed paragraph whose words set different line heights (runs of
-    /// 14 and 20 points in turn) measures, chunk by chunk, as afresh: each
-    /// line as tall as its tallest word, wrapped, broken between glyphs, or
-    /// on one line with no wrap width.
+    /// the sans-serif and monospace families in turn, their normal lines'
+    /// heights) measures, chunk by chunk, as afresh: each line as tall as
+    /// its tallest word, wrapped, broken between glyphs, or on one line with
+    /// no wrap width. One in runs of 14 and 20 points in turn, CSS's line
+    /// boxes (`Words::css`), measures as afresh laid out.
     #[test]
     fn a_streamed_paragraph_of_mixed_sizes_measures_as_afresh() {
-        let mut fonts = FontSystem::new();
-        let piece = "tall short averyveryverylongword then more words ";
-        let mut cache = TextCache::default();
-        let mut text = String::new();
-        let mut grown = 0;
-        for chunk in 0..40 {
-            // Appended a few bytes at a time, splitting words.
-            let at = (chunk * 9) % piece.len();
-            text.push_str(&piece[at..(at + 9).min(piece.len())]);
-            // A run a word (with its space), sized 14 and 20 in turn.
-            let mut runs = Vec::new();
-            let mut start = 0;
-            for (n, (end, _)) in text.match_indices(' ').enumerate() {
-                let size = if n % 2 == 0 { 14. } else { 20. };
-                runs.push((end + 1, FontStyle::default(), size));
-                start = end + 1;
+        let mono = FontStyle {
+            family: zgx::text_layout::FontFamily::Monospace,
+            ..FontStyle::default()
+        };
+        for sizes in [false, true] {
+            let style = |n: usize| match (sizes, n % 2) {
+                (_, 0) => (FontStyle::default(), 14.),
+                (false, _) => (mono.clone(), 14.),
+                (true, _) => (FontStyle::default(), 20.),
+            };
+            let mut fonts = FontSystem::new();
+            let piece = "tall short averyveryverylongword then more words ";
+            let mut cache = TextCache::default();
+            let mut text = String::new();
+            let mut grown = 0;
+            for chunk in 0..40 {
+                // Appended a few bytes at a time, splitting words.
+                let at = (chunk * 9) % piece.len();
+                text.push_str(&piece[at..(at + 9).min(piece.len())]);
+                // A run a word (with its space), in each style in turn.
+                let mut runs = Vec::new();
+                let mut start = 0;
+                for (n, (end, _)) in text.match_indices(' ').enumerate() {
+                    let (font, size) = style(n);
+                    runs.push((end + 1, font, size));
+                    start = end + 1;
+                }
+                if start < text.len() {
+                    let (font, size) = style(runs.len());
+                    runs.push((text.len(), font, size));
+                }
+                let rich = rich(&text, &runs);
+                words::WORK.with(|work| work.set(words::Work::default()));
+                for width in [Some(90.), Some(40.), None] {
+                    let mut fresh = TextCache::default();
+                    assert_eq!(
+                        cache.measure(&mut fonts, &rich, width),
+                        fresh.measure(&mut fonts, &rich, width),
+                        "{text:?} at {width:?}, sizes {sizes}"
+                    );
+                }
+                grown += usize::from(words::WORK.with(|work| work.get()).measured > 0);
             }
-            if start < text.len() {
-                let size = if runs.len() % 2 == 0 { 14. } else { 20. };
-                runs.push((text.len(), FontStyle::default(), size));
-            }
-            let rich = rich(&text, &runs);
-            words::WORK.with(|work| work.set(words::Work::default()));
-            for width in [Some(90.), Some(40.), None] {
-                let mut fresh = TextCache::default();
-                assert_eq!(
-                    cache.measure(&mut fonts, &rich, width),
-                    fresh.measure(&mut fonts, &rich, width),
-                    "{text:?} at {width:?}"
-                );
-            }
-            grown += usize::from(words::WORK.with(|work| work.get()).measured > 0);
+            assert!(cache.taken > 0, "grown from its words, sizes {sizes}");
+            assert_eq!(
+                grown > 0,
+                !sizes,
+                "measured from its words unless CSS's lines"
+            );
         }
-        assert!(cache.taken > 0, "grown from its words");
-        assert!(grown > 0);
     }
 }

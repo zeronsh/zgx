@@ -3520,10 +3520,26 @@ pub(crate) fn rich_buffer_unshaped(
     ellipsis: bool,
     recycled: Vec<cosmic_text::BufferLine>,
 ) -> Buffer {
-    if rich.has_box_spans() {
+    if rich.has_box_spans() || mixes_inline_boxes(rich) {
         return rich_buffer_boxed(fonts, rich, ellipsis, recycled);
     }
     rich_buffer_built::<false>(fonts, rich, ellipsis, recycled)
+}
+/// Whether `rich`'s runs differ in size or line height: each run's inline
+/// box then stands on the shared baseline with its own half-leading, and
+/// the line reaches as far above and below as any does (Blink's
+/// `LineBoxFragmentBuilder`), taller than the tallest run's line height
+/// alone (a 22 px word in 14 px text on 28 px lines: 30.84 px of Geist).
+/// Runs of one size in other families (markdown's inline code) keep the
+/// tallest line height, measured by arithmetic as before.
+pub(crate) fn mixes_inline_boxes(rich: &zgx::rich_text::RichText) -> bool {
+    let runs = rich.runs();
+    let Some(first) = runs.first() else {
+        return false;
+    };
+    runs[1..].iter().any(|run| {
+        run.font_size != first.font_size || run.font.line_height != first.font.line_height
+    })
 }
 /// `rich_buffer_unshaped` for text holding a span that is a box of its own
 /// (`RichText::has_box_spans`): out of line, as few texts do.
