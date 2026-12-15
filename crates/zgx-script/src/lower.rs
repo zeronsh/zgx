@@ -1265,7 +1265,7 @@ pub(crate) fn wrap_layer(
                     }
                 };
                 let made = std::cell::Cell::new(false);
-                let view = build_scoped_seeing(&vm, cx, &inside, WRAP_FN, &f, el, |root| {
+                let view = build_scoped_seeing(&vm, cx, &inside, WRAP_FN, &f, el, None, |root| {
                     made.set(matches!(root, mlua::Value::UserData(ud) if ud.is::<NodeUd>()));
                 });
                 // What it built reads its lowering (mount points hold it
@@ -3157,7 +3157,19 @@ pub(crate) fn build_scoped(
     f: &mlua::Function,
     args: impl mlua::IntoLuaMulti,
 ) -> View {
-    build_scoped_seeing(vm, cx, low, role, f, args, |_| {})
+    build_scoped_seeing(vm, cx, low, role, f, args, None, |_| {})
+}
+/// `build_scoped` for a row of a `ui.list`, its plainest elements built
+/// into an arena while its list's `rows` says so (`direct`).
+fn build_row(
+    vm: &Rc<Vm>,
+    cx: &mut Context,
+    low: &Rc<Lowering>,
+    rows: &crate::direct::Rows,
+    f: &mlua::Function,
+    args: impl mlua::IntoLuaMulti,
+) -> View {
+    build_scoped_seeing(vm, cx, low, LIST_ROW, f, args, Some(rows), |_| {})
 }
 
 /// A component given an `id` lays out as its root under that id: one set on
@@ -3447,6 +3459,7 @@ fn counted_filters(
     view
 }
 /// `build_scoped`, with `see` given what `f` built.
+#[allow(clippy::too_many_arguments)]
 fn build_scoped_seeing(
     vm: &Rc<Vm>,
     cx: &mut Context,
@@ -3454,6 +3467,7 @@ fn build_scoped_seeing(
     role: &'static str,
     f: &mlua::Function,
     args: impl mlua::IntoLuaMulti,
+    rows: Option<&crate::direct::Rows>,
     see: impl FnOnce(&mlua::Value),
 ) -> View {
     let scope = Rc::new(Scope {
@@ -3468,8 +3482,15 @@ fn build_scoped_seeing(
         .lua
         .app_data_ref::<crate::node::Env>()
         .map(|env| env.scope.replace(Some(scope.clone())));
+    // A list's row: its plainest elements written into an arena, built
+    // from it (`direct`). Not while scripts hook the app's elements, or the
+    // inspector wants each node's source.
+    let building = rows
+        .filter(|rows| rows.tries() && low.hooks.is_none() && !vm.locate.get())
+        .and_then(|_| crate::direct::begin());
     // As before: the role is added only once there is an error to name.
     let result = vm.call::<mlua::Value>(f, args);
+    let arena = building.map(crate::direct::Building::end);
     if let Ok(root) = &result {
         see(root);
     }
@@ -3480,7 +3501,32 @@ fn build_scoped_seeing(
         cx.retain(resource);
     }
     let mounted: Vec<mlua::Function> = scope.mounted.borrow_mut().drain(..).collect();
-    let view = built(vm, result, low, role, f);
+    let view = match arena {
+        Some(arena) => {
+            let root = match &result {
+                Ok(mlua::Value::LightUserData(p)) => crate::direct::index_of(p, &arena.borrow()),
+                _ => None,
+            };
+            let view = match root {
+                Some(Ok(at)) => {
+                    let mut view = MaybeUninit::uninit();
+                    direct_into(&arena.borrow(), at, vm, low, &mut view);
+                    // SAFETY: `direct_into` returns having written it.
+                    unsafe { view.assume_init() }
+                }
+                _ => built(vm, result, low, role, f),
+            };
+            // Whether the row was mostly made in the arena: more of its
+            // elements there (its own or ones inside a node) than as nodes.
+            rows.inspect(|rows| {
+                let arena = arena.borrow();
+                rows.built(arena.nodes.len() > arena.fell_back as usize)
+            });
+            crate::direct::recycle(arena);
+            view
+        }
+        None => built(vm, result, low, role, f),
+    };
     if mounted.is_empty() {
         return view;
     }
@@ -3774,6 +3820,12 @@ fn kind_view(
         Kind::Div => div(),
         Kind::Overlay => overlay(),
         Kind::Button => button(),
+        Kind::Direct(arena, at) => {
+            let mut view = MaybeUninit::uninit();
+            direct_into(&arena.borrow(), *at, vm, low, &mut view);
+            // SAFETY: `direct_into` returns having written it.
+            unsafe { view.assume_init() }
+        }
         Kind::Scroll {
             offset,
             horizontal,
@@ -4637,7 +4689,7 @@ fn kind_view(
                     },
                     None => props.clone(),
                 };
-                build_scoped_seeing(&vm, cx, &low, of.role(), &builder, props, |root| {
+                build_scoped_seeing(&vm, cx, &low, of.role(), &builder, props, None, |root| {
                     if let Some(given) = &given {
                         warn_replaced_id(&vm, given, site.as_deref(), root);
                     }
@@ -4762,6 +4814,94 @@ fn build(
         hooked_children(view, node, low, hooks, None);
     }
     styled(view, node, vm, low, cx, element);
+}
+
+/// Element `at` of a list row's arena (`direct`), with its children, as
+/// `lower_into` writes a node's: what `build` makes of a node with the
+/// element's kind, literal styles, interaction styles and `on_click`.
+pub(crate) fn direct_into(
+    arena: &crate::direct::Arena,
+    at: u32,
+    vm: &Rc<Vm>,
+    low: &Rc<Lowering>,
+    out: &mut MaybeUninit<View>,
+) {
+    let depth = low.depth.get();
+    low.depth.set(depth + 1);
+    zgx::deep(depth, || direct_element(arena, at, vm, low, out));
+    low.depth.set(depth);
+}
+fn direct_element(
+    arena: &crate::direct::Arena,
+    at: u32,
+    vm: &Rc<Vm>,
+    low: &Rc<Lowering>,
+    out: &mut MaybeUninit<View>,
+) {
+    use crate::direct::{BUTTON, COLUMN, DIV, EMBED, NONE, ROW};
+    let made = arena.nodes[at as usize];
+    let view = out.write(match made.kind {
+        COLUMN => column(),
+        ROW => row(),
+        DIV => div(),
+        BUTTON => button(),
+        _ => lower_text(&arena.texts[made.text as usize], vm),
+    });
+    let range = |at: u32, len: u32| at as usize..(at + len) as usize;
+    let kids = &arena.kids[range(made.kids, made.kids_len)];
+    if !kids.is_empty() {
+        // Each built into its place in the view's own children.
+        let children = view.children_mut();
+        children.reserve_exact(kids.len());
+        for &kid in kids {
+            let at = children.len();
+            let slot = &mut children.spare_capacity_mut()[0];
+            match kid & EMBED {
+                0 => direct_into(arena, kid, vm, low, slot),
+                _ => lower_into(&arena.embeds[(kid & !EMBED) as usize], low, slot),
+            }
+            // SAFETY: written just above, within the capacity.
+            unsafe { children.set_len(at + 1) };
+        }
+    }
+    apply_in(
+        view.styles_mut(),
+        &arena.props[range(made.props, made.props_len)],
+    );
+    if made.pseudo_len != 0 || made.click != NONE {
+        moved_through(view, |view| direct_rest(view, arena, made, vm, low));
+    }
+}
+/// What `styled_rest` sets on an arena element: its interaction styles and
+/// `on_click`.
+#[inline(never)]
+fn direct_rest(
+    mut view: View,
+    arena: &crate::direct::Arena,
+    made: crate::direct::Made,
+    vm: &Rc<Vm>,
+    low: &Rc<Lowering>,
+) -> View {
+    let pseudo = &arena.pseudo[made.pseudo as usize..(made.pseudo + made.pseudo_len) as usize];
+    for (pseudo, lits) in pseudo {
+        let lits = lits.clone();
+        let style = move |s: Styles| apply_all(s, &lits);
+        view = match pseudo {
+            Pseudo::Hover => view.hover(style),
+            Pseudo::Active => view.active(style),
+            Pseudo::Focus => view.focus(style),
+            _ => view.disabled_style(style),
+        };
+    }
+    if let Some(handler) = arena.clicks.get(made.click as usize) {
+        let (handler, vm, actions) = (handler.clone(), vm.clone(), low.actions.clone());
+        // Told the keys held: `{ shift, ctrl, alt, meta }` (a ⌘-click).
+        view = view.on_click_with(move |held| {
+            let keys = modifiers_table(&vm.lua, held).ok();
+            run(&handler, &vm, &actions, keys);
+        });
+    }
+    view
 }
 
 /// `window_drag` and `focus_on_press`, rare: apart from the node's common
@@ -8857,6 +8997,8 @@ fn copy_text(text: &Text) -> Text {
         Text::Computed(computed) => Text::Computed(computed.clone()),
     }
 }
+// Inlined into `kind_view` as before an arena's builder called it too.
+#[inline(always)]
 fn lower_text(text: &Text, vm: &Rc<Vm>) -> View {
     match text {
         Text::Literal(s) => zgx::compose::text_str(s.clone()),
@@ -9632,34 +9774,24 @@ fn lower_list(kind: &Kind, vm: &Rc<Vm>, low: &Rc<Lowering>, cx: &mut Option<&mut
     };
     let wrapped = row_builder(builder, vm, low);
     let builder = &wrapped;
+    let rows = Rc::new(crate::direct::Rows::default());
     // A row of a list with no `key`, keyed by its place: a `usize` the
     // list hashes inline, not a `ListKey` (a list scrolls by looking up
     // every row in view).
     let plain_row = {
-        let (builder, vm, low) = (builder.clone(), vm.clone(), low.clone());
+        let (builder, vm, low, rows) = (builder.clone(), vm.clone(), low.clone(), rows.clone());
         move |index: Signal<usize>, _: usize, cx: &mut Context| -> View {
-            build_scoped(
-                &vm,
-                cx,
-                &low,
-                LIST_ROW,
-                &builder,
-                index.with_untracked(|i| *i) + 1,
-            )
+            let index = index.with_untracked(|i| *i) + 1;
+            build_row(&vm, cx, &low, &rows, &builder, index)
         }
     };
     let row = {
         let (builder, vm, low, keyed) = (builder.clone(), vm.clone(), low.clone(), key.is_some());
+        let rows = rows.clone();
         move |index: Signal<usize>, key: ListKey, cx: &mut Context| -> View {
             if !keyed {
-                return build_scoped(
-                    &vm,
-                    cx,
-                    &low,
-                    LIST_ROW,
-                    &builder,
-                    index.with_untracked(|i| *i) + 1,
-                );
+                let index = index.with_untracked(|i| *i) + 1;
+                return build_row(&vm, cx, &low, &rows, &builder, index);
             }
             // The row's index, from 1, following its row.
             let shown = cx
@@ -9670,7 +9802,7 @@ fn lower_list(kind: &Kind, vm: &Rc<Vm>, low: &Rc<Lowering>, cx: &mut Option<&mut
                 follow.set(Value::Num((index.get() + 1) as f64));
             }));
             let state = crate::value::State(shown, None);
-            build_scoped(&vm, cx, &low, LIST_ROW, &builder, (key.value(), state))
+            build_row(&vm, cx, &low, &rows, &builder, (key.value(), state))
         }
     };
     let keyboard = *keyboard;
@@ -10023,6 +10155,7 @@ fn lower_item_list(
     let live = builder.info().num_params >= 3;
     let wrapped = row_builder(builder, vm, low);
     let builder = &wrapped;
+    let rows = Rc::new(crate::direct::Rows::default());
     let row = {
         let (items, builder, vm, low) = (items.clone(), builder.clone(), vm.clone(), low.clone());
         move |index: Signal<usize>, _: ListKey, cx: &mut Context| -> View {
@@ -10054,14 +10187,14 @@ fn lower_item_list(
             if live {
                 let value = item.with_untracked(Clone::clone);
                 let row = crate::value::State(item, None);
-                return build_scoped(&vm, cx, &low, LIST_ROW, &builder, (value, index, row));
+                return build_row(&vm, cx, &low, &rows, &builder, (value, index, row));
             }
-            let (builder, vm, low) = (builder.clone(), vm.clone(), low.clone());
+            let (builder, vm, low, rows) = (builder.clone(), vm.clone(), low.clone(), rows.clone());
             switch(
                 move || changes.get(),
                 move |_, cx| {
                     let value = item.with_untracked(Clone::clone);
-                    build_scoped(&vm, cx, &low, LIST_ROW, &builder, (value, index.clone()))
+                    build_row(&vm, cx, &low, &rows, &builder, (value, index.clone()))
                 },
             )
             .contents()

@@ -285,6 +285,33 @@ impl IntoLua for &AnyUserData {
     }
 }
 
+/// zgx patch: a userdata, or a light userdata, as a function returns one:
+/// pushed as it is, with no `Value` made, matched (`push_value`) and dropped.
+#[doc(hidden)]
+pub enum UserDataOrLight {
+    UserData(AnyUserData),
+    Light(LightUserData),
+}
+
+impl IntoLua for UserDataOrLight {
+    #[inline]
+    fn into_lua(self, _: &Lua) -> Result<Value> {
+        Ok(match self {
+            UserDataOrLight::UserData(ud) => Value::UserData(ud),
+            UserDataOrLight::Light(ud) => Value::LightUserData(ud),
+        })
+    }
+
+    #[inline]
+    unsafe fn push_into_stack(self, lua: &RawLua) -> Result<()> {
+        match self {
+            UserDataOrLight::UserData(ud) => lua.push_ref(&ud.0),
+            UserDataOrLight::Light(ud) => unsafe { ffi::lua_pushlightuserdata(lua.state(), ud.0) },
+        }
+        Ok(())
+    }
+}
+
 impl FromLua for AnyUserData {
     #[inline]
     fn from_lua(value: Value, _: &Lua) -> Result<AnyUserData> {
