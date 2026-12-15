@@ -51,6 +51,31 @@ kerning pairs and mark anchors work their deltas out again the same way.
    its count). `kerning.rs`, `layout_morx_table.rs` and `layout_kerx_table.rs`
    read them through it. Builds without `std` make them with the face, as
    before.
+8. `src/hb/face.rs`, `src/hb/glyph_metrics.rs`: what a variable instance's
+   advance rounded off its delta (HVAR's, which read-fonts rounds to a whole
+   unit, as HarfBuzz does; the phantom points'), kept on macOS in the low
+   12 bits of the glyph's `AdvanceCache` slot, in 1024ths of a unit
+   (`Shaper::zgx_advance_fraction`, hidden; zgx-harfrust 0.5.7). Core Text
+   keeps it, and Chrome shapes with Core Text's advances on macOS:
+   zgx-cosmic-text adds it there. Elsewhere a slot holds the advance alone,
+   and the advances harfrust shapes with are the same as before everywhere.
+9. `src/hb/aat/layout_trak_table.rs`: what the tracking table's (`trak`)
+   adjustment was rounded off by (SF's is 11.5 units at 25 points, added
+   as 12), kept with it (`Shaper::zgx_tracking_fraction`), and each glyph
+   it was added to marked in its position's spare byte
+   (`GlyphPosition::zgx_tracked`, hidden; zgx-harfrust 0.5.7). HarfBuzz
+   scales the interpolated value to the font's scale unrounded, which is
+   Chrome's 16.16 pixels: zgx-cosmic-text adds the fraction on macOS.
+10. `src/hb/ot/mod.rs`, `src/hb/ot/gpos/mod.rs`, `src/hb/buffer.rs`: a GPOS
+    variation delta is kept in 16.16 fixed point as read-fonts sums it
+    before rounding (`OtTables::delta_fixed`; `delta` rounds it as
+    before), and what an advance's delta was rounded off by kept in the
+    rest of its position's spare byte, in 128ths of a unit
+    (`GlyphPosition::zgx_delta_fraction`, hidden). HarfBuzz scales the
+    unrounded delta, and at Chrome's scale SF's kerning pairs, which vary
+    with its optical size, keep it (-46.36 units for "24" at 24 px), as
+    do Geist's between its masters: zgx-cosmic-text adds it. Every whole
+    unit is as before.
 
 A shaper's instance is fixed for its life, so a glyph's advance and a delta
 set's delta are too, and so is its point size: no cache changes a glyph, offset or advance.

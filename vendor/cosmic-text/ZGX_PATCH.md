@@ -560,6 +560,23 @@ half leading above floored: zgx-text's `Baselines`). A CSS line box
 baseline stays where layout put it. The flag sits in the line's padding, as
 any more would make every line larger and each copy of one longer.
 
+## A variable instance's advances, as Core Text's (zgx-cosmic-text 0.20.1)
+
+On macOS a variable instance's glyph advances keep the fraction of a unit
+their variation's delta has (`Shaper::zgx_advance_fraction`, zgx-harfrust
+0.5.7), as Core Text's do: Chrome shapes with those there, through Skia.
+HarfBuzz rounds the delta to a whole unit, so Geist at weight 300 ran 0.09
+px past Chrome over a 15 px line, at 200 0.08 px short. A tracked face's
+(`trak` without `sbix`: SF) stay whole units, as Chrome takes those from
+HarfBuzz (Blink's `harfbuzz_face.cc`), and so does every face elsewhere,
+where FreeType rounds the delta too.
+
+A tracked face's tracking keeps its fraction of a unit on macOS too
+(`Shaper::zgx_tracking_fraction`, on each glyph harfrust tracked:
+`GlyphPosition::zgx_tracked`): HarfBuzz scales the table's interpolated
+value to Chrome's font scale, 16.16 pixels, unrounded in font units. SF's
+is whole at every size to 24 px, 11.5 units at 25, 22.5 at 27.
+
 ## The platform's fallback, tracked
 
 `FontSystem::set_platform_fallback` installs a platform's own choice of face

@@ -11,18 +11,27 @@ use crate::hb::{
 };
 
 /// zgx: the tracking `apply` adds, horizontal and vertical, at `points_per_em`
-/// (12 where none is given, as CoreText takes): made once, at build.
-pub(crate) fn tracking(aat_tables: &AatTables, points_per_em: Option<f32>) -> (i32, i32) {
+/// (12 where none is given, as CoreText takes): made once, at build. And
+/// what the horizontal one was rounded off by, in font units (-0.5 to 0.5):
+/// HarfBuzz scales the table's interpolated value to the font's scale,
+/// unrounded in font units (`Shaper::zgx_tracking_fraction`).
+pub(crate) fn tracking(aat_tables: &AatTables, points_per_em: Option<f32>) -> ((i32, i32), f32) {
     let Some(trak) = aat_tables.trak.as_ref() else {
-        return (0, 0);
+        return ((0, 0), 0.0);
     };
     let mut ptem = points_per_em.unwrap_or(0.0);
     if ptem <= 0.0 {
         ptem = 12.0; // CoreText fallback
     }
+    let horizontal = trak
+        .horiz()
+        .transpose()
+        .ok()
+        .flatten()
+        .map_or(0.0, |t| t.get_tracking(trak.offset_data(), ptem, 0.0));
     (
-        trak.get_h_tracking(ptem, 0.0),
-        trak.get_v_tracking(ptem, 0.0),
+        (horizontal.round() as i32, trak.get_v_tracking(ptem, 0.0)),
+        horizontal - horizontal.round(),
     )
 }
 
@@ -42,6 +51,7 @@ pub fn apply(_plan: &hb_ot_shape_plan_t, face: &hb_font_t, buffer: &mut hb_buffe
     foreach_grapheme!(buffer, start, end, {
         if buffer.direction.is_horizontal() {
             buffer.pos[start].x_advance += advance_to_add;
+            buffer.pos[start].zgx_set_tracked();
         } else {
             buffer.pos[start].y_advance += advance_to_add;
         }
@@ -51,17 +61,10 @@ pub fn apply(_plan: &hb_ot_shape_plan_t, face: &hb_font_t, buffer: &mut hb_buffe
 }
 
 trait TrakExt {
-    fn get_h_tracking(&self, ptem: f32, track: f32) -> i32;
     fn get_v_tracking(&self, ptem: f32, track: f32) -> i32;
 }
 
 impl TrakExt for read_fonts::tables::trak::Trak<'_> {
-    fn get_h_tracking(&self, ptem: f32, track: f32) -> i32 {
-        self.horiz().transpose().ok().flatten().map_or(0, |t| {
-            t.get_tracking(self.offset_data(), ptem, track).round() as i32
-        })
-    }
-
     fn get_v_tracking(&self, ptem: f32, track: f32) -> i32 {
         self.vert().transpose().ok().flatten().map_or(0, |t| {
             t.get_tracking(self.offset_data(), ptem, track).round() as i32

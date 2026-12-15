@@ -5232,6 +5232,187 @@ mod wash_tests {
 }
 
 #[cfg(test)]
+mod variable_advance_tests {
+    use super::*;
+    use zgx::text_layout::{FontFamily, FontStyle};
+
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+
+    /// On macOS a variable instance's advances keep their variation's
+    /// fraction of a unit, as Core Text's do (Chrome's there;
+    /// `CTFontGetAdvancesForGlyphs` at 1000 px): Geist's W, 914 units at
+    /// weight 100 and 945 at 400, is 924.3346 at 200 and 934.6673 at 300.
+    /// Rounded to whole units, as HarfBuzz takes the delta, a line of Geist
+    /// 300 at 15 px ran 0.07 px past Chrome's. Elsewhere they're rounded,
+    /// as FreeType's are (Chrome's on Linux).
+    #[test]
+    fn a_variable_instances_advances_keep_their_fraction() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        for (text, weight, advance) in [
+            ("W", 100, 914.),
+            ("W", 200, 924.3346),
+            ("W", 300, 934.6673),
+            ("W", 400, 945.),
+            ("e", 200, 553.6671),
+            ("e", 300, 557.3336),
+            ("e", 500, 575.8009),
+            ("e", 600, 590.6018),
+        ] {
+            let style = FontStyle {
+                family: FontFamily::Named("Geist".into()),
+                weight,
+                ..Default::default()
+            };
+            let shaped = ShapedText::with_font(&mut fonts, text, 1000., None, &style);
+            let run = shaped.buffer.layout_runs().next().expect("a line");
+            let width = run.glyphs[0].w;
+            let advance = if cfg!(target_os = "macos") {
+                advance
+            } else {
+                f32::round(advance)
+            };
+            assert!(
+                (width - advance).abs() < 0.01,
+                "{text} of Geist {weight} at 1000 px: {width}, Core Text's {advance}"
+            );
+        }
+    }
+
+    /// A tracked face's (`trak`: SF, system-ui) are rounded on macOS too:
+    /// Chrome takes them from HarfBuzz there, not Core Text. SF's W is
+    /// 1860.9243 units at weight 300 in Core Text, 1861 in Chrome.
+    #[test]
+    fn a_tracked_variable_instances_advances_are_whole_units() {
+        let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") else {
+            return;
+        };
+        let mut fonts = FontSystem::new();
+        let data = crate::text::FontData::new(bytes).unwrap();
+        let family = data.families()[0].clone();
+        data.install(&mut fonts);
+        for weight in [300, 500, 600] {
+            let style = FontStyle {
+                family: FontFamily::Named(family.clone().into()),
+                weight,
+                ..Default::default()
+            };
+            let shaped = ShapedText::with_font(&mut fonts, "W", 1000., None, &style);
+            let run = shaped.buffer.layout_runs().next().expect("a line");
+            let units = run.glyphs[0].w * 2048. / 1000.;
+            assert!(
+                (units - units.round()).abs() < 0.01,
+                "W of SF {weight}: {units} units"
+            );
+        }
+    }
+
+    /// A tracked face's tracking keeps its fraction of a unit on macOS, as
+    /// HarfBuzz gives it at Chrome's font scale: SF's tracking table holds
+    /// 6 units at 24 points and 28 at 28, so 11.5 at 25, which was rounded
+    /// to 12. Its advances are whole units but for that half.
+    #[test]
+    fn a_tracked_faces_tracking_keeps_its_fraction() {
+        let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") else {
+            return;
+        };
+        let mut fonts = FontSystem::new();
+        let data = crate::text::FontData::new(bytes).unwrap();
+        let family = data.families()[0].clone();
+        data.install(&mut fonts);
+        let style = FontStyle {
+            family: FontFamily::Named(family.into()),
+            ..Default::default()
+        };
+        for (size, half) in [(24., false), (25., true), (26., false), (27., true)] {
+            let shaped = ShapedText::with_font(&mut fonts, "W", size, None, &style);
+            let run = shaped.buffer.layout_runs().next().expect("a line");
+            let units = run.glyphs[0].w * 2048. / size;
+            let fraction = (units - units.floor() - 0.5).abs() < 0.01;
+            assert_eq!(
+                fraction,
+                half && cfg!(target_os = "macos"),
+                "W of SF at {size} px: {units} units"
+            );
+        }
+    }
+
+    /// A variable instance's kerning keeps its fraction of a unit, as
+    /// HarfBuzz gives it at Chrome's font scale (16.16 pixels): SF's pairs
+    /// vary with its optical size, 17 to 28 px, so "2" kerns into "4" by
+    /// -46.3633 units at 24 px, rounded to -46, and the glyphs after it sat
+    /// up to 0.02 px right of Chrome's, a stem a quarter pixel over. Below
+    /// 17 px its optical size is the axis' end, its pairs whole units.
+    #[test]
+    fn a_variable_instances_kerning_keeps_its_fraction() {
+        let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") else {
+            return;
+        };
+        let mut fonts = FontSystem::new();
+        let data = crate::text::FontData::new(bytes).unwrap();
+        let family = data.families()[0].clone();
+        data.install(&mut fonts);
+        let style = FontStyle {
+            family: FontFamily::Named(family.into()),
+            ..Default::default()
+        };
+        // HarfBuzz 14.5's at size x 65536, in units.
+        for (text, size, advance) in [
+            ("24", 24., 1132.6367),
+            ("px", 18., 1143.0903),
+            ("px", 20., 1119.2734),
+            ("px", 16., 1160.),
+        ] {
+            let shaped = ShapedText::with_font(&mut fonts, text, size, None, &style);
+            let run = shaped.buffer.layout_runs().next().expect("a line");
+            let units = run.glyphs[0].w * 2048. / size;
+            assert!(
+                (units - advance).abs() < 0.01,
+                "{text} of SF at {size} px: {units} units, HarfBuzz's {advance}"
+            );
+        }
+    }
+
+    /// Geist's kerning between its masters keeps its fraction too, on every
+    /// platform, as Chrome's HarfBuzz gives it on each: "AV" at weight 300
+    /// kerns by -100.667 units, rounded to -101 (HarfBuzz 14.5's at 1000 px
+    /// x 65536, its advance with the pair less its advance alone).
+    #[test]
+    fn a_variable_instances_kerning_keeps_its_fraction_everywhere() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        for (pair, weight, kern) in [
+            ("AV", 300, -100.667),
+            ("AT", 300, -96.6663),
+            ("LT", 200, -153.3337),
+            ("AV", 600, -111.6003),
+            ("Va", 600, -55.0006),
+        ] {
+            let style = FontStyle {
+                family: FontFamily::Named("Geist".into()),
+                weight,
+                ..Default::default()
+            };
+            let mut advance = |text| {
+                let shaped = ShapedText::with_font(&mut fonts, text, 1000., None, &style);
+                let run = shaped.buffer.layout_runs().next().expect("a line");
+                run.glyphs[0].w
+            };
+            let kerned = advance(pair) - advance(&pair[..1]);
+            assert!(
+                (kerned - kern).abs() < 0.01,
+                "{pair} of Geist {weight}: kerned by {kerned} units, HarfBuzz's {kern}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod line_pitch_tests {
     use super::*;
     use zgx::text_layout::{FontFamily, FontStyle, LineHeight};

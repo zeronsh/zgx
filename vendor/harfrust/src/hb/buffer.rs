@@ -152,6 +152,50 @@ impl GlyphPosition {
         let v: &mut [u8; 4] = bytemuck::cast_mut(&mut self.var);
         v[2] = n;
     }
+
+    /// zgx: whether the tracking table's (`trak`) adjustment was added to
+    /// this glyph's advance (the first glyph of each grapheme, horizontal
+    /// text): its fraction of a unit (`Shaper::zgx_tracking_fraction`)
+    /// belongs to it too. Bit 0 of `var`'s last byte, which GPOS leaves
+    /// (its attachment is the first three); the rest is `zgx_delta_fraction`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn zgx_tracked(&self) -> bool {
+        let v: &[u8; 4] = bytemuck::cast_ref(&self.var);
+        v[3] & 1 != 0
+    }
+
+    #[inline]
+    pub(crate) fn zgx_set_tracked(&mut self) {
+        let v: &mut [u8; 4] = bytemuck::cast_mut(&mut self.var);
+        v[3] |= 1;
+    }
+
+    /// zgx: the fraction of a unit (-0.5 to 0.5, in 128ths) the variation
+    /// deltas of GPOS values added to this glyph's advance were rounded
+    /// off by (`OtTables::delta_fixed`): kept where HarfBuzz is at Chrome's
+    /// font scale, as a kerning pair of a variable instance (SF's at 18 px
+    /// and up, Geist's between its masters) is. 0 for a glyph no delta moved.
+    #[doc(hidden)]
+    #[inline]
+    pub fn zgx_delta_fraction(&self) -> f32 {
+        let v: &[u8; 4] = bytemuck::cast_ref(&self.var);
+        f32::from((v[3] as i8) >> 1) / 128.0
+    }
+
+    /// zgx: `fixed` (16.16 units) rounded to the whole units to add to the
+    /// advance, as HarfBuzz rounds a delta at a font's units, its fraction
+    /// added to `zgx_delta_fraction` (within half a unit either way).
+    #[inline]
+    pub(crate) fn zgx_add_delta(&mut self, fixed: i32) -> i32 {
+        let whole = ((i64::from(fixed) + 0x8000) >> 16) as i32;
+        let fraction = (fixed.wrapping_sub(whole.wrapping_shl(16)) + 256) >> 9;
+        let v: &mut [u8; 4] = bytemuck::cast_mut(&mut self.var);
+        let kept = i32::from((v[3] as i8) >> 1);
+        let fraction = (kept + fraction).clamp(-64, 63);
+        v[3] = ((fraction as i8 as u8) << 1) | (v[3] & 1);
+        whole
+    }
 }
 
 /// A glyph info.

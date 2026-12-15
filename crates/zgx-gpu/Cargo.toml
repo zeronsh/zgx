@@ -131,7 +131,7 @@ bincode = "1.3.3"
 # Tests encode JPEGs, and check ours against `image`'s decode of them.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 # Shaping with and without its kept advances (tests/variable_advances.rs).
-harfrust = { package = "zgx-harfrust", version = "0.5.6", path = "../../vendor/harfrust" }
+harfrust = { package = "zgx-harfrust", version = "0.5.7", path = "../../vendor/harfrust" }
 # wgpu's own counts of what it holds (textures, samplers, bind groups), for
 # tests that what a frame no longer shows is given back.
 wgpu = { version = "29.0.4", default-features = false, features = ["counters"] }
