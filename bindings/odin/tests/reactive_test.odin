@@ -197,6 +197,15 @@ a_peek_reads_without_following_and_text_states_read_in_part :: proc(t: ^testing.
 	testing.expect_value(t, len(found), 2)
 	testing.expect(t, len(found) == 2 && found[0] == ui.Match{0, 5} && found[1] == ui.Match{6, 11})
 	testing.expect(t, more)
+	// Counted as found, with no list made.
+	n, over := ui.count_matches(draft, "hello")
+	testing.expect(t, n == 1 && !over)
+	n, over = ui.count_matches(draft, "hello", match_case = false)
+	testing.expect(t, n == 3 && !over)
+	n, over = ui.count_matches(draft, "hello", match_case = false, limit = 2)
+	testing.expect(t, n == 2 && over)
+	n, over = ui.count_matches(draft, "")
+	testing.expect(t, n == 0 && !over)
 }
 
 // The input the test below selects in: this test's alone.

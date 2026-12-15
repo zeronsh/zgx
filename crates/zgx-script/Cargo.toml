@@ -154,6 +154,10 @@ doc = false
 # examples share one output directory, and Windows cannot link two
 # executables (and their .pdb) to one path at once.
 [[example]]
+name = "code_twin_bench"
+required-features = ["native"]
+
+[[example]]
 name = "script_layout_bench"
 path = "examples/layout_bench.rs"
 

@@ -200,3 +200,36 @@ fn an_editors_scrollbar_is_an_overlay_where_scrollbars_are() {
         "shown as the user scrolls: {shown:?} {alpha}"
     );
 }
+
+#[test]
+fn a_text_area_says_how_far_it_is_scrolled_as_scroll_views_do() {
+    // `NodeHandle::scroll_extent` (`el:scroll_info()`, Odin's `scroll_info`),
+    // with no scrollbar: the editor's own scroll, down its text.
+    let mut ui = Ui::new(500., 400.);
+    let handle: std::rc::Rc<std::cell::RefCell<Option<zgx::compose::NodeHandle>>> =
+        Default::default();
+    let kept = handle.clone();
+    let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    let value = ui.signal(text);
+    ui.mount(
+        text_area("Notes", value)
+            .w(200.)
+            .h(120.)
+            .text_size(10.)
+            .line_height(20.)
+            .on_mount(move |h| *kept.borrow_mut() = Some(h)),
+    );
+    ui.prepare_frame();
+    let handle = handle.borrow().clone().unwrap();
+    let (offset, range) = handle.scroll_extent().expect("a text area's scroll");
+    assert_eq!(offset, 0.);
+    assert!(range > 1000., "100 lines of 20 points in 120: {range}");
+    wheel(&mut ui, 300.);
+    assert_eq!(handle.scroll_extent(), Some((300., range)));
+    wheel(&mut ui, 1e5);
+    assert_eq!(
+        handle.scroll_extent(),
+        Some((range, range)),
+        "as far as it goes"
+    );
+}

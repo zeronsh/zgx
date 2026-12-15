@@ -265,6 +265,7 @@ foreign lib {
 	zgx_headless_click_row :: proc(headless: Raw_Headless, list: [^]u8, len: uint, n: u32) -> bool ---
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_wheel_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, dx, dy: f32) -> bool ---
+	zgx_headless_wheel_target :: proc(headless: Raw_Headless, target: [^]u8, len: uint, dx, dy: f32) -> bool ---
 	zgx_headless_drag_text :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, to: [^]u8, to_len: uint) -> bool ---
 	zgx_headless_drag_out :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, x, y: f32) -> bool ---
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
@@ -349,6 +350,7 @@ foreign lib {
 	zgx_state_str_peek :: proc(state: rawptr, out: [^]u8, cap: uint) -> uint ---
 	zgx_state_str_sub :: proc(state: rawptr, from, to: uint, out: [^]u8, cap: uint) -> uint ---
 	zgx_state_str_find :: proc(state: rawptr, query: [^]u8, len: uint, match_case: bool, limit: uint, out: [^]u64, cap: uint, more: ^bool) -> uint ---
+	zgx_state_str_count :: proc(state: rawptr, query: [^]u8, len: uint, match_case: bool, limit: uint, more: ^bool) -> uint ---
 	zgx_list_push :: proc(list: rawptr, word: u64) ---
 	zgx_list_insert :: proc(list: rawptr, index: u64, word: u64) ---
 	zgx_list_remove :: proc(list: rawptr, index: u64, out: ^u64) -> bool ---

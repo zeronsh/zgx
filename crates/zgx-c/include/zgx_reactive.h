@@ -69,7 +69,7 @@ bool zgx_ref_select_all_text(const void *r);
 bool zgx_ref_copy(const void *r, bool cut, void (*f)(void *data, void *user, const uint8_t *at, size_t len),
                   void *data, void *user);
 size_t zgx_ref_range_boxes(const void *r, uint64_t start, uint64_t end, bool bytes, float *out, size_t cap);
-/* A scroll view's or list's offset and range along its axis, in points. */
+/* A scroll view's, list's or text area's offset and range along its axis, in points. */
 bool zgx_ref_scroll_info(const void *r, float *out);
 /* An input's text measured at `width` points. */
 typedef struct zgx_text_metrics {
@@ -97,6 +97,10 @@ size_t zgx_state_str_sub(const void *state, size_t from, size_t to, uint8_t *out
  * case folded unless `match_case`); how many returned, `more` whether there
  * were more than `limit`. Followed as zgx_state_str_get is. */
 size_t zgx_state_str_find(const void *state, const uint8_t *query, size_t len, bool match_case, size_t limit, uint64_t *out, size_t cap, bool *more);
+/* How many times `query` is in a text state's text, as zgx_state_str_find
+ * finds them (at most `limit`), with no list of them made; `more` whether
+ * there were more than `limit`. Followed as zgx_state_str_get is. */
+size_t zgx_state_str_count(const void *state, const uint8_t *query, size_t len, bool match_case, size_t limit, bool *more);
 
 /* How smoothly the interface's frames came (ui.frames), lent for the call:
  * each frame's time from the start in ms; duration_ms to the second frame,

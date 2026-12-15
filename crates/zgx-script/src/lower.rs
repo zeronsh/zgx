@@ -8154,16 +8154,10 @@ fn code_editor(
                 color(&colors.0, zgx::theme::tok::SELECTION),
                 color(&colors.1, zgx::theme::tok::WARNING),
             );
-            let (found, _) = text.with(|value| {
-                crate::value::find_all(
-                    &crate::value::string_pieces(value),
-                    query.as_bytes(),
-                    case,
-                    limit,
-                )
-            });
-            found
-                .into_iter()
+            // Kept: the find bar's count (`state:count`) of the same
+            // search, and a query typed and taken back, read nothing again.
+            let found = crate::value::find_kept(&text, query.as_bytes(), case, limit);
+            (found.0.iter().copied())
                 .enumerate()
                 .map(|(i, (from, to))| (from..to, if i + 1 == current { strong } else { marked }))
                 .collect()

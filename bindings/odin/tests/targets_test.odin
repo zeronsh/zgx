@@ -2,6 +2,7 @@
 package zgx_test
 
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -73,4 +74,30 @@ an_id_written_of_a_prefix_and_a_number_finds_its_element :: proc(t: ^testing.T) 
 	testing.expect(t, ui.click_target(h, "n0"))
 	testing.expect(t, !ui.click_target(h, "message-4"))
 	testing.expect_value(t, fmt.tprint(numbered[:]), `["42", "-7", "0"]`)
+}
+
+// The text area the test below wheels: this test's alone.
+wheeled_ref: ui.Ref
+
+@(test)
+the_wheel_turns_over_a_target_with_no_one_text :: proc(t: ^testing.T) {
+	h := ui.headless(ids = true)
+	defer ui.destroy(h)
+	wheeled_ref = ui.ref()
+	defer ui.release_ref(wheeled_ref)
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 200 {fmt.sbprintf(&b, "line %d\n", i)}
+	ui.mount(h, ui.column({
+		ui.textarea({ui.id("notes"), ui.ref(wheeled_ref), ui.value(ui.state(strings.to_string(b))), ui.h(200), ui.w(300)}),
+	}))
+	ui.wait(h, 16)
+	info, ok := ui.scroll_info(wheeled_ref)
+	testing.expect(t, ok && info.at_start && info.range > 1000, "a text area says how far it scrolls")
+	testing.expect(t, ui.wheel_target(h, "notes", 0, 300))
+	info, ok = ui.scroll_info(wheeled_ref)
+	testing.expect(t, ok && info.offset == 300, fmt.tprint(info))
+	testing.expect(t, ui.wheel_target(h, "notes", 0, -1000))
+	info, _ = ui.scroll_info(wheeled_ref)
+	testing.expect(t, info.at_start, "and back")
+	testing.expect(t, !ui.wheel_target(h, "nothing", 0, 300))
 }

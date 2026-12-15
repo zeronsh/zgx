@@ -546,7 +546,7 @@ edit :: proc(r: Ref, e: Edit, extend := false) -> bool {return zgx_ref_edit(rawp
 set_history_limits :: proc(r: Ref, entries, bytes: int) -> bool {
 	return zgx_ref_history_limits(rawptr(r), u64(max(entries, 0)), u64(max(bytes, 0)))
 }
-// How far a scroll view or list is scrolled along its axis and how far it
+// How far a scroll view, list or text area is scrolled along its axis and how far it
 // can go, in points; `at_start`, `at_end` within half a point of either.
 // Not ok for other elements.
 Scroll_Info :: struct {
@@ -820,6 +820,16 @@ find :: proc(s: Str, query: string, match_case := true, limit := -1, allocator :
 	}
 	found = make([]Match, len(words), allocator)
 	for w, i in words {found[i] = {int(w[0]), int(w[1])}}
+	return
+}
+// How many times `query` is in a text state's text, as `find` finds them
+// (at most `limit`), with none copied out: a find bar's "12 matches"
+// (Luau's `state:count`). The search is kept as `find`'s: an editor's
+// marks of the same query (`find_matches`) read nothing again. Followed as
+// `get` is.
+count_matches :: proc(s: Str, query: string, match_case := true, limit := -1) -> (n: int, more: bool) {
+	cap := uint(limit) if limit >= 0 else max(uint)
+	n = int(zgx_state_str_count(rawptr(s), raw_data(query), uint(len(query)), match_case, cap, &more))
 	return
 }
 

@@ -642,8 +642,9 @@ pub unsafe extern "C" fn zgx_state_str_sub(
 /// words into `out` while there is room (`cap` matches), at most `limit`
 /// (ASCII letters' case folded unless `match_case`). Returns how many
 /// there are up to `limit` (more than `cap`: call again with room), and
-/// `more` whether there were more than `limit`. Followed as
-/// `zgx_state_str_get` is.
+/// `more` whether there were more than `limit`. Kept: the same search of
+/// the same text again (a letter typed and taken back, an editor's marks of
+/// the query) reads nothing again. Followed as `zgx_state_str_get` is.
 ///
 /// # Safety
 /// As `zgx_state_str_get`; `query` is `len` bytes; `out` has room for
@@ -665,10 +666,14 @@ pub unsafe extern "C" fn zgx_state_str_find(
         // SAFETY: the caller's.
         unsafe { std::slice::from_raw_parts(query, len) }
     };
-    // SAFETY: the caller's.
-    let (found, past) = unsafe { crate::lent::<String>(state) }.with(|text| {
-        zgx_script::native::areas::reactive::find_text(text, needle, match_case, limit)
-    });
+    let kept = zgx_script::native::areas::reactive::find_text(
+        // SAFETY: the caller's.
+        &*unsafe { crate::lent::<String>(state) },
+        needle,
+        match_case,
+        limit,
+    );
+    let (found, past) = (&kept.0, kept.1);
     for (i, &(from, to)) in found.iter().take(cap).enumerate() {
         // SAFETY: the caller's: room for `cap` pairs.
         unsafe {
@@ -681,6 +686,43 @@ pub unsafe extern "C" fn zgx_state_str_find(
         unsafe { *more = past };
     }
     found.len()
+}
+
+/// How many times `query` (`len` bytes) is in a text state's text, as
+/// `zgx_state_str_find` finds them (at most `limit`), with none copied out;
+/// `more` whether there were more than `limit`. The search is kept as
+/// `zgx_state_str_find`'s (an editor's marks of the same query read nothing
+/// again). Followed as `zgx_state_str_get` is.
+///
+/// # Safety
+/// As `zgx_state_str_find`'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_state_str_count(
+    state: *const c_void,
+    query: *const u8,
+    len: usize,
+    match_case: bool,
+    limit: usize,
+    more: *mut bool,
+) -> usize {
+    let needle = if query.is_null() || len == 0 {
+        &[][..]
+    } else {
+        // SAFETY: the caller's.
+        unsafe { std::slice::from_raw_parts(query, len) }
+    };
+    let kept = zgx_script::native::areas::reactive::find_text(
+        // SAFETY: the caller's.
+        &*unsafe { crate::lent::<String>(state) },
+        needle,
+        match_case,
+        limit,
+    );
+    if !more.is_null() {
+        // SAFETY: the caller's.
+        unsafe { *more = kept.1 };
+    }
+    kept.0.len()
 }
 
 // What a ref's first element is beyond its box: an input's selection and
@@ -893,8 +935,8 @@ pub unsafe extern "C" fn zgx_ref_range_boxes(
     boxes.len()
 }
 
-/// How far a scroll view or list is scrolled along its axis and how far
-/// it can go, in points, written to `out`. False for other elements.
+/// How far a scroll view, list or text area is scrolled along its axis and
+/// how far it can go, in points, written to `out`. False for other elements.
 ///
 /// # Safety
 /// `r` is a live ref; `out` has room for two floats.
