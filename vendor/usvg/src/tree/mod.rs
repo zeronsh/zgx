@@ -1358,6 +1358,25 @@ pub struct Path {
     pub(crate) data: Arc<tiny_skia_path::Path>,
     pub(crate) abs_transform: Transform,
     pub(crate) bounding_boxes: OnceLock<Box<PathBoundingBoxes>>,
+    pub(crate) outline: Outline,
+}
+
+/// zgx: the shape a path's element draws, which a browser gives its
+/// rasterizer as that shape (Blink draws a `circle` as an oval, a `rect` with
+/// rounded corners as a rounded rect) where a `path` of the same outline is a
+/// path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[doc(hidden)]
+pub enum Outline {
+    /// A `path`, `line`, `polyline` or `polygon`, or a path made otherwise.
+    #[default]
+    Path,
+    /// A `rect` without rounded corners.
+    Rect,
+    /// A `rect` with rounded corners.
+    RoundedRect,
+    /// A `circle` or an `ellipse`.
+    Ellipse,
 }
 
 // Boxed, because most nodes never have their bounding boxes requested.
@@ -1403,7 +1422,14 @@ impl Path {
             data,
             abs_transform,
             bounding_boxes: OnceLock::new(),
+            outline: Outline::Path,
         }
+    }
+
+    /// zgx: the shape its element draws.
+    #[doc(hidden)]
+    pub fn outline(&self) -> Outline {
+        self.outline
     }
 
     /// Element's ID.
