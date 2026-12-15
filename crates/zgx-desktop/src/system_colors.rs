@@ -801,6 +801,87 @@ fn macos_caret_blink() -> Option<zgx::caret_blink::CaretBlink> {
     })
 }
 
+/// Windows' settings as WinUI's apps follow them, by `UISettings`' events:
+/// Text size (`TextScaleFactorChanged`) and "Always show scrollbars"
+/// (`AutoHideScrollBarsChanged`), for which no `WM_SETTINGCHANGE` is
+/// documented, and with them the accent, transparency and animation
+/// effects. Each calls `changed` on a thread of the system's; the host
+/// reads every setting again then (`sync`). Until dropped.
+#[cfg(windows)]
+pub(crate) struct Watcher {
+    settings: windows::UI::ViewManagement::UISettings,
+    tokens: Vec<(Removal, i64)>,
+}
+#[cfg(windows)]
+type Removal = fn(&windows::UI::ViewManagement::UISettings, i64) -> windows::core::Result<()>;
+#[cfg(windows)]
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        for (remove, token) in self.tokens.drain(..) {
+            let _ = remove(&self.settings, token);
+        }
+    }
+}
+
+/// Start following `UISettings`' events (`Watcher`); None where Windows
+/// has no `UISettings`.
+#[cfg(windows)]
+pub(crate) fn watch(changed: impl Fn() + Send + Sync + 'static) -> Option<Watcher> {
+    use windows::{
+        Foundation::TypedEventHandler,
+        UI::ViewManagement::{
+            UISettings, UISettingsAnimationsEnabledChangedEventArgs,
+            UISettingsAutoHideScrollBarsChangedEventArgs,
+        },
+        core::{IInspectable, RuntimeType},
+    };
+    type Changed = std::sync::Arc<dyn Fn() + Send + Sync>;
+    fn on<T: RuntimeType + 'static>(changed: &Changed) -> TypedEventHandler<UISettings, T> {
+        let changed = changed.clone();
+        TypedEventHandler::new(move |_, _| {
+            changed();
+            Ok(())
+        })
+    }
+    let settings = UISettings::new().ok()?;
+    let changed: Changed = std::sync::Arc::new(changed);
+    // Each where this Windows has it: scrollbars' from 10 2004, animations'
+    // from 11.
+    let tokens: Vec<(Removal, i64)> = [
+        settings
+            .TextScaleFactorChanged(&on::<IInspectable>(&changed))
+            .map(|token| (UISettings::RemoveTextScaleFactorChanged as Removal, token)),
+        settings
+            .ColorValuesChanged(&on::<IInspectable>(&changed))
+            .map(|token| (UISettings::RemoveColorValuesChanged as Removal, token)),
+        settings
+            .AdvancedEffectsEnabledChanged(&on::<IInspectable>(&changed))
+            .map(|token| {
+                (
+                    UISettings::RemoveAdvancedEffectsEnabledChanged as Removal,
+                    token,
+                )
+            }),
+        settings
+            .AutoHideScrollBarsChanged(&on::<UISettingsAutoHideScrollBarsChangedEventArgs>(
+                &changed,
+            ))
+            .map(|token| {
+                (
+                    UISettings::RemoveAutoHideScrollBarsChanged as Removal,
+                    token,
+                )
+            }),
+        settings
+            .AnimationsEnabledChanged(&on::<UISettingsAnimationsEnabledChangedEventArgs>(&changed))
+            .map(|token| (UISettings::RemoveAnimationsEnabledChanged as Removal, token)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!tokens.is_empty()).then_some(Watcher { settings, tokens })
+}
+
 /// Windows' "Text size" (Settings, Accessibility): 1 to 2.25, scaling text
 /// alone, as WinUI's text follows it.
 #[cfg(windows)]

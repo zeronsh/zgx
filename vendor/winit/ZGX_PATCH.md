@@ -111,6 +111,21 @@ heard `ThemeChanged`, so its content kept its mode too.
    `scripts/windows_settings_smoke.py --both`: switched both ways while
    the window runs, its title bar and its content follow within a second.
 
+Under a contrast theme winit said light whatever the theme, Night sky's
+black window included, where Chrome takes `prefers-color-scheme` from the
+theme's window colour; and it asked for high contrast with a structure of
+no size.
+
+10. Under a contrast theme `should_use_dark_mode` is the theme's own: dark
+    where its window colour (`COLOR_WINDOW`) has a relative luminance under
+    0.33, as Chrome's `NativeThemeWin::CalculatePreferredColorScheme`
+    decides (`dark_mode::is_dark_window`); `SPI_GETHIGHCONTRAST` is given
+    `HIGHCONTRASTA`'s size (`src/platform_impl/windows/dark_mode.rs`).
+    Switched on or off, `WM_SETTINGCHANGE` reads it again as before.
+    Checked by `dark_mode::tests::a_contrast_theme_is_dark_by_its_window_colour`
+    and `a_contrast_theme_switched_on_is_dark_by_its_window` (CI's
+    windows job).
+
 ## Windows: `WindowEvent::Occluded`
 
 Windows has no event for a window being covered, and winit sent none, so a
@@ -317,6 +332,47 @@ password sends both. zgx-desktop sets it for an editor's `spellcheck` or
 `autocorrect`; `scripts/wayland_ime_smoke.py --content-hints` reads the
 hints sent.
 
+## macOS: an input method reads the field's text
+
+The view answers an input method from the focused field's text as
+NSTextView does, through `SelectionServices` (each defaulting to none,
+winit's answers then), in UTF-16 units of the committed text with any
+composition in place of the selection:
+
+- `selectedRange` the selection, the caret in the composition while there
+  is one (`input_ranges`; winit answered `{NSNotFound, 0}`), and
+  `markedRange` where the composition is in the text (winit: from 0);
+- `attributedSubstringForProposedRange:actualRange:` the text of the range,
+  cut to the text (`input_text`; winit: nil);
+- `firstRectForCharacterRange:actualRange:` where the range shows
+  (`input_area`), the range as the actual one; with no answer the IME
+  cursor area, as before. Kotoeri asks for the clause it converts, which
+  stays put as more is typed: answered with the IME area, which follows the
+  caret, its predictions moved a character a key;
+- `insertText:replacementRange:` with nothing composed and a replacement
+  range puts the text there (`replace_input_range`, Pinyin's "." after a
+  digit turned to "。"), a commit: the key types nothing of its own;
+- `setMarkedText:selectedRange:replacementRange:` with nothing composed and
+  a replacement range selects it first (`select_input_range`), the
+  composition then in its place (reconversion).
+
+Answered nothing (`{NSNotFound, 0}`, nil), Pinyin asked where its
+characters were at a composition's first key only, and its candidates
+stayed there (`view.rs`, `platform/macos.rs`).
+
+## macOS: where an input method asks, logged
+
+With `ZGX_PRESENT_LOG` set, `firstRectForCharacterRange:actualRange:`
+writes the range asked and the rect it answers (Cocoa's screen points) to
+stderr, a line each, as the IME survey's AppKit reference writes
+NSTextView's (`scripts/macos_ime_survey.py`): which places Japanese and
+Pinyin ask for, and zgx's answer beside AppKit's (`view.rs`).
+`setMarkedText:`, `unmarkText` and `insertText:` write what the input
+method sent (`IMECALL` lines), and whether a commit had marked text to
+replace; the client's answers (`selectedRange`, `markedRange`,
+`attributedSubstringForProposedRange:`, `characterIndexForPoint:`,
+`validAttributesForMarkedText`) write `CLIENT` lines.
+
 ## macOS: a trackpad's swipe between pages
 
 Safari, Finder and Xcode go back and forward on a trackpad's swipe between
@@ -429,8 +485,24 @@ the window under the pointer) Shift with the wheel read as no Shift, and zgx
 scrolled down where browsers scroll across. Moves, buttons and both wheels now
 take Shift and Control from `wParam` (`update_mouse_modifiers` in
 `platform_impl/windows/event_loop.rs`; Alt and the Windows key are not in it,
-and are read as before). `a_wheel_with_shift_down_has_shift_without_focus`
+and are read as before). `a_wheel_and_a_press_are_read_from_their_messages`
 posts a wheel with `MK_SHIFT` to a hidden window.
+
+## Windows: a press is where its message says
+
+A button message carries its own position (`lParam`), but winit sent
+`MouseInput` alone, so an app pressed where the last `WM_MOUSEMOVE` had put
+the pointer. Windows makes `WM_MOUSEMOVE` lazily, when the queue is read, so
+a press queued after the cursor moved (`SetCursorPos` and synthesized input,
+as assistive tools and test drivers click, or a posted message) can come
+before any move: the UI Automation survey's click on zgx's password field
+focused the text view clicked before it, two runs in five. A button message
+whose position isn't the last one told now sends a `CursorMoved` there
+first (`send_button_position` in `platform_impl/windows/event_loop.rs`), as
+Win32's controls take a press's position from the message.
+`a_wheel_and_a_press_are_read_from_their_messages` then posts a press and release to the
+same hidden window with no move before them (one test: winit allows one
+event loop a process).
 
 
 ## X11: a pointer event's unchanged modifiers aren't worked out again
@@ -550,3 +622,22 @@ through `XFilterEvent` to an XIM server as well.
   event's, for keys an input method sends back (`ForwardKeyEvent`).
 
 zgx-desktop's `ibus.rs`; `scripts/x11_ibus_smoke.py`.
+
+## X11: a desktop's scale is Chrome's, GTK's window scale included
+
+winit took a monitor's scale from `Xft.dpi` alone (XSETTINGS' `Xft/DPI`,
+else the resource) over 96, so a desktop scaled by `GDK_SCALE` or GNOME's
+window scale (XSETTINGS' `Gdk/WindowScalingFactor`) drew at 1 where Chrome
+and GTK drew at 2. `scale_factor_for` (`util/randr.rs`) now takes, unless
+`WINIT_X11_SCALE_FACTOR` says otherwise, `desktop_scale` (`util/desktop_scale.rs`):
+the window scale (`GDK_SCALE`, else `Gdk/WindowScalingFactor`, else 1) times
+the font DPI (`Gdk/UnscaledDPI` with a window scale from XSETTINGS, which
+GNOME sets beside an `Xft/DPI` that already holds it, else `Xft.dpi` as
+before; `GDK_SCALE` scales `Xft/DPI` as it is) over 96, rounded to
+64ths, as Chrome 158's `devicePixelRatio` under each in Xvfb (110 dpi is
+73/64, not 110/96). The monitor's size counts only where none is set, as
+before. `xsettings.rs` reads any integer setting (`xsettings_integer`).
+A change of XSETTINGS rescales windows as a change of `Xft/DPI` did.
+
+zgx-desktop's `tests/desktop_scale.rs` includes `desktop_scale.rs`;
+`scripts/fractional_scale_smoke.py` checks it against Chrome.

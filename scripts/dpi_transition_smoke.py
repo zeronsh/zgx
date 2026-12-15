@@ -153,20 +153,30 @@ def main():
             output = (args.output / "probe.log").read_text()
             reports = [line for line in output.splitlines() if line.startswith("DPI ")]
             assert len(reports) == 4, output
-            for report, expected_viewport, model in zip(reports, ["(1200.0, 800.0)", "(600.0, 400.0)", "(800.0, 533.33", "(1200.0, 800.0)"], ["A0123456789", "BA0123456789", "DBA0123456789", "CDBA0123456789"]):
+            for report, expected_viewport, scale, model in zip(reports, ["(1200.0, 800.0)", "(600.0, 400.0)", "(800.0, 533.33", "(1200.0, 800.0)"], [1, 2, 1.5, 1], ["A0123456789", "BA0123456789", "DBA0123456789", "CDBA0123456789"]):
                 assert "viewport=" + expected_viewport in report, report
                 assert 'model="' + model + '"' in report and "selection=1 " in report, report
                 assert "editor=Rect { x: 20.0, y: 54.0, width: 400.0, height: 44.0 }" in report, report
                 # The single line, the own pitch at 16 px of the face zgx
-                # draws monospace in (`font_pitch.py`), is centred in the
-                # 44-pixel box.
-                line = font_pitch.pitch(font_pitch.zgx_monospace(), 16)
+                # draws monospace in (`font_pitch.py`), its metrics rounded
+                # in device pixels at the window's scale (28 at 1.5x of
+                # DejaVu Sans Mono's 19 at 1x), is centred in the 44-pixel
+                # box. (Reported once the Report button took the focus: the
+                # field's caret is hidden, where layout puts it. A shown
+                # one's top lands on device pixels, as Chrome's:
+                # `caret_place.rs`.)
+                line = font_pitch.pitch(font_pitch.zgx_monospace(), 16, scale)
                 caret = re.search(r"caret=Rect \{ x: [\d.]+, y: ([\d.]+), width: 1\.0, height: ([\d.]+) \}", report)
-                assert caret and (float(caret[1]), float(caret[2])) == (54 + (44 - line) / 2, line), (line, report)
+                assert caret and all(math.isclose(float(got), want, abs_tol=1e-3) for got, want in zip(caret.groups(), (54 + (44 - line) / 2, line))), (line, report)
             # One 16px monospace advance (0.55-0.65 em, whichever system face
-            # answers) past the 28px text origin, unmoved by scale changes.
-            carets = {float(re.search(r"caret=Rect \{ x: ([\d.]+)", report)[1]) for report in reports}
-            assert len(carets) == 1 and 28 + 8.8 <= min(carets) <= 28 + 10.4, reports
+            # answers) past the 28px text origin: one place at every scale,
+            # each report that place rounded onto its scale's device pixels,
+            # so some place lies within half a device pixel of every one.
+            carets = [(float(re.search(r"caret=Rect \{ x: ([\d.]+)", report)[1]),
+                       1200 / float(re.search(r"viewport=\(([\d.]+)", report)[1])) for report in reports]
+            low = max(x - .5 / scale for x, scale in carets) - 1e-3
+            high = min(x + .5 / scale for x, scale in carets) + 1e-3
+            assert low < high and low <= 28 + 10.4 and 28 + 8.8 <= high, reports
             protocol = (args.output / "protocol.log").read_text()
             scales = re.findall(r"preferred_scale\((\d+)\)", protocol)
             assert scales == ["120", "240", "180", "120"], scales

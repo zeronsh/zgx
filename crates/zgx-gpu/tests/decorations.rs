@@ -257,6 +257,110 @@ fn gradients_along_an_axis_draw_as_ramps_matching_the_raster() {
 }
 
 #[test]
+fn gradients_along_an_axis_dither_as_chromes_do() {
+    // Black to a grey of 16 across 64 pixels, a quarter of a level a pixel:
+    // each pixel its value plus Skia's dither there (its 8x8 pattern, in the
+    // frame's pixels), rounded, as Chrome draws a CSS gradient.
+    let mut scene = Scene::new(64., 16.);
+    let quad = QuadStyle {
+        decoration: Some(Arc::new(Decoration {
+            background: Some(Background::Linear {
+                angle: 0.,
+                stops: vec![
+                    GradientStop {
+                        offset: 0.,
+                        color: Color(0, 0, 0, 255),
+                    },
+                    GradientStop {
+                        offset: 1.,
+                        color: Color(16, 16, 16, 255),
+                    },
+                ]
+                .into(),
+            }),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    scene.append(
+        scene.root(),
+        NodeKind::Quad(quad),
+        Style {
+            width: Some(64.),
+            height: Some(16.),
+            ..Default::default()
+        },
+    );
+    let mut gpu = GpuRenderer::new(64, 16).unwrap();
+    let report = scene.flush();
+    let stats = gpu.render(&scene, &report.damage).unwrap();
+    assert_eq!(stats.canvas_rasterizations, 0, "drawn on the GPU");
+    let pixels = gpu.readback().unwrap();
+    let dither = |x: u32, y: u32| {
+        let (x, y) = (x & 7, y & 7);
+        let m =
+            (y & 1) << 5 | (x & 1) << 4 | (y & 2) << 2 | (x & 2) << 1 | (y & 4) >> 1 | (x & 4) >> 2;
+        ((m as f32 / 64. + 1. / 128.) * 255. + 0.5).floor() / 255. - 0.5
+    };
+    let mut off = Vec::new();
+    for y in 0..16 {
+        for x in 0..64 {
+            let value = (x as f32 + 0.5) / 64. * 16.;
+            let expected = (value + dither(x, y) + 0.5).floor() as u8;
+            let found = pixels[((y * 64 + x) * 4) as usize];
+            if found != expected {
+                off.push((x, y, found, expected));
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:?}");
+}
+
+#[test]
+fn a_shader_fill_leaves_its_spread_shadow_its_own_colour() {
+    // A box shadow holds its spread where a fill's quad holds its uniforms:
+    // the fill shades its box alone.
+    let mut scene = Scene::new(100., 100.);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    let quad = QuadStyle {
+        decoration: Some(Arc::new(Decoration {
+            background: Some(Background::Shader(FillShader::new(
+                "fn fill(input: FillInput) -> vec4<f32> { return vec4(1.0, 0.0, 0.0, 1.0); }",
+                None,
+            ))),
+            shadows: Some(
+                vec![BoxShadow {
+                    color: Color(0, 255, 0, 255),
+                    offset: Transform { x: 0., y: 0. },
+                    blur_radius: 0.,
+                    spread: 10.,
+                }]
+                .into(),
+            ),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let node = scene.append(
+        scene.root(),
+        NodeKind::Quad(quad),
+        Style {
+            width: Some(40.),
+            height: Some(40.),
+            ..Default::default()
+        },
+    );
+    scene.set_transform(node, Transform { x: 30., y: 30. });
+    let mut gpu = GpuRenderer::new(100, 100).unwrap();
+    let report = scene.flush();
+    gpu.render(&scene, &report.damage).unwrap();
+    let pixels = gpu.readback().unwrap();
+    let at = |x: usize, y: usize| &pixels[(y * 100 + x) * 4..][..4];
+    assert_eq!(at(50, 50), [255, 0, 0, 255], "the fill");
+    assert_eq!(at(25, 50), [0, 255, 0, 255], "its shadow");
+}
+
+#[test]
 fn underlined_plain_text_draws_a_line_under_each_line_of_glyphs() {
     let render = |underline: Option<zgx::text_layout::TextUnderline>| {
         let mut gpu = GpuRenderer::new(120, 40).unwrap();
@@ -308,7 +412,7 @@ fn changes(data: &[u8], width: usize, row: usize, x0: usize, x1: usize) -> (usiz
 
 /// A dotted border (`BorderStyle::DOTTED`) is round dots as wide as the
 /// border, as far apart, along its middle: its top edge alternates dot and
-/// gap, where a solid one is one run. CSS's dashes (`CSS_DASHED`) take
+/// gap, where a solid one is one run. CSS's dashes (`CssDashed`) take
 /// their ratio from its width.
 #[test]
 fn dotted_borders_draw_dots_along_the_border() {
@@ -350,7 +454,7 @@ fn dotted_borders_draw_dots_along_the_border() {
         "{line:?}"
     );
     // CSS's dashes, 4 wide: 8 on and 4 off, about seven over 80 points.
-    let (dashed, line) = changes(&draw(BorderStyle::CSS_DASHED), 120, 12, 20, 100);
+    let (dashed, line) = changes(&draw(BorderStyle::CssDashed), 120, 12, 20, 100);
     assert!((10..=16).contains(&dashed), "{dashed} changes: {line:?}");
 }
 
@@ -411,7 +515,7 @@ fn css_dashes_and_dots_fall_as_chromes() {
     // 1 pixel dashed along 100: dashes 3 long, 20 of them 2.1 apart, the
     // first from the left corner and the last to the right.
     let width = 120;
-    let pixels = css_border(BorderStyle::CSS_DASHED, 1., (100., 50.), 0.);
+    let pixels = css_border(BorderStyle::CssDashed, 1., (100., 50.), 0.);
     let top: Vec<u8> = (10..110).map(|x| pixels[(10 * width + x) * 4]).collect();
     assert_eq!(runs(&top), 20, "{top:?}");
     assert!(top[0] > 230 && top[2] > 230 && top[99] > 230, "{top:?}");
@@ -425,7 +529,7 @@ fn css_dashes_and_dots_fall_as_chromes() {
     // 3 pixels dashed round a pill 100 by 65: its middle line inset by 1,
     // not 1.5, 267 long: 30 dashes of 6, not the 29 of a line 264 long.
     let (w, h, inset) = (100_f32, 65_f32, 1.5_f32);
-    let pixels = css_border(BorderStyle::CSS_DASHED, 3., (w, h), 32.5);
+    let pixels = css_border(BorderStyle::CssDashed, 3., (w, h), 32.5);
     let width = (w + 20.) as usize;
     let (x0, y0) = (10. + inset, 10. + inset);
     let (rw, rh, r) = (w - 2. * inset, h - 2. * inset, 31_f32);
@@ -469,6 +573,85 @@ fn css_dashes_and_dots_fall_as_chromes() {
         .collect();
     let dashes = runs(&ring) - usize::from(ring[0] > 128 && ring[3999] > 128);
     assert_eq!(dashes, 30, "{ring:?}");
+}
+
+/// Round a rounded box CSS's dashes and dots fall where Chrome's do: along
+/// its middle line as Skia measures it (`SkContourMeasure`), each corner in
+/// chords within half a pixel of the arc, so a little shorter than it (592
+/// pixels round, not 593, at 2x here), and the dashes past each corner that
+/// much sooner. These rows are Chrome's own (its GPU raster), 2 points in
+/// from the box's edge, 4 points wide, rounded 12, at 2x: its top, and its
+/// left from the top down. (One pixel of the dashes' top is a dash's end
+/// half covered, either way of the line.)
+#[test]
+fn css_dashes_round_corners_fall_as_chromes() {
+    let rows = |style: BorderStyle| {
+        let mut scene = Scene::new(120., 85.);
+        scene.set_pixel_scale(2.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Quad(QuadStyle {
+                fill: Color(0, 0, 0, 255),
+                border_color: Color(255, 255, 255, 255),
+                border_width: 4.,
+                radius: 12.,
+                decoration: Some(Arc::new(Decoration {
+                    border_style: style,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }),
+            Style {
+                width: Some(100.),
+                height: Some(65.),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(node, Transform { x: 10., y: 10. });
+        let mut gpu = GpuRenderer::new(240, 170).unwrap();
+        gpu.set_scale_factor(2.);
+        let report = scene.flush();
+        gpu.render(&scene, &report.damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let lit = |x: usize, y: usize| match pixels[(y * 240 + x) * 4] > 128 {
+            true => '#',
+            false => '.',
+        };
+        let top: String = (20..220).map(|x| lit(x, 24)).collect();
+        let left: String = (20..150).map(|y| lit(24, y)).collect();
+        (top, left)
+    };
+    let (top, left) = rows(BorderStyle::CssDashed);
+    let chrome = "..........#####........#################........################.......\
+                  ################........################........################.......\
+                  ################........################..................";
+    let off = top
+        .chars()
+        .zip(chrome.chars())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(off <= 1, "dashed top\n{top}\n{chrome}");
+    assert_eq!(
+        left,
+        "..........#######........################........################.......\
+         ################........################..................",
+        "dashed left"
+    );
+    let (top, left) = rows(BorderStyle::DOTTED);
+    assert_eq!(
+        top,
+        "...................#########........########........########........########........\
+         ########........########........########........########........########........\
+         ########........#######.............",
+        "dotted top"
+    );
+    assert_eq!(
+        left,
+        "......................########........########........########........########........\
+         ########........########....................",
+        "dotted left"
+    );
 }
 
 /// CSS's `double`, `groove`, `ridge`, `inset` and `outset` borders paint as
@@ -931,7 +1114,7 @@ fn a_big_box_shadow_is_its_rounded_box_blurred() {
     }
 }
 
-/// CSS's dashes (`BorderStyle::CSS_DASHED`) are in the ratio Chrome draws
+/// CSS's dashes (`BorderStyle::CssDashed`) are in the ratio Chrome draws
 /// for the outline's width on screen: 2 points wide, three widths on and two
 /// off at 1x (6 and 4 pixels) and two on and one off at 2x, where it is 4
 /// pixels wide (8 and 4). These rows are Chrome's own; lengths in points
@@ -973,7 +1156,7 @@ fn css_dashes_follow_the_width_on_screen() {
             },
         );
         scene.set_transform(node, Transform { x: 15., y: 15. });
-        scene.set_outline_style(node, BorderStyle::CSS_DASHED);
+        scene.set_outline_style(node, BorderStyle::CssDashed);
         let s = scale as usize;
         let mut gpu = GpuRenderer::new(100 * s as u32, 70 * s as u32).unwrap();
         gpu.set_scale_factor(scale);

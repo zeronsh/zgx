@@ -87,7 +87,7 @@ fn scroll_views_fill_a_stretching_parent() {
                 },
             },
             ui.column { shrink = 0,
-                ui.scroll { id = "plain", ui.text { "hi" } },
+                ui.scroll { id = "plain", ui.text { "hi", id = "hi" } },
             },
         }"##,
     );
@@ -95,9 +95,57 @@ fn scroll_views_fill_a_stretching_parent() {
     assert_eq!(h.rect("list"), Rect::new(0., 0., 189., 280.));
     assert_eq!(h.rect("content").width, 189.);
     assert!(h.rect("words").width <= 173.);
-    // Unconstrained, its default size.
-    assert_eq!(h.rect("plain").width, 320.);
-    assert_eq!(h.rect("plain").height, 240.);
+    // Unconstrained, as large as what it holds, as a CSS scroll container.
+    let (plain, hi) = (h.rect("plain"), h.rect("hi"));
+    assert_eq!((plain.width, plain.height), (hi.width, hi.height));
+    assert!(hi.width > 0.);
+}
+
+#[test]
+fn an_unsized_scroll_is_as_large_as_what_it_holds_and_shrinks_in_a_line() {
+    // CSS scroll containers, Chrome's numbers: content-sized where nothing
+    // sizes them, shrinking with their siblings by their bases in a line
+    // too small, a growing one taking what is left.
+    let mut h = Harness::inline(
+        r##"return ui.column { w = 600, items = "start",
+            ui.scroll { id = "fit", ui.div { w = 120, h = 30 } },
+            ui.column { w = 200, h = 200,
+                ui.div { id = "head", h = 40 },
+                ui.scroll { id = "list", ui.div { h = 400 } },
+            },
+            ui.column { w = 200, h = 200,
+                ui.div { id = "top", h = 40 },
+                ui.scroll { id = "short", grow = 1, ui.div { h = 20 } },
+                ui.div { id = "foot", h = 30 },
+            },
+            ui.column { w = 200, h = 200,
+                ui.div { id = "held", h = 40, shrink = 0 },
+                ui.scroll { id = "long", grow = 1, ui.div { h = 400 } },
+            },
+            ui.row { w = 300, h = 100,
+                ui.div { id = "nav", w = 80 },
+                ui.scroll { id = "page", grow = 1, ui.div { h = 300 } },
+            },
+        }"##,
+    );
+    let mut size = |id: &str| {
+        let r = h.rect(id);
+        (r.width, r.height)
+    };
+    assert_eq!(size("fit"), (120., 30.));
+    let (head, list) = (size("head").1, size("list").1);
+    assert!(
+        (head - 18.18).abs() < 0.01 && (list - 181.82).abs() < 0.01,
+        "{head} {list}"
+    );
+    assert_eq!(size("top").1, 40.);
+    assert_eq!(size("short").1, 130.);
+    assert_eq!(size("foot").1, 30.);
+    // `shrink = 0` holds what a long growing scroll would shrink.
+    assert_eq!(size("held").1, 40.);
+    assert_eq!(size("long").1, 160.);
+    assert_eq!(size("nav"), (80., 100.));
+    assert_eq!(size("page"), (220., 100.));
 }
 
 #[test]

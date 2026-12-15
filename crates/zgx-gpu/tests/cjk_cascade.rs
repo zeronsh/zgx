@@ -4,15 +4,34 @@
 //! `.CJK Symbols Fallback SC`'s Medium for kana at 450), with Core Text's
 //! advances, tracking included: measured against Core Text here, at test
 //! time, so a macOS that moves them moves both.
-use cosmic_text::{Attrs, AttrsList, BufferLine, Family, FontSystem, LineEnding, Shaping, Weight};
+use cosmic_text::{
+    Attrs, AttrsList, BufferLine, Family, FontFeatures, FontSystem, LineEnding, Shaping, Weight,
+};
 
 /// Each glyph of `text` shaped as zgx shapes text (sans-serif, at the
 /// size's optical size): its character, advance in pixels and face.
 fn shaped(fonts: &mut FontSystem, text: &str, weight: u16, size: u16) -> Vec<(char, f32, String)> {
+    shaped_in(fonts, text, weight, size, 0)
+}
+
+/// `shaped`, for a text saying it is in language `han` (`lang`, as
+/// `FontFeatures::HAN` gives it: 1 Japanese, 2 Korean; 0 for none).
+fn shaped_in(
+    fonts: &mut FontSystem,
+    text: &str,
+    weight: u16,
+    size: u16,
+    han: u32,
+) -> Vec<(char, f32, String)> {
+    let mut features = FontFeatures::new();
+    if han != 0 {
+        features.set(FontFeatures::HAN, han);
+    }
     let attrs = Attrs::new()
         .family(Family::SansSerif)
         .weight(Weight(weight))
-        .optical(size);
+        .optical(size)
+        .font_features(features);
     let mut line = BufferLine::new(
         text,
         LineEnding::None,
@@ -181,4 +200,61 @@ fn a_japanese_line_falls_back_as_chrome_with_and_without_a_language() {
     let glyphs = shaped(&mut fonts, "こ", 450, 14);
     assert_eq!(glyphs[0].2, "HiraKakuProN-W3", "{glyphs:?}");
     assert!((glyphs[0].1 - 14.00).abs() < 0.01, "{glyphs:?}");
+}
+
+/// A text saying its language (`lang="ja"`, `lang="ko"`) takes its script's
+/// standard font before Core Text whatever the app's language, as Chrome
+/// takes the content's language: a Japanese line wholly in Hiragino Kaku
+/// Gothic ProN in an English app, a Korean one in Apple SD Gothic Neo. Han
+/// saying no language is as before: Core Text's pick, at the device size
+/// (the first test's).
+#[test]
+fn a_text_saying_its_language_takes_its_scripts_standard_font() {
+    let mut fonts = fonts_of("en-US");
+    for (text, han, want) in [
+        ("フォルダにファイルを追加", 1, "HiraKakuProN-W3"),
+        ("한국어 문장", 2, "AppleSDGothicNeo-Regular"),
+    ] {
+        for (c, _, face) in shaped_in(&mut fonts, text, 400, 13, han) {
+            if c != ' ' {
+                assert_eq!(stem(&face), stem(want), "{c} in {face}");
+            }
+        }
+    }
+    // The same font system, asked again with no language: Core Text's pick
+    // is kept apart from the standard font's.
+    let glyphs = shaped(&mut fonts, "フォルダにファイルを追加", 400, 13);
+    assert_eq!(stem(&glyphs[0].2), ".CJKSymbolsFallbackSC", "{glyphs:?}");
+    assert_eq!(stem(&glyphs[11].2), ".PingFangUITextSC", "{glyphs:?}");
+}
+
+/// Chrome lays text out at the zoom a device scale is: Han at 16 px falls
+/// back to `.PingFang UI SC`'s Text face at 1x and to its Display face from
+/// 20 device pixels (Core Text's choice by size), with tracking at 16 px in
+/// both. Chrome's own advances (158, macOS 26, `400 16px system-ui`): 15.875
+/// at 1x, 15.338 at 1.25x and 2x. A renderer's scale says which.
+#[test]
+fn han_falls_back_by_the_size_it_is_drawn_at() {
+    let mut gpu = zgx_gpu::GpuRenderer::new(16, 16).unwrap();
+    let fonts = gpu.text_system();
+    let mut seen = Vec::new();
+    for (scale, rescaled, face, advance) in [
+        (1., false, ".PingFangUIText", 15.875),
+        (1.25, true, ".PingFangUIDisplay", 15.338),
+        (2., true, ".PingFangUIDisplay", 15.338),
+        (2., false, ".PingFangUIDisplay", 15.338),
+        (1., true, ".PingFangUIText", 15.875),
+    ] {
+        gpu.set_scale_factor(scale);
+        assert_eq!(gpu.take_text_rescaled(), rescaled, "at {scale}x");
+        let glyphs = shaped(&mut fonts.borrow_mut(), "中", 400, 16);
+        let [(_, shaped_advance, shaped_face)] = glyphs.as_slice() else {
+            panic!("中 shaped as {glyphs:?}");
+        };
+        seen.push(format!("{scale}x: {shaped_face} {shaped_advance:.3}"));
+        assert!(
+            shaped_face.starts_with(face) && (shaped_advance - advance).abs() < 0.001,
+            "{seen:?}"
+        );
+    }
 }
