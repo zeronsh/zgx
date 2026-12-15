@@ -18175,6 +18175,14 @@ impl Scene {
         if settling {
             self.groups_settled();
         }
+        // Underlines that draw below their text's box, and overlines, draw
+        // past its ink too: where they were and are, and all of it where it
+        // changed (the nodes still to be damaged, `dirty`). Only a process
+        // that made one asks; ahead of the loop over them, which takes the
+        // scene's fields afresh.
+        if crate::text_layout::lines_past_box() {
+            self.damage_text_lines();
+        }
         let _span = crate::profile::span(crate::profile::Phase::Damage);
         report.layout_nodes = std::mem::take(&mut self.pending_layout_nodes);
         let dirty = std::mem::take(&mut self.dirty);
@@ -18198,12 +18206,6 @@ impl Scene {
             let node = self.node_mut(*id);
             node.dirty = 0;
             node.queued = false;
-        }
-        // Underlines that draw below their text's box, and overlines, draw
-        // past its ink too: where they were and are, and all of it where it
-        // changed. Only a process that made one asks.
-        if crate::text_layout::lines_past_box() {
-            self.damage_text_lines(&dirty);
         }
         self.dirty = dirty;
         self.dirty.clear();

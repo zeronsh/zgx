@@ -1093,9 +1093,10 @@ impl Scene {
     /// were.
     #[cold]
     #[inline(never)]
-    pub(super) fn damage_text_lines(&mut self, dirty: &[NodeId]) {
+    pub(super) fn damage_text_lines(&mut self) {
+        let dirty = std::mem::take(&mut self.dirty);
         let mut changed = Vec::new();
-        for &id in dirty {
+        for &id in &dirty {
             if !self.contains(id) {
                 continue;
             }
@@ -1115,6 +1116,7 @@ impl Scene {
                 self.sync_cold(id);
             }
         }
+        self.dirty = dirty;
         let lined: Vec<(NodeId, f32)> = self
             .cold
             .as_ref()
