@@ -3510,7 +3510,7 @@ fn build_scoped_seeing(
             let view = match root {
                 Some(Ok(at)) => {
                     let mut view = MaybeUninit::uninit();
-                    direct_into(&arena.borrow(), at, vm, low, &mut view);
+                    direct_into(&arena.borrow(), &arena, at, vm, low, &mut view);
                     // SAFETY: `direct_into` returns having written it.
                     unsafe { view.assume_init() }
                 }
@@ -3822,7 +3822,7 @@ fn kind_view(
         Kind::Button => button(),
         Kind::Direct(arena, at) => {
             let mut view = MaybeUninit::uninit();
-            direct_into(&arena.borrow(), *at, vm, low, &mut view);
+            direct_into(&arena.borrow(), arena, *at, vm, low, &mut view);
             // SAFETY: `direct_into` returns having written it.
             unsafe { view.assume_init() }
         }
@@ -3895,7 +3895,6 @@ fn kind_view(
         Kind::Rich(spans) => lower_rich(spans, vm, low),
         Kind::Image { .. } => lower_image(node, vm, low),
         Kind::Svg { label, src } => {
-            let (src, vm2, low2) = (resolve_owned(src), vm.clone(), low.clone());
             let theme = cx.as_deref().map(Context::theme);
             // The tint may be state or computed: the icon re-tints when it changes.
             let tint = node
@@ -3903,28 +3902,7 @@ fn kind_view(
                 .iter()
                 .find(|(p, _)| *p == Prop::Tint)
                 .map(|(_, source)| resolve_owned(source));
-            let sweeper = low.assets.clone();
-            svg_signal(label.clone(), move || {
-                let source = match resolve(&src, Ty::Str, None, &vm2) {
-                    Some(Lit::Str(path)) => path,
-                    _ => "code:<svg xmlns='http://www.w3.org/2000/svg'/>".into(),
-                };
-                let data = load_svg(&vm2, &low2, &source);
-                match tint
-                    .as_ref()
-                    .and_then(|t| resolve(t, Ty::Color, None, &vm2))
-                {
-                    Some(Lit::Color(c)) => Arc::new(data.tinted(c)),
-                    // `"currentColor"`: the inherited text colour, as CSS's.
-                    Some(Lit::Str(_)) => Arc::new(data.current_color()),
-                    Some(Lit::Token(t)) => match theme.as_ref().map(|theme| theme.get(t).color()) {
-                        Some(Some(c)) => Arc::new(data.tinted(c)),
-                        _ => data,
-                    },
-                    _ => data,
-                }
-            })
-            .on_mount(move |handle| handle.retain(sweeper.sweeper()))
+            svg_view(label, src, tint, theme, vm, low)
         }
         Kind::WebView(spec) => web_view_of(spec, vm, low),
         Kind::Host(name) => crate::host_views::view(name),
@@ -4816,11 +4794,48 @@ fn build(
     styled(view, node, vm, low, cx, element);
 }
 
+/// An icon: `src`'s picture, tinted as `tint` says (in `theme`, a token).
+/// Inlined into `kind_view`, where it was written.
+#[inline(always)]
+fn svg_view(
+    label: &str,
+    src: &Source,
+    tint: Option<Owned>,
+    theme: Option<Rc<zgx::theme::ThemeScope>>,
+    vm: &Rc<Vm>,
+    low: &Rc<Lowering>,
+) -> View {
+    let (src, vm2, low2) = (resolve_owned(src), vm.clone(), low.clone());
+    let sweeper = low.assets.clone();
+    svg_signal(label.to_owned(), move || {
+        let source = match resolve(&src, Ty::Str, None, &vm2) {
+            Some(Lit::Str(path)) => path,
+            _ => "code:<svg xmlns='http://www.w3.org/2000/svg'/>".into(),
+        };
+        let data = load_svg(&vm2, &low2, &source);
+        match tint
+            .as_ref()
+            .and_then(|t| resolve(t, Ty::Color, None, &vm2))
+        {
+            Some(Lit::Color(c)) => Arc::new(data.tinted(c)),
+            // `"currentColor"`: the inherited text colour, as CSS's.
+            Some(Lit::Str(_)) => Arc::new(data.current_color()),
+            Some(Lit::Token(t)) => match theme.as_ref().map(|theme| theme.get(t).color()) {
+                Some(Some(c)) => Arc::new(data.tinted(c)),
+                _ => data,
+            },
+            _ => data,
+        }
+    })
+    .on_mount(move |handle| handle.retain(sweeper.sweeper()))
+}
+
 /// Element `at` of a list row's arena (`direct`), with its children, as
 /// `lower_into` writes a node's: what `build` makes of a node with the
 /// element's kind, literal styles, interaction styles and `on_click`.
 pub(crate) fn direct_into(
     arena: &crate::direct::Arena,
+    shared: &crate::direct::Shared,
     at: u32,
     vm: &Rc<Vm>,
     low: &Rc<Lowering>,
@@ -4828,23 +4843,84 @@ pub(crate) fn direct_into(
 ) {
     let depth = low.depth.get();
     low.depth.set(depth + 1);
-    zgx::deep(depth, || direct_element(arena, at, vm, low, out));
+    zgx::deep(depth, || direct_element(arena, shared, at, vm, low, out));
     low.depth.set(depth);
+}
+/// An arena element that is an icon, a show or a switch, as `kind_view`
+/// lowers its node (a show's or switch's branch built as it shows). Out of
+/// line: most rows' elements are containers and texts.
+#[cold]
+#[inline(never)]
+fn direct_rare(
+    arena: &crate::direct::Arena,
+    shared: &crate::direct::Shared,
+    made: crate::direct::Made,
+    vm: &Rc<Vm>,
+    low: &Rc<Lowering>,
+) -> View {
+    use crate::direct::{NONE, SHOW, SVG};
+    match made.kind {
+        SVG => {
+            let (label, src) = &arena.svgs[made.text as usize];
+            svg_view(label, src, None, None, vm, low)
+        }
+        SHOW => {
+            let (when, then, otherwise) = &arena.shows[made.text as usize];
+            let (when_vm, vm) = (vm.clone(), vm.clone());
+            let (then, otherwise, low, shared) = (*then, *otherwise, low.clone(), shared.clone());
+            let when = Rc::new(resolve_owned(when));
+            switch_or_none(
+                move || {
+                    resolve(&when, Ty::Bool, None, &when_vm).is_some_and(|l| l == Lit::Bool(true))
+                },
+                move |on, _| match (on, otherwise) {
+                    (true, _) => Some(direct_branch(&shared, then, &vm, &low)),
+                    (false, NONE) => None,
+                    (false, otherwise) => Some(direct_branch(&shared, otherwise, &vm, &low)),
+                },
+            )
+            .contents()
+        }
+        _ => {
+            let (value, start, count, default) = &arena.switches[made.text as usize];
+            let (value_vm, vm) = (vm.clone(), vm.clone());
+            let cases: Vec<(Value, u32)> =
+                arena.cases[*start as usize..(*start + *count) as usize].to_vec();
+            let (default, low, shared) = (*default, low.clone(), shared.clone());
+            let value = Rc::new(resolve_owned(value));
+            switch(
+                move || resolve_value(&value, &value_vm),
+                move |key, _| {
+                    let found = cases
+                        .iter()
+                        .find(|(case, _)| *case == key || case.to_string() == key.to_string());
+                    match (found, default) {
+                        (Some((_, kid)), _) => direct_branch(&shared, *kid, &vm, &low),
+                        (None, NONE) => div().hidden(),
+                        (None, kid) => direct_branch(&shared, kid, &vm, &low),
+                    }
+                },
+            )
+            .contents()
+        }
+    }
 }
 fn direct_element(
     arena: &crate::direct::Arena,
+    shared: &crate::direct::Shared,
     at: u32,
     vm: &Rc<Vm>,
     low: &Rc<Lowering>,
     out: &mut MaybeUninit<View>,
 ) {
-    use crate::direct::{BUTTON, COLUMN, DIV, EMBED, NONE, ROW};
+    use crate::direct::{BUTTON, COLUMN, DIV, EMBED, NONE, ROW, SHOW, SVG, SWITCH};
     let made = arena.nodes[at as usize];
     let view = out.write(match made.kind {
         COLUMN => column(),
         ROW => row(),
         DIV => div(),
         BUTTON => button(),
+        SVG | SHOW | SWITCH => direct_rare(arena, shared, made, vm, low),
         _ => lower_text(&arena.texts[made.text as usize], vm),
     });
     let range = |at: u32, len: u32| at as usize..(at + len) as usize;
@@ -4857,7 +4933,7 @@ fn direct_element(
             let at = children.len();
             let slot = &mut children.spare_capacity_mut()[0];
             match kid & EMBED {
-                0 => direct_into(arena, kid, vm, low, slot),
+                0 => direct_into(arena, shared, kid, vm, low, slot),
                 _ => lower_into(&arena.embeds[(kid & !EMBED) as usize], low, slot),
             }
             // SAFETY: written just above, within the capacity.
@@ -4870,6 +4946,24 @@ fn direct_element(
     );
     if made.pseudo_len != 0 || made.click != NONE {
         moved_through(view, |view| direct_rest(view, arena, made, vm, low));
+    }
+}
+/// A show's or switch's branch: an arena element, or a node (`shown`).
+fn direct_branch(
+    shared: &crate::direct::Shared,
+    kid: u32,
+    vm: &Rc<Vm>,
+    low: &Rc<Lowering>,
+) -> View {
+    let arena = shared.borrow();
+    match kid & crate::direct::EMBED {
+        0 => {
+            let mut view = MaybeUninit::uninit();
+            direct_into(&arena, shared, kid, vm, low, &mut view);
+            // SAFETY: `direct_into` returns having written it.
+            unsafe { view.assume_init() }
+        }
+        _ => shown(&arena.embeds[(kid & !crate::direct::EMBED) as usize], low),
     }
 }
 /// What `styled_rest` sets on an arena element: its interaction styles and

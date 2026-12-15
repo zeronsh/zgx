@@ -23,6 +23,9 @@ pub(crate) const ROW: u8 = 1;
 pub(crate) const DIV: u8 = 2;
 pub(crate) const BUTTON: u8 = 3;
 pub(crate) const TEXT: u8 = 4;
+pub(crate) const SVG: u8 = 5;
+pub(crate) const SHOW: u8 = 6;
+pub(crate) const SWITCH: u8 = 7;
 
 /// A child that is a node (`Arena::embeds`), not an arena element.
 pub(crate) const EMBED: u32 = 1 << 31;
@@ -41,7 +44,8 @@ pub(crate) struct Made {
     pub kids_len: u32,
     /// Its `on_click` in `clicks`, or `NONE`.
     pub click: u32,
-    /// A text's content in `texts`.
+    /// A text's content in `texts`, an icon's in `svgs`, a show's in
+    /// `shows`, a switch's in `switches`.
     pub text: u32,
 }
 
@@ -54,6 +58,16 @@ pub(crate) struct Arena {
     pub pseudo: Vec<(Pseudo, Styles)>,
     pub clicks: Vec<Handler>,
     pub texts: Vec<Text>,
+    /// An icon's label and source (`Kind::Svg`'s).
+    pub svgs: Vec<(String, crate::node::Source)>,
+    /// A show's condition and branches (`NONE`: no alternative).
+    pub shows: Vec<(crate::node::Source, u32, u32)>,
+    /// A switch's value, its cases in `cases` (start, count) and default.
+    pub switches: Vec<(crate::node::Source, u32, u32, u32)>,
+    pub cases: Vec<(crate::Value, u32)>,
+    /// Whether `svgs`, `shows`, `switches` or `cases` hold anything: most
+    /// rows have none to clear.
+    pub branched: bool,
     pub kids: Vec<u32>,
     pub embeds: Vec<Rc<Node>>,
     /// A node's property list, lent to each element as `fill_from` reads
@@ -71,6 +85,12 @@ impl Arena {
         self.pseudo.clear();
         self.clicks.clear();
         self.texts.clear();
+        if std::mem::take(&mut self.branched) {
+            self.svgs.clear();
+            self.shows.clear();
+            self.switches.clear();
+            self.cases.clear();
+        }
         self.kids.clear();
         self.embeds.clear();
         self.owner = std::rc::Weak::new();
@@ -263,8 +283,29 @@ pub(crate) fn tag(arena: &Arena, at: u32) -> &'static str {
         Some(ROW) => "row",
         Some(BUTTON) => "button",
         Some(TEXT) => "text",
+        Some(SVG) => "svg",
+        Some(SHOW) => "show",
+        Some(SWITCH) => "switch",
         _ => "div",
     }
+}
+
+/// An element with no styles or children of its own (a show, a switch),
+/// its parts at `at` in their list: its handle.
+pub(crate) fn push_bare(arena: &mut Arena, kind: u8, at: u32) -> mlua::Result<mlua::LightUserData> {
+    arena.nodes.push(Made {
+        kind,
+        props: 0,
+        props_len: 0,
+        pseudo: 0,
+        pseudo_len: 0,
+        kids: 0,
+        kids_len: 0,
+        click: NONE,
+        text: at,
+    });
+    pushed(arena)
+        .ok_or_else(|| mlua::Error::runtime("a list's row has more than 16 million elements"))
 }
 
 #[cfg(test)]
