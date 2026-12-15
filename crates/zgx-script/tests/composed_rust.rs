@@ -103,3 +103,38 @@ fn a_composition_before_named_views_says_nothing() {
     ui.prepare_frame();
     assert!(!zgx::compose::told_late(&ui.runtime));
 }
+
+/// What a mount point adds to the scene: one region for what goes before
+/// and after it, one for its wraps, a box (what moves into them) holding
+/// the element (which hides itself) and what is in its place, and its
+/// first and last child's; then a node for each view owners add, and
+/// nothing more as they come and go.
+#[test]
+fn a_mount_point_adds_six_nodes_and_one_a_view_added() {
+    use zgx::compose::prelude::*;
+    use zgx_script::composition::Place;
+    let rows =
+        || column().children((0..10).map(|i| row().class("row").child(text(format!("Row {i}")))));
+    // Before the thread's first composition: plain views.
+    let mut plain = Ui::new(400., 300.);
+    let _plain = plain.mount(rows());
+    plain.prepare_frame();
+    let plain = plain.scene.borrow().len();
+
+    let mut ui = Ui::new(400., 300.);
+    let composition = Composition::of(&ui.runtime);
+    let _handle = ui.mount(rows());
+    ui.prepare_frame();
+    let points = ui.scene.borrow().len();
+    assert_eq!(points, plain + 6 * 10);
+    let owner = composition.owner("badges");
+    owner
+        .contribute(".row", Place::After, || text("new"))
+        .expect("a target");
+    ui.prepare_frame();
+    assert_eq!(ui.scene.borrow().len(), points + 10);
+    assert_eq!(texts(&ui).iter().filter(|t| *t == "new").count(), 10);
+    owner.retract();
+    ui.prepare_frame();
+    assert_eq!(ui.scene.borrow().len(), points);
+}
