@@ -4131,23 +4131,36 @@ fn source_linted(
             };
             let lit = match written {
                 Some(color) => Lit::Color(color),
-                None => {
-                    let value = lua.unpack::<Value>(other)?;
-                    match lit(&value, ty) {
-                        // `"normal"` is `line_height`'s alone.
-                        Some(Lit::Str(_)) if matches!(ty, Ty::Num) && name != "line_height" => {
-                            refused_lit(&value, ty, name)?
-                        }
-                        Some(lit) => lit,
-                        None => refused_lit(&value, ty, name)?,
-                    }
-                }
+                None => literal_lit(&lua.unpack::<Value>(other)?, ty, name)?,
             };
             if !raw {
                 lint_literal(lua, name, &lit, lint)?;
             }
             Ok(Source::Lit(lit))
         }
+    }
+}
+/// A literal a script wrote, as `source_linted` reads it: checked by the
+/// design lint.
+fn literal(
+    lua: &Lua,
+    ty: Ty,
+    name: &str,
+    value: &Value,
+    lint: Option<crate::DesignLint>,
+) -> mlua::Result<Source> {
+    let lit = literal_lit(value, ty, name)?;
+    lint_literal(lua, name, &lit, lint)?;
+    Ok(Source::Lit(lit))
+}
+fn literal_lit(value: &Value, ty: Ty, name: &str) -> mlua::Result<Lit> {
+    match lit(value, ty) {
+        // `"normal"` is `line_height`'s alone.
+        Some(Lit::Str(_)) if matches!(ty, Ty::Num) && name != "line_height" => {
+            refused_lit(value, ty, name)
+        }
+        Some(lit) => Ok(lit),
+        None => refused_lit(value, ty, name),
     }
 }
 /// The design lint's check of a literal `name` is set to (`source_linted`).
@@ -5361,7 +5374,28 @@ pub(crate) fn fill(lua: &Lua, mut node: Node, table: Option<&Table>) -> mlua::Re
 #[derive(Default)]
 struct TextArgs {
     content: mlua::Value,
+    /// The content when it is a string, copied (`content` stays nil).
+    written: Option<zgx::TextStr>,
     literal: Option<bool>,
+}
+impl TextArgs {
+    /// The content as text: a string a template unless `literal`, as
+    /// `text_of` reads it.
+    fn text(self, lua: &Lua, what: &str) -> mlua::Result<Text> {
+        let literal = self.literal.unwrap_or(false);
+        match self.written {
+            Some(text) if literal || !text.contains(['{', '}']) => Ok(Text::Literal(text)),
+            Some(text) => template(lua, &text),
+            None => text_of(lua, self.content, what, literal),
+        }
+    }
+}
+/// A string's bytes as text, as `lossy` reads them.
+fn written_text(bytes: &[u8]) -> zgx::TextStr {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => zgx::TextStr::new(text),
+        Err(_) => zgx::TextStr::new(&String::from_utf8_lossy(bytes)),
+    }
 }
 /// A numeric literal read without making either intermediate value enum.
 struct StackNumber(Option<f64>);
@@ -5385,6 +5419,59 @@ impl FromLua for StackNumber {
         Ok(Self(number))
     }
 }
+/// An SVG's text as its source (`code:` and the text), the one made lately
+/// for the same text given again: a list's rows show the same few icons.
+/// `None` for text that is not UTF-8.
+fn svg_code(code: &[u8]) -> Option<crate::Str> {
+    /// The sources kept, each of an SVG no longer than `KEPT_LEN`.
+    const KEPT: usize = 8;
+    const KEPT_LEN: usize = 16 << 10;
+    thread_local! {
+        static RECENT: RefCell<Vec<crate::Str>> = const { RefCell::new(Vec::new()) };
+    }
+    RECENT.with_borrow_mut(|recent| {
+        if let Some(src) = recent.iter().find(|src| src.as_bytes()[5..] == *code) {
+            return Some(src.clone());
+        }
+        let src = crate::Str::joined("code:", std::str::from_utf8(code).ok()?);
+        if code.len() <= KEPT_LEN {
+            if recent.len() == KEPT {
+                recent.remove(0);
+            }
+            recent.push(src.clone());
+        }
+        Some(src)
+    })
+}
+/// A boolean literal, as `StackNumber` reads a number.
+struct StackBool(Option<bool>);
+impl FromLua for StackBool {
+    fn from_lua(value: mlua::Value, _: &Lua) -> mlua::Result<Self> {
+        Ok(Self(value.as_boolean()))
+    }
+    unsafe fn from_stack(idx: std::ffi::c_int, lua: &mlua::state::RawLua) -> mlua::Result<Self> {
+        use mlua::ffi;
+        let state = lua.state();
+        // SAFETY: as `StackNumber`'s.
+        let boolean = unsafe {
+            (ffi::lua_type(state, idx) == ffi::LUA_TBOOLEAN)
+                .then(|| ffi::lua_toboolean(state, idx) != 0)
+        };
+        Ok(Self(boolean))
+    }
+}
+/// A string or boolean literal where it lies, as `Value`: what the general
+/// conversion gives it, without the reference it makes first. `None` for
+/// the rest, and for a long string (a text of its own).
+fn stack_scalar(value: &mlua::StackValue) -> mlua::Result<Option<Value>> {
+    Ok(match value.as_bytes() {
+        Some(bytes) if bytes.len() <= zgx::text::LONG => {
+            Some(Value::Str(crate::value::str_of(bytes)))
+        }
+        Some(_) => None,
+        None => value.get::<StackBool>()?.0.map(Value::Bool),
+    })
+}
 /// As `fill`, in place (a node is large to move), keeping a text's own
 /// fields in `text`.
 fn fill_from(
@@ -5406,7 +5493,12 @@ fn fill_from(
         if borrowed.as_bytes().is_none() {
             match borrowed.to_value()? {
                 mlua::Value::Integer(1) if let Some(text) = text.as_deref_mut() => {
-                    text.content = value.to_value()?;
+                    // A string copied where it lies: no reference made, and
+                    // its bytes borrowed once.
+                    match value.as_bytes() {
+                        Some(bytes) => text.written = Some(written_text(bytes)),
+                        None => text.content = value.to_value()?,
+                    }
                 }
                 // An `i32` in the browser (Luau's integer on wasm32).
                 #[allow(clippy::unnecessary_cast)]
@@ -5439,7 +5531,12 @@ fn fill_from(
                     lint_literal(lua, prop.name(), &lit, lint)?;
                     Source::Lit(lit)
                 }
-                None => source_linted(lua, prop.ty(), prop.name(), value.to_value()?, lint)?,
+                // Strings and booleans (`align = "center"`, `w_full =
+                // true`) as they lie too.
+                None => match stack_scalar(&value)? {
+                    Some(scalar) => literal(lua, prop.ty(), prop.name(), &scalar, lint)?,
+                    None => source_linted(lua, prop.ty(), prop.name(), value.to_value()?, lint)?,
+                },
             };
             node.props.push((prop, source));
             return Ok(());
@@ -6567,8 +6664,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             let mut args = TextArgs::default();
             let mut node = Node::new(owner, Kind::Text(Text::Literal(zgx::TextStr::empty())));
             fill_from(lua, &mut node, &table, Some(&mut args), lint)?;
-            let literal = args.literal.unwrap_or(false);
-            node.kind = Kind::Text(text_of(lua, args.content, "ui.text", literal)?);
+            node.kind = Kind::Text(args.text(lua, "ui.text")?);
             node_ud(lua, node)
         })?,
     )?;
@@ -6603,8 +6699,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             let (owner, lint) = owner_and_lint(lua)?;
             let mut node = Node::new(owner, empty);
             fill_from(lua, &mut node, &table, Some(&mut args), lint)?;
-            let literal = args.literal.unwrap_or(false);
-            let text = text_of(lua, args.content, "ui.markdown_view", literal)?;
+            let text = args.text(lua, "ui.markdown_view")?;
             node.kind = Kind::Markdown { text, options };
             // Prose: selectable as a web page's is, unless asked not to be.
             if node.selectable.is_none() {
@@ -6657,9 +6752,13 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                         mlua::Value::Nil => {
                             return Err(mlua::Error::runtime(format!("ui.{name} needs `src`")));
                         }
+                        mlua::Value::String(code) if let Some(src) = svg_code(&code.as_bytes()) => {
+                            Source::Lit(Lit::Str(src))
+                        }
+                        // A number, or text that is not UTF-8 (refused).
                         code => {
                             let code: String = lua.unpack(code)?;
-                            Source::Lit(Lit::Str(format!("code:{code}").into()))
+                            Source::Lit(Lit::Str(crate::Str::joined("code:", &code)))
                         }
                     },
                     // A bitmap (`ui.bitmap`, a pasted image) shown as it is.
@@ -8995,6 +9094,37 @@ mod tests {
         );
     }
 
+    /// `ui.svg { code = ... }`'s source is made once for each text lately
+    /// given (a list's rows show the same icons), and is that text after
+    /// `code:` whichever way it was made.
+    #[test]
+    fn an_svg_code_given_again_shares_its_source() {
+        use super::svg_code;
+        let icon = |i: usize| format!("<svg id='{i}'/>");
+        let first = svg_code(icon(0).as_bytes()).unwrap();
+        assert_eq!(&*first, "code:<svg id='0'/>");
+        let again = svg_code(icon(0).as_bytes()).unwrap();
+        assert!(crate::Str::ptr_eq(&first, &again), "made again");
+        // Eight others since: the first is made anew, the same text.
+        for i in 1..=8 {
+            assert_eq!(svg_code(icon(i).as_bytes()).unwrap()[5..], icon(i));
+        }
+        let anew = svg_code(icon(0).as_bytes()).unwrap();
+        assert!(!crate::Str::ptr_eq(&first, &anew));
+        assert_eq!(anew, first);
+        // Text that is not UTF-8 is left to `String`, which refuses it.
+        assert!(svg_code(b"<svg>\xff</svg>").is_none());
+        // Long text is not kept, but read alike.
+        let long = format!("<svg>{}</svg>", " ".repeat(16 << 10));
+        let (a, b) = (
+            svg_code(long.as_bytes()).unwrap(),
+            svg_code(long.as_bytes()).unwrap(),
+        );
+        assert!(!crate::Str::ptr_eq(&a, &b));
+        assert_eq!(a, b);
+        assert_eq!(&a[5..], long);
+    }
+
     /// A style key read by its atom keeps the same numeric bits and fallback
     /// errors as one read by its name (a VM with no `style_atoms`).
     #[test]
@@ -9086,10 +9216,15 @@ mod tests {
                 mlua::Value::Number(4.),
                 mlua::Value::Number(0.5),
                 mlua::Value::Boolean(true),
+                mlua::Value::Boolean(false),
             ];
-            for text in ["#336699", "12", "center", "$accent"] {
+            // Strings read where they lie, UTF-8 or not.
+            for text in ["#336699", "12", "center", "$accent", "cent\u{fffd}r"] {
                 values.push(mlua::Value::String(lua.create_string(text).unwrap()));
             }
+            values.push(mlua::Value::String(
+                lua.create_string(b"cent\xffr").unwrap(),
+            ));
             values.push(mlua::Value::Table(
                 lua.create_sequence_from([2., 3.]).unwrap(),
             ));
