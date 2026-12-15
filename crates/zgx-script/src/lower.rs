@@ -4795,6 +4795,8 @@ fn build(
 }
 
 /// An icon: `src`'s picture, tinted as `tint` says (in `theme`, a token).
+/// Inlined into `kind_view`, where it was written.
+#[inline(always)]
 fn svg_view(
     label: &str,
     src: &Source,

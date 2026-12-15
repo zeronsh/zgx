@@ -287,7 +287,7 @@ pub(crate) fn tag(arena: &Arena, at: u32) -> &'static str {
 
 /// An element with no styles or children of its own (a show, a switch),
 /// its parts at `at` in their list: its handle.
-pub(crate) fn push_bare(arena: &mut Arena, kind: u8, at: u32) -> mlua::Result<mlua::Value> {
+pub(crate) fn push_bare(arena: &mut Arena, kind: u8, at: u32) -> mlua::Result<mlua::LightUserData> {
     arena.nodes.push(Made {
         kind,
         props: 0,

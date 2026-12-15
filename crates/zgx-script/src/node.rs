@@ -3226,6 +3226,16 @@ fn made_in(
     fill_children(lua, &mut node, items)?;
     node_ud(lua, node).map(Element::UserData)
 }
+/// `ui.svg` while a row builds into an arena (`direct_container`).
+#[cold]
+#[inline(never)]
+fn direct_svg(lua: &Lua, kind: Kind, table: &Table) -> mlua::Result<Element> {
+    let (owner, lint) = owner_and_lint(lua)?;
+    let mut node = Node::new(owner, kind);
+    let arena = lend_props(&mut node);
+    let items = fill_props(lua, &mut node, table, None, lint)?;
+    made_in(lua, arena, node, items)
+}
 // What `ui.row`, `ui.text` and the like give the script: a node
 // (`UserData`), or an element of the row being built's arena (`Light`),
 // pushed as it is.
@@ -7080,15 +7090,14 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     }
                 } else {
                     // An element of the row being built's arena, if plain
-                    // (`made`).
-                    let (owner, lint) = owner_and_lint(lua)?;
-                    let mut node = Node::new(owner, Kind::Svg { label, src });
-                    let arena = lend_props(&mut node);
-                    let items = fill_props(lua, &mut node, &table, None, lint)?;
-                    return made_in(lua, arena, node, items);
+                    // (`made_in`).
+                    if crate::direct::active() {
+                        return direct_svg(lua, Kind::Svg { label, src }, &table);
+                    }
+                    Kind::Svg { label, src }
                 };
                 node_ud(lua, fill(lua, Node::new(owner(lua)?, kind), Some(&table))?)
-                    .map(mlua::Value::UserData)
+                    .map(Element::UserData)
             })?,
         )?;
     }
@@ -7455,7 +7464,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             |lua, (when, then, otherwise): (mlua::Value, mlua::Value, mlua::Value)| {
                 let when = source(lua, Ty::Bool, "show condition", when)?;
                 // An element of the row being built's arena (`direct`).
-                if let Some(arena) = crate::direct::current() {
+                if crate::direct::active()
+                    && let Some(arena) = crate::direct::current()
+                {
                     let then =
                         branch_kid(lua, &arena, then, "ui.show's content", BuildOf::ShowContent)?;
                     let otherwise = match otherwise.is_nil() {
@@ -7473,7 +7484,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     owned_by(&mut arena, owner);
                     arena.shows.push((when, then, otherwise));
                     let at = arena.shows.len() as u32 - 1;
-                    return crate::direct::push_bare(&mut arena, crate::direct::SHOW, at);
+                    return crate::direct::push_bare(&mut arena, crate::direct::SHOW, at)
+                        .map(Element::Light);
                 }
                 let then = expect_branch(lua, then, "ui.show's content", BuildOf::ShowContent)?;
                 let otherwise = (!otherwise.is_nil())
@@ -7497,7 +7509,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                         },
                     ),
                 )
-                .map(mlua::Value::UserData)
+                .map(Element::UserData)
             },
         )?,
     )?;
@@ -7752,7 +7764,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             |lua, (value, cases, default): (mlua::Value, Table, mlua::Value)| {
                 let value = source(lua, Ty::Str, "switch value", value)?;
                 // An element of the row being built's arena (`direct`).
-                if let Some(arena) = crate::direct::current() {
+                if crate::direct::active()
+                    && let Some(arena) = crate::direct::current()
+                {
                     let mut list = Vec::new();
                     for pair in cases.pairs::<Value, mlua::Value>() {
                         let (key, node) = pair?;
@@ -7779,7 +7793,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     let count = arena.cases.len() as u32 - start;
                     arena.switches.push((value, start, count, default));
                     let at = arena.switches.len() as u32 - 1;
-                    return crate::direct::push_bare(&mut arena, crate::direct::SWITCH, at);
+                    return crate::direct::push_bare(&mut arena, crate::direct::SWITCH, at)
+                        .map(Element::Light);
                 }
                 let mut list = Vec::new();
                 for pair in cases.pairs::<Value, mlua::Value>() {
@@ -7805,7 +7820,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                         },
                     ),
                 )
-                .map(mlua::Value::UserData)
+                .map(Element::UserData)
             },
         )?,
     )?;
