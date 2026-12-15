@@ -1199,6 +1199,9 @@ pub(crate) struct LineCache {
     tail: RefCell<Option<Tail>>,
     /// Highlighted lines, by their text and what the line before left.
     colored: RefCell<HashMap<(Box<str>, u32), Colored>>,
+    /// Counts each change that may give a line other spans, or its spans
+    /// other looks, in a layout it had (`spans_generation`).
+    spans_changed: Cell<u64>,
 }
 /// What few editors' lines have (`LineCache::rare`): their atoms' spans
 /// and their spans' looks.
@@ -1716,6 +1719,7 @@ impl LineCache {
     /// Style lines with `highlighter` (none: the editor's style).
     pub(crate) fn set_highlighter(&self, highlighter: Option<SpanHighlighter>) {
         *self.highlighter.borrow_mut() = highlighter;
+        self.spans_changed.set(self.spans_changed.get() + 1);
         // Lines with room are asked for in `styled` whatever their spans, and
         // are measured again: their room may depend on its states.
         let room = self.has_insets();
@@ -1732,6 +1736,7 @@ impl LineCache {
     /// Ask the highlighter for the colours of lines shown anew (a theme's):
     /// what lines leave the next, and so the room of those with some, holds.
     pub(crate) fn recolor(&self) {
+        self.spans_changed.set(self.spans_changed.get() + 1);
         let room = self.has_insets();
         self.shapes.set(room);
         self.tall.set(false);
@@ -1764,6 +1769,7 @@ impl LineCache {
             None => {
                 rare.pictured |= look.picture.is_some();
                 rare.looks.push(look);
+                self.spans_changed.set(self.spans_changed.get() + 1);
                 rare.looks.len() - 1
             }
         };
@@ -1865,6 +1871,7 @@ impl LineCache {
     }
     /// Its atoms' spans over the whole text, by start (none: no atom styled).
     pub(crate) fn set_atom_spans(&self, spans: Option<LineSpans>) {
+        self.spans_changed.set(self.spans_changed.get() + 1);
         if let Some(spans) = &spans
             && !self.shapes.get()
             && spans.iter().any(|(_, style)| style.shapes())
@@ -1877,6 +1884,12 @@ impl LineCache {
             rare.get_or_insert_default().atom_spans = spans.map(Rc::new);
             self.rare_set.set(true);
         }
+    }
+    /// Changes so far that may give a line other spans or looks in the
+    /// same layout: a line placed with them as they were is still right
+    /// while this holds.
+    pub(crate) fn spans_generation(&self) -> u64 {
+        self.spans_changed.get()
     }
     /// Whether a line's spans shape it now that did not before: what was
     /// laid out without them is laid out again.
@@ -2193,6 +2206,9 @@ pub(crate) struct LinesLayout {
     /// The longest line's bytes, for the unwrapped width.
     longest: usize,
     widest: Cell<f32>,
+    /// Lines `lines_between` shaped in this layout, one run (rows of a
+    /// fixed height only): a scroll shapes those coming into view alone.
+    shaped_rows: Cell<(usize, usize)>,
     heights: Option<RefCell<Heights>>,
     shape: LineShaper,
     rich: RichLineShaper,
@@ -2370,6 +2386,7 @@ impl LinesLayout {
             advance: advance.max(0.),
             longest,
             widest: Cell::new(0.),
+            shaped_rows: Cell::new((0, 0)),
             heights: None,
             shape,
             rich,
@@ -2507,6 +2524,7 @@ impl LinesLayout {
             advance: old.advance,
             longest: old.longest,
             widest: Cell::new(old.widest.get()),
+            shaped_rows: Cell::new((0, 0)),
             heights: None,
             shape: old.shape.clone(),
             rich: old.rich.clone(),
@@ -2579,6 +2597,12 @@ impl LinesLayout {
     pub(crate) fn line_of(&self, offset: usize) -> usize {
         self.text.line_of(offset)
     }
+    /// Whether every line is a row high, where the layout says (none's
+    /// height is learnt as it is shaped): a line's place and box hold for
+    /// the layout's life.
+    pub(crate) fn fixed_rows(&self) -> bool {
+        self.heights.is_none()
+    }
     /// Where line `i` starts down the layout.
     pub(crate) fn top(&self, i: usize) -> f32 {
         match &self.heights {
@@ -2606,11 +2630,27 @@ impl LinesLayout {
     pub(crate) fn lines_between(&self, top: f32, bottom: f32) -> Range<usize> {
         let first = self.line_at(top);
         let mut end = first;
+        // Rows of a fixed height: those shaped before (the last frame's,
+        // most of them) are shaped still, their widths counted.
+        let (from, to) = match self.fixed_rows() {
+            true => self.shaped_rows.get(),
+            false => (0, 0),
+        };
         // Shaping a wrapped line corrects its height, which moves those
         // below: each is placed after the one above it is shaped.
         while end < self.line_count() && self.top(end) < bottom {
-            self.line(end);
+            if !(from..to).contains(&end) {
+                self.line(end);
+            }
             end += 1;
+        }
+        if self.fixed_rows() {
+            // The run grows by what it touches, else starts again.
+            self.shaped_rows
+                .set(match first <= to && end >= from && from < to {
+                    true => (first.min(from), end.max(to)),
+                    false => (first, end),
+                });
         }
         first..end.max(first + 1).min(self.line_count())
     }
