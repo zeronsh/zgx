@@ -1909,7 +1909,19 @@ fn apply_resolved(
     }
 
     let mut content_options = crate::layout::LayoutOptions::default();
+    // A scroll view's padding is its content's, as CSS's scroll container's
+    // is: it scrolls with what it holds, and the view clips at its padding
+    // box, not inside it. (A menu's stays put around what scrolls.)
+    let mut content_padding = None;
     if layout_target {
+        if content_layout.is_some_and(|content| ui.scene.borrow().is_scroll_content(content)) {
+            let padding = style
+                .padding_edges
+                .take()
+                .unwrap_or(crate::scene::Insets::all(style.padding));
+            style.padding = 0.;
+            content_padding = (padding != crate::scene::Insets::default()).then_some(padding);
+        }
         style.gap = 0.;
         style.align = crate::scene::Align::Stretch;
         style.justify = crate::scene::Justify::Start;
@@ -1965,6 +1977,8 @@ fn apply_resolved(
     if let Some(content) = content_layout {
         let mut content_style = scene.style(content);
         content_style.gap = resolved.gap.get().unwrap_or(0.);
+        content_style.padding = 0.;
+        content_style.padding_edges = content_padding;
         content_style.align = resolved.align.unwrap_or(crate::scene::Align::Stretch);
         content_style.justify = resolved.justify.unwrap_or(crate::scene::Justify::Start);
         content_style.layout_options =
@@ -2189,6 +2203,10 @@ fn apply_rare(
     // call, in mount_style's hot closure.
     if crate::style::is_no_rare(rare) && !scene.is_special(node) {
         return;
+    }
+    // A maximum, on what may grow: its line may lay it out last.
+    if rare.max_width.is_some() || rare.max_height.is_some() {
+        scene.note_deferring(node);
     }
     let cold = rare.cold.as_deref();
     if cold.is_some() || scene.has_cold_styles(target) || scene.has_cold_styles(node) {

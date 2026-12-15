@@ -48,6 +48,30 @@ controls_set_their_states :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_segmented_control_chooses_by_text :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	role := ui.state("design")
+	ui.mount(h, ui.column({
+		ui.segmented({
+			ui.label("Role"),
+			ui.value(role),
+			ui.option("eng"),
+			ui.option_label("Engineer"),
+			ui.option("design"),
+			ui.option_label("Designer"),
+			ui.option("pm"),
+		}),
+	}))
+	testing.expect(t, ui.has_text(h, "Engineer") && ui.has_text(h, "Designer") && ui.has_text(h, "pm"))
+	testing.expect_value(t, ui.get(role), "design")
+	testing.expect(t, ui.click(h, "Engineer"))
+	testing.expect_value(t, ui.get(role), "eng")
+	testing.expect(t, ui.click(h, "pm"))
+	testing.expect_value(t, ui.get(role), "pm")
+}
+
+@(test)
 a_select_shows_its_choice_and_picks_from_its_menu :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
@@ -74,6 +98,38 @@ a_select_shows_its_choice_and_picks_from_its_menu :: proc(t: ^testing.T) {
 	ui.set(fruit, "")
 	ui.wait(h, 0)
 	testing.expect(t, ui.has_text(h, "Pick one"))
+}
+
+@(test)
+a_select_chooses_by_number :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	size := ui.state(12)
+	ui.mount(h, ui.column({
+		ui.select({
+			ui.label("Size"),
+			ui.value(size),
+			ui.placeholder("Pick one"),
+			ui.option(10),
+			ui.option_label("Small"),
+			ui.option(12),
+			ui.option_label("Medium"),
+			ui.option(16),
+		}),
+	}))
+	testing.expect(t, ui.has_text(h, "Medium"))
+	testing.expect(t, ui.click(h, "Medium"))
+	testing.expect(t, ui.has_text(h, "Small") && ui.has_text(h, "16"))
+	testing.expect(t, ui.click(h, "16"))
+	testing.expect_value(t, ui.get(size), 16)
+	ui.set(size, 10)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Small"))
+	// None of its numbers: the placeholder.
+	ui.set(size, 7)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Pick one"))
+	testing.expect_value(t, ui.get(size), 7)
 }
 
 Cities :: struct {
@@ -335,4 +391,61 @@ a_selects_live_options_follow_what_they_read :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(h, "Pomme") && !ui.has_text(h, "Apple"))
 	testing.expect(t, ui.click(h, "Pomme"))
 	testing.expect(t, ui.has_text(h, "Poire"))
+}
+
+Torn :: struct {
+	words: [4]u64,
+	at:    ui.Drag,
+	n:     int,
+	take:  bool,
+}
+torn: Torn
+
+// A tab released outside every window is torn off: `on_tear_off` hears its
+// word and where it was let go, with the grab point (to open it in a window
+// under the pointer, `Window.under_pointer`); taken, it leaves the strip.
+@(test)
+a_tab_released_outside_the_window_is_torn_off :: proc(t: ^testing.T) {
+	h := ui.headless(800, 600)
+	defer ui.destroy(h)
+	files := ui.items_of(1, 2, 3)
+	defer ui.release_items(files)
+	chosen := ui.state(1)
+	torn = {take = true}
+	ui.mount(h, ui.column({
+		ui.tabs({
+			items = files,
+			chosen = chosen,
+			reorderable = true,
+			tab = proc(w: u64, _: rawptr) -> ui.Tab {return {tab_names[w], false}},
+			panel = proc(r: ui.Row) -> ui.Node {return ui.text({"panel"})},
+			on_tear_off = proc(word: u64, at: ui.Drag, _: rawptr) -> bool {
+				if torn.n < len(torn.words) {torn.words[torn.n] = word}
+				torn.n += 1
+				torn.at = at
+				return torn.take
+			},
+		}, {ui.label("Files")}),
+	}))
+	// Let go over the strip: moved, not torn off.
+	testing.expect(t, ui.drag_out(h, "Two", 10, 10))
+	testing.expect_value(t, torn.n, 0)
+	testing.expect_value(t, ui.count_items(files), 3)
+	// Let go below the window.
+	tab, _ := ui.headless_bounds(h, "Two")
+	testing.expect(t, ui.drag_out(h, "Two", 300, 700))
+	testing.expect_value(t, torn.n, 1)
+	testing.expect_value(t, torn.words[0], 2)
+	testing.expect(t, torn.at.x == 300 && torn.at.y == 700)
+	testing.expectf(t, torn.at.grab_x > 0 && torn.at.grab_y > 0 && torn.at.grab_x <= tab[2] + 32, "the grab point within the tab: %v", torn.at)
+	testing.expect_value(t, ui.count_items(files), 2)
+	testing.expect_value(t, ui.index_of(files, 2), -1)
+	testing.expect(t, !ui.has_text(h, "Two"))
+	// Not taken: it stays.
+	torn.take = false
+	testing.expect(t, ui.drag_out(h, "Three", 900, 300))
+	testing.expect_value(t, torn.n, 2)
+	testing.expect_value(t, torn.words[1], 3)
+	testing.expect_value(t, ui.count_items(files), 2)
+	testing.expect(t, ui.has_text(h, "Three"))
 }

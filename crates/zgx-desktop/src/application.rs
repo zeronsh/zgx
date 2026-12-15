@@ -351,8 +351,9 @@ enum Event {
     ImagesDecoded,
     #[cfg(target_os = "linux")]
     NativeFiles(u64, crate::wayland_data::FileEvent),
-    /// The desktop's appearance settings changed (`linux_appearance`).
-    #[cfg(target_os = "linux")]
+    /// The desktop's appearance settings changed (`linux_appearance`;
+    /// on Windows `UISettings`' events, `system_colors::watch`).
+    #[cfg(any(target_os = "linux", windows))]
     AppearanceChanged,
     /// Native menu items were chosen (`NATIVE_MENU_CHOSEN`): carry them out.
     #[cfg(target_os = "macos")]
@@ -1486,7 +1487,7 @@ impl Application {
         let mut host = WindowManager {
             #[cfg(target_os = "linux")]
             native_data: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             appearance: None,
             _native_events: native_events,
             application_event: self.application_event,
@@ -1727,11 +1728,16 @@ enum Pace {
     /// A live scroll's or input's: no later cadence, and ready past its
     /// point it hands over at once.
     Live,
+    /// The display link's (an animation at full rate), above 60 Hz: as
+    /// `Steady`'s, its point `Latch::FAST_LEAD` before the refresh.
+    Paced,
 }
-/// The pace of a frame made now: `live` input, `notched` (`hands_over_live`).
+/// The pace of a frame made now: `live` input, `notched` (`hands_over_live`),
+/// `paced` by the display link (`takes_grid`).
 #[cfg(target_os = "macos")]
-fn pace_of(live: bool, notched: bool) -> Pace {
+fn pace_of(live: bool, notched: bool, paced: bool) -> Pace {
     match (live, hands_over_live(live, notched)) {
+        (false, _) if paced => Pace::Paced,
         (false, _) => Pace::Steady,
         (true, true) => Pace::Live,
         (true, false) => Pace::Notch,
@@ -1838,6 +1844,16 @@ fn sync_caret(
 }
 
 /// (see `ALIGN_EARLY`).
+/// Whether a steady frame keeps to the refresh grid (`Latch`). One the
+/// display link paces (an animation at full rate) does above 60 Hz
+/// (`Pace::Paced`): it starts about 4 ms before a refresh, and handed over
+/// as soon as ready, 1.6 ms before it (`align_wait`), each frame landed on
+/// one side of the window server's latch or the other. At 60 Hz it still
+/// goes when ready.
+#[cfg(target_os = "macos")]
+fn takes_grid(link_paced: bool, period: std::time::Duration) -> bool {
+    !link_paced || period < crate::scroll_resample::SLOW_REFRESH
+}
 #[cfg(any(target_os = "macos", test))]
 fn align_wait(
     left: std::time::Duration,
@@ -1967,6 +1983,31 @@ impl Latch {
     /// intervals late, p99 28 ms); at 2 ms none (p99 21 ms), lighter windows
     /// alike or better. Closer than 2 ms gained nothing.
     const LEAD: std::time::Duration = std::time::Duration::from_micros(2000);
+    /// How long before a refresh a live scroll's or an animation's frame
+    /// presents above 60 Hz. At `LEAD` frames of a 120 Hz display (M5,
+    /// macOS 26) handed over on the window server's latch: one composite
+    /// shown 2 ms after, the next 6.5, and each switch between them a
+    /// refresh missed or a frame never shown, 40 in a 10 s scroll (4 rounds,
+    /// `scripts/macos_scroll_probe.py`) against AppKit's 18. At 3.5 and 4 ms
+    /// 3, at 5 ms none, input to present 13.7 → 10.5 ms (AppKit's 14.4), the
+    /// window server's CPU the same. A live frame not ready by then hands
+    /// over at once, as before. An animation's frames (`Pace::Paced`; an
+    /// animated list offset and a moving column, 10 s each, 5 rounds) missed
+    /// 82 and 58 refreshes handed over when ready (`align_wait`), 77 at
+    /// `LEAD`, 13 and 8 at 3.5 ms, 6 and 4 at 5 ms, against AppKit's 1 and
+    /// Core Animation's 11: starting at the link's tick, about 4 ms before a
+    /// refresh, they now always show on the refresh after. Other steady
+    /// frames keep to `LEAD`: started at a refresh, a stream of 3.5 ms
+    /// frames would otherwise show every other refresh.
+    const FAST_LEAD: std::time::Duration = std::time::Duration::from_micros(5000);
+    /// How long before a refresh of `period` a frame at `pace` presents.
+    fn lead(period: std::time::Duration, pace: Pace) -> std::time::Duration {
+        let fast = matches!(pace, Pace::Live | Pace::Paced);
+        match fast && period < crate::scroll_resample::SLOW_REFRESH {
+            true => Self::FAST_LEAD,
+            false => Self::LEAD,
+        }
+    }
     /// How early before its point a frame must be ready, `RETURN` frames in a
     /// row, before a later cadence gives way to the coming point: a stream
     /// ready near a point, some frames just before and some just after, all
@@ -2027,18 +2068,20 @@ impl Latch {
         let ready = now
             .checked_sub(std::mem::take(&mut self.held))
             .unwrap_or(now);
-        let (mut at, early, kept) = self.choose(ready, origin, period, pace != Pace::Steady);
+        let lead = Self::lead(period, pace);
+        let keeps_cadence = matches!(pace, Pace::Steady | Pace::Paced);
+        let (mut at, early, kept) = self.choose(ready, origin, period, !keeps_cadence, lead);
         let chosen = at;
         while at < now {
             at += period;
         }
         // Ready past its own refresh's point, `at` is the next's, nearly a
         // refresh away: a live scroll's hands over now instead, and shows on
-        // the refresh it just missed (the point is `LEAD` ahead of it, more
+        // the refresh it just missed (the point is `lead` ahead of it, more
         // than the window server needs) or the one `at` is for, as it would
         // have; the main thread is free for the next frame meanwhile. `at`
         // stays the cadence frames keep to once the scroll ends.
-        let missed = at.saturating_duration_since(now) > period.saturating_sub(Self::LEAD);
+        let missed = at.saturating_duration_since(now) > period.saturating_sub(lead);
         let hand_over = match live && missed {
             true => now,
             false => at,
@@ -2089,16 +2132,18 @@ impl Latch {
         self.last = Some((ready, at));
         hand_over
     }
-    /// The point a frame ready at `ready` presents at, the count of frames
-    /// comfortably early on a later cadence that it leaves, and whether that
-    /// cadence put it a refresh later than it could have shown. `live` (a
-    /// scroll, or input just now): no later cadence holds it.
+    /// The point a frame ready at `ready` presents at, `lead` before a
+    /// refresh, the count of frames comfortably early on a later cadence that
+    /// it leaves, and whether that cadence put it a refresh later than it
+    /// could have shown. `live` (a scroll, or input just now): no later
+    /// cadence holds it.
     fn choose(
         &self,
         ready: std::time::Instant,
         origin: std::time::Instant,
         period: std::time::Duration,
         live: bool,
+        lead: std::time::Duration,
     ) -> (std::time::Instant, u8, bool) {
         // The phase of `ready` on the grid, either side of `origin`.
         let period_ns = period.as_nanos().max(1);
@@ -2107,7 +2152,7 @@ impl Latch {
             None => (period_ns - origin.duration_since(ready).as_nanos() % period_ns) % period_ns,
         };
         let phase = std::time::Duration::from_nanos(since as u64);
-        let point = ready - phase + period.saturating_sub(Self::LEAD);
+        let point = ready - phase + period.saturating_sub(lead);
         let first = if point >= ready {
             point
         } else {
@@ -2153,9 +2198,10 @@ impl Latch {
         now: std::time::Instant,
         origin: std::time::Instant,
         period: std::time::Duration,
+        pace: Pace,
     ) -> std::time::Instant {
         let ready = now + self.work;
-        let (point, _, _) = self.choose(ready, origin, period, false);
+        let (point, _, _) = self.choose(ready, origin, period, false, Self::lead(period, pace));
         self.room = point
             .saturating_duration_since(ready)
             .saturating_sub(Self::KEEP);
@@ -2316,6 +2362,13 @@ struct Host {
     /// and what it was last told.
     #[cfg(all(target_os = "linux", zgx_winit_patched))]
     ibus_surrounding: Option<Option<(String, u32, u32)>>,
+    /// The composition IBus shows in commit mode, for the field losing
+    /// focus to take (`ibus_target`).
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    ibus_commit_preedit: Option<String>,
+    /// The caret IBus was last told (`sync_ime_area`).
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    ibus_cursor: Option<[i32; 4]>,
     native_focused: bool,
     x11: bool,
     /// The scale its content draws at: the display's times the window's
@@ -2533,6 +2586,14 @@ struct Host {
     /// matter, so animating geometry need not be hit-tested every frame.
     pointer_inside: bool,
     ime_geometry: Option<Rect>,
+    /// The focused editor's selection and composition (text and caret) as
+    /// the view's input context was last told they moved
+    /// (`sync_ime_area`).
+    #[cfg(target_os = "macos")]
+    ime_marked: Option<((usize, usize), Option<zgx::text_edit::Preedit>)>,
+    /// Windows' system caret, at the focused editor's (`sync_ime_area`).
+    #[cfg(windows)]
+    system_caret: crate::system_caret::SystemCaret,
     ime_target: Option<NodeId>,
     /// A password field has the keyboard (`native_ime::password_focused`):
     /// on macOS, secure keyboard entry is on meanwhile.
@@ -2751,13 +2812,22 @@ impl Host {
                         let (count, last) = (entries.len(), entries.last().map(|e| e.after));
                         let as_timed = crate::wheel_tape::notches_as_timed(&text);
                         tape.play(std::time::Instant::now(), entries, at, as_timed);
+                        // When it starts, on the clock a capture's display
+                        // times are on (scripts/macos_scroll_probe.swift).
+                        #[cfg(target_os = "macos")]
+                        let since = format!(
+                            ", from host time {:.6} s",
+                            crate::frame_source::host_seconds()
+                        );
+                        #[cfg(not(target_os = "macos"))]
+                        let since = String::new();
                         // The loop wakes for the first event, and paints what it
                         // changes: `request_redraw` would repaint the whole
                         // window, which a wheel does not (a measured gesture's
                         // first frame read as a whole repaint).
                         handle.wake();
                         Ok(format!(
-                            "playing {count} events over {:.0} ms",
+                            "playing {count} events over {:.0} ms{since}",
                             last.unwrap_or_default().as_secs_f64() * 1e3
                         ))
                     }
@@ -2873,6 +2943,10 @@ impl Host {
             ibus_keys: VecDeque::new(),
             #[cfg(all(target_os = "linux", zgx_winit_patched))]
             ibus_surrounding: None,
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            ibus_commit_preedit: None,
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            ibus_cursor: None,
             native_focused: false,
             x11: false,
             scale_factor: 1.,
@@ -2985,6 +3059,10 @@ impl Host {
             cursor_query: None,
             pointer_inside: false,
             ime_geometry: None,
+            #[cfg(target_os = "macos")]
+            ime_marked: None,
+            #[cfg(windows)]
+            system_caret: Default::default(),
             ime_target: None,
             password: false,
             native,
@@ -3459,6 +3537,16 @@ impl Host {
         }
     }
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        // A scale that changed the faces text falls back to (Core Text's
+        // Han by device pixels): its text laid out again before it draws.
+        #[cfg(target_os = "macos")]
+        if self
+            .renderer
+            .as_mut()
+            .is_some_and(GpuRenderer::take_text_rescaled)
+        {
+            self.text_rescaled();
+        }
         if self
             .renderer_retry
             .is_some_and(|at| at <= std::time::Instant::now())
@@ -3516,6 +3604,15 @@ impl Host {
             self.spend_spare_time()?;
         }
         result
+    }
+    /// Its text laid out again, in the faces its renderer's new scale falls
+    /// back to (`GpuRenderer::take_text_rescaled`).
+    #[cfg(target_os = "macos")]
+    #[cold]
+    #[inline(never)]
+    fn text_rescaled(&mut self) {
+        self.context.ui.scene.borrow_mut().fonts_replaced();
+        self.context.ui.refresh_text_geometry();
     }
     /// The first half of a refresh just delivered, on the rows about to come
     /// into view (`zgx::spare`): the frame then draws what that changed, its
@@ -3769,7 +3866,10 @@ impl Host {
                 if let Some((origin, period)) =
                     self.refresh_grid().filter(|_| !started_late && !live)
                 {
-                    let at = self.latch.hold(std::time::Instant::now(), origin, period);
+                    let pace = pace_of(false, false, self.link_paced);
+                    let at = self
+                        .latch
+                        .hold(std::time::Instant::now(), origin, period, pace);
                     let _wait = zgx::profile::span(zgx::profile::Phase::Wait);
                     sleep_until(at);
                     self.latch.rendering(std::time::Instant::now());
@@ -3942,6 +4042,7 @@ impl Host {
                 let pace = pace_of(
                     self.input_live(std::time::Instant::now()),
                     self.scroll.notched(),
+                    self.link_paced,
                 );
                 // A frame that presents itself (a live scroll's drawable,
                 // `GpuRenderer::set_scrolling`) shows once the GPU is done
@@ -4370,12 +4471,52 @@ impl Host {
     }
     /// Tell the input method where the focused editor or page edits.
     fn sync_ime_area(&mut self, window: &Window) {
+        // The view's logical points per point, for where an input method's
+        // composition is asked (`services::marked_text_area`).
+        #[cfg(all(target_os = "macos", zgx_winit_patched))]
+        {
+            let factor = window.scale_factor();
+            crate::services::set_scale(
+                window.id(),
+                (self.pointer_scale.0 / factor, self.pointer_scale.1 / factor),
+            );
+        }
         let ui = &self.context.ui;
+        // Windows' system caret at any focused editor's caret, read-only
+        // and password fields too, as a Win32 edit has it.
+        #[cfg(windows)]
+        {
+            let caret = self
+                .native_focused
+                .then(|| ui.focused_editor())
+                .flatten()
+                .map(|editor| editor.input_method_area())
+                .filter(|r| r.height > 0.)
+                .map(|r| {
+                    let at = self.logical_to_pointer(r.x, r.y);
+                    let height = f64::from(r.height) * self.pointer_scale.1;
+                    (
+                        at.x.round() as i32,
+                        at.y.round() as i32,
+                        height.round() as i32,
+                    )
+                });
+            if let Some(hwnd) = crate::system_caret::hwnd_of(window) {
+                self.system_caret.place(hwnd, caret);
+            }
+        }
         let editor = crate::native_ime::editable_editor(ui, self.native_focused);
+        #[cfg(target_os = "macos")]
+        self.tell_characters_moved(window, editor.as_ref());
         // The clause an input method converts, else the caret, where they
         // show (zoomed too): where its candidates go, as under a native
         // field's marked text.
+        #[cfg(not(windows))]
         let caret = editor.as_ref().map(|editor| editor.input_method_area());
+        // IMM32's at the composition's start while it is typed (TSF asks
+        // for itself, `GetTextExt`).
+        #[cfg(windows)]
+        let caret = editor.as_ref().map(crate::native_ime::candidate_area);
         #[cfg(all(target_os = "linux", feature = "webkitgtk"))]
         let caret = caret.or_else(|| crate::native_host::webkitgtk::ime_area(ui));
         // Wayland's text input: a new area committed while an input method's
@@ -4407,10 +4548,16 @@ impl Host {
                 // height; Wayland/macOS consume the actual caret rectangle.
                 let y = if self.x11 { r.y + r.height } else { r.y };
                 zgx_gpu::present_log::log(|| format!("ime area {r:?}"));
+                // A caret none wide, as GTK tells Wayland's text input (its
+                // GtkEntry and GtkTextView, `scripts/linux_ime_survey.py`).
+                #[cfg(target_os = "linux")]
+                let width = if r.width <= 1. { 0. } else { r.width };
+                #[cfg(not(target_os = "linux"))]
+                let width = r.width.max(1.);
                 window.set_ime_cursor_area(
                     self.logical_to_pointer(r.x, y),
                     PhysicalSize::new(
-                        f64::from(r.width.max(1.)) * self.pointer_scale.0,
+                        f64::from(width) * self.pointer_scale.0,
                         f64::from(r.height) * self.pointer_scale.1,
                     ),
                 );
@@ -4419,21 +4566,79 @@ impl Host {
                 if self.x11 {
                     crate::x11_nudge::nudge(window);
                 }
-                // IBus takes the caret in the root window's pixels.
-                #[cfg(all(target_os = "linux", zgx_winit_patched))]
-                if let Some(ibus) = &self.ibus
-                    && let Ok(origin) = window.inner_position()
-                {
-                    let at = self.logical_to_pointer(r.x, r.y);
-                    ibus.cursor([
-                        origin.x + at.x.round() as i32,
-                        origin.y + at.y.round() as i32,
-                        (f64::from(r.width.max(1.)) * self.pointer_scale.0).round() as i32,
-                        (f64::from(r.height) * self.pointer_scale.1).round() as i32,
-                    ]);
-                }
             }
             self.ime_geometry = caret;
+        }
+        // IBus takes the caret in the root window's pixels, none wide:
+        // within a composition its caret, a converted clause's too, as
+        // GTK's IBus module tells it (its GtkEntry and GtkTextView,
+        // `scripts/linux_ime_survey.py`), the engine choosing where its
+        // candidates go by where it puts the caret; a page's editable its
+        // caret.
+        #[cfg(all(target_os = "linux", zgx_winit_patched))]
+        if self.ibus.is_some() {
+            let area = match &editor {
+                Some(editor) => {
+                    let scene = self.context.ui.scene.borrow();
+                    scene
+                        .contains(editor.caret)
+                        .then(|| scene.transformed_bounds(editor.caret))
+                }
+                None => self.ime_geometry,
+            };
+            let cursor = area
+                .filter(|r| r.height > 0.)
+                .zip(window.inner_position().ok())
+                .map(|(r, origin)| {
+                    let at = self.logical_to_pointer(r.x, r.y);
+                    [
+                        origin.x + at.x.round() as i32,
+                        origin.y + at.y.round() as i32,
+                        0,
+                        (f64::from(r.height) * self.pointer_scale.1).round() as i32,
+                    ]
+                });
+            if let Some(cursor) = cursor
+                && self.ibus_cursor != Some(cursor)
+                && let Some(ibus) = &self.ibus
+            {
+                ibus.cursor(cursor);
+                self.ibus_cursor = Some(cursor);
+            }
+        }
+    }
+    /// AppKit's text view tells its input context its characters moved
+    /// whenever its selection or marked text changes (NSTextView's
+    /// setSelectedRanges: sends invalidateCharacterCoordinates, inside
+    /// setMarkedText: too), and an input method asks again where they are
+    /// (`firstRectForCharacterRange:`): so does a field of zgx's, after each
+    /// composition change (`WindowEvent::Ime`, inside the input method's
+    /// call) and caret move (`sync_ime_area`). The IME area, whose changes
+    /// winit tells, stays at the clause while one is composed.
+    #[cfg(target_os = "macos")]
+    fn tell_characters_moved(
+        &mut self,
+        window: &Window,
+        editor: Option<&zgx::widgets::EditorHandle>,
+    ) {
+        let moved = match (editor, &self.ime_marked) {
+            (None, None) => false,
+            (Some(handle), Some((selection, marked))) => {
+                let editor = handle.editor.borrow();
+                let now = editor.selection();
+                (now.anchor, now.focus) != *selection || editor.preedit() != marked.as_ref()
+            }
+            _ => true,
+        };
+        if moved {
+            self.ime_marked = editor.map(|handle| {
+                let editor = handle.editor.borrow();
+                let now = editor.selection();
+                ((now.anchor, now.focus), editor.preedit().cloned())
+            });
+            if editor.is_some() {
+                crate::native_ime::invalidate_character_coordinates(window);
+            }
         }
     }
     /// X11's and Wayland's primary selection follows what is selected in
@@ -4559,7 +4764,17 @@ impl Host {
     /// Copy (`c`), cut (`x`) or paste (`v`) in the focused editor, or copy
     /// the selected display text; whether anything took it.
     fn clipboard_command(&mut self, k: &str) -> bool {
-        let Some(editor) = self.context.ui.focused_editor() else {
+        let editor = self.context.ui.focused_editor();
+        self.clipboard_command_in(k, editor)
+    }
+    /// `clipboard_command` in `editor`: the focused one, or the one a
+    /// screen reader asked (AT-SPI's `EditableText`).
+    fn clipboard_command_in(
+        &mut self,
+        k: &str,
+        editor: Option<zgx::widgets::EditorHandle>,
+    ) -> bool {
+        let Some(editor) = editor else {
             // Selected display text (`View::selectable`) copies.
             if !k.eq_ignore_ascii_case("c") || !self.context.ui.has_text_selection() {
                 return false;
@@ -4626,21 +4841,44 @@ impl Host {
         }
         match request.action {
             accesskit::Action::Focus => {
-                self.context
-                    .ui
-                    .input
-                    .focus(&self.context.ui.scene, Some(node));
+                let (input, scene) = (&self.context.ui.input, &self.context.ui.scene);
+                // An assistive technology moving focus into a single-line
+                // field selects its text where the platform's own fields do
+                // (AppKit's for VoiceOver, GTK's for Orca), as Tab does; not
+                // on Windows, where UI Automation's SetFocus on a Win32 or
+                // WPF edit leaves its caret.
+                if cfg!(target_os = "windows") {
+                    input.focus(scene, Some(node));
+                } else {
+                    input.navigate_focus(scene, Some(node));
+                }
             }
             accesskit::Action::ScrollIntoView => {
-                self.context.ui.scroll_into_view(node);
+                match request.data {
+                    // A range of its text (AppKit's settable
+                    // `AXVisibleCharacterRange`).
+                    Some(accesskit::ActionData::SetTextSelection(selection)) => {
+                        if let Some((owner, anchor, focus)) =
+                            self.tree.resolve_selection(&selection)
+                        {
+                            self.context
+                                .ui
+                                .scroll_text_into_view(owner, anchor.min(focus)..anchor.max(focus));
+                        }
+                    }
+                    _ => self.context.ui.scroll_into_view(node),
+                }
                 self.accessibility_revealed = true;
             }
             accesskit::Action::Click => {
-                self.context.ui.input.dispatch_to(
-                    &self.context.ui.scene,
-                    node,
-                    InputEvent::Activate,
-                );
+                let event = crate::accessibility::click_event(&self.context.ui, node);
+                self.context
+                    .ui
+                    .input
+                    .dispatch_to(&self.context.ui.scene, node, event);
+            }
+            accesskit::Action::ShowContextMenu => {
+                crate::accessibility::show_context_menu(&self.context.ui, node);
             }
             accesskit::Action::SetValue => match request.data {
                 Some(accesskit::ActionData::Value(value)) => {
@@ -4669,6 +4907,32 @@ impl Host {
                         }
                     }
                 }
+            }
+            // AT-SPI's `EditableText`: an insertion or deletion, on the range
+            // the adapter selected first, as typed over it.
+            accesskit::Action::ReplaceSelectedText => {
+                if let Some(accesskit::ActionData::Value(text)) = request.data {
+                    self.context.ui.input.dispatch_to(
+                        &self.context.ui.scene,
+                        node,
+                        InputEvent::Text(text.into()),
+                    );
+                }
+            }
+            accesskit::Action::CustomAction => {
+                if let Some(accesskit::ActionData::CustomAction(action)) = request.data
+                    && let Some(k) = crate::accessibility::clipboard_action(action)
+                    && let Some(editor) = self.context.ui.editor(node)
+                {
+                    self.clipboard_command_in(k, Some(editor));
+                }
+            }
+            accesskit::Action::Expand | accesskit::Action::Collapse => {
+                crate::accessibility::expand_action(
+                    &self.context.ui,
+                    node,
+                    request.action == accesskit::Action::Expand,
+                );
             }
             accesskit::Action::Increment => {
                 self.context.ui.input.dispatch_to(
@@ -4779,12 +5043,18 @@ impl Host {
         &mut self,
         window: &Arc<Window>,
     ) -> Result<Option<GpuRenderer>, Box<dyn Error>> {
-        use crate::raster_window::{RasterWindow, RendererChoice, can_draw, software_adapter};
+        use crate::raster_window::{
+            RasterWindow, RendererChoice, can_draw, raster_shows, software_adapter,
+        };
         let choice = self
             .options
             .renderer
             .unwrap_or_else(RendererChoice::from_env);
-        let drawable = can_draw(self.options.is_transparent(), window.scale_factor());
+        // Where the raster's frames would show nothing (a window made for
+        // DirectComposition alone, its adapter found software only after),
+        // the GPU, WARP or not.
+        let drawable =
+            can_draw(self.options.is_transparent(), window.scale_factor()) && raster_shows(window);
         // Software alone, known without a device (`zgx_gpu::software_only`):
         // none made. Otherwise a renderer, let go below if its adapter is
         // software after all (a driver that falls back to llvmpipe): its
@@ -5252,6 +5522,7 @@ impl Host {
         }
         crate::system_colors::sync(&self.context.ui);
         crate::scrollers::sync(&self.context.ui);
+        crate::keyboard_access::sync(&self.context.ui);
         // A trackpad pushed past an edge stretches it, as AppKit's views do.
         self.context
             .ui
@@ -5759,7 +6030,7 @@ impl Host {
             return;
         };
         let (dx, dy) = (self.cursor.0 - x, self.cursor.1 - y);
-        if dx.hypot(dy) <= self.context.ui.input.drag_threshold() {
+        if !zgx::input::past_drag_threshold(dx, dy, self.context.ui.input.drag_threshold()) {
             return;
         }
         self.title_press = None;
@@ -6652,6 +6923,10 @@ impl Host {
             }
             WindowEvent::Focused(false) => {
                 zgx_gpu::present_log::log(|| "window-focus false".into());
+                // The thread's one caret goes with focus, for the window
+                // taking it.
+                #[cfg(windows)]
+                self.system_caret.hide();
                 // The pointer is the system's again, the lock heard ending.
                 self.context.ui.input.unlock_pointer(&self.context.ui.scene);
                 self.sync_pointer_lock();
@@ -6684,6 +6959,7 @@ impl Host {
                 // The user may have changed the accent while it was at the back.
                 crate::system_colors::sync(&self.context.ui);
                 crate::scrollers::sync(&self.context.ui);
+                crate::keyboard_access::sync(&self.context.ui);
                 zgx_gpu::present_log::log(|| "window-focus true".into());
                 // AppKit may have reset the cursor while another app had it.
                 self.native_cursor = None;
@@ -6737,6 +7013,12 @@ impl Host {
                 {
                     self.ime_active = composing;
                 }
+                #[cfg(target_os = "macos")]
+                if let Some(window) = self.window.clone() {
+                    let editor =
+                        crate::native_ime::editable_editor(&self.context.ui, self.native_focused);
+                    self.tell_characters_moved(&window, editor.as_ref());
+                }
             }
             // Winit synthesizes held-key presses/releases on X11 focus changes.
             // FocusMemory already cancels pressed controls; these are not user actions.
@@ -6760,6 +7042,14 @@ impl Host {
             #[cfg(all(target_os = "linux", zgx_winit_patched))]
             WindowEvent::KeyboardInput { event, .. } if self.ibus_holds(&event) => {}
             WindowEvent::KeyboardInput { event, .. } => {
+                // A key an input method let through while it composes
+                // commits the composition first (`Tsf::before_key`).
+                #[cfg(windows)]
+                if let Some(tsf) = &self.tsf
+                    && event.state == ElementState::Pressed
+                {
+                    tsf.before_key(&event.logical_key);
+                }
                 self.key_input(event, true)?;
                 // What it typed is told at once: an input method has its
                 // next key before any event of the window's.
@@ -8005,7 +8295,7 @@ impl Host {
     /// or more away from that, runs again miss. Each frame keeps the last one's cadence (whole
     /// refreshes after it) while that stays ahead, so one ready near a point
     /// does not alternate between it and the next. Frames the link paces
-    /// start at a refresh and are left alone.
+    /// keep to it above 60 Hz (`takes_grid`).
     #[cfg(target_os = "macos")]
     fn refresh_grid(&mut self) -> Option<(std::time::Instant, std::time::Duration)> {
         let now = std::time::Instant::now();
@@ -8028,8 +8318,9 @@ impl Host {
         let refresh = self
             .display_link
             .as_ref()
-            .filter(|_| steady && !self.link_paced)
-            .and_then(|link| link.refresh_phase(crate::frame_source::VSYNC_RESYNC * 3));
+            .filter(|_| steady)
+            .and_then(|link| link.refresh_phase(crate::frame_source::VSYNC_RESYNC * 3))
+            .filter(|&(_, period)| takes_grid(self.link_paced, period));
         let Some((phase, period)) = refresh else {
             self.latch = Latch::default();
             return None;
@@ -8432,6 +8723,8 @@ struct WindowManager {
     native_data: Option<crate::wayland_data::NativeData>,
     #[cfg(target_os = "linux")]
     appearance: Option<crate::linux_appearance::Watcher>,
+    #[cfg(windows)]
+    appearance: Option<crate::system_colors::Watcher>,
     _native_events: Option<crate::native_events::NativeApplicationEvents>,
     application_event: Option<ApplicationEventHandler>,
     quit_on_last_window_close: bool,
@@ -9278,6 +9571,15 @@ impl WindowManager {
                 let _ = proxy.send_event(Event::AppearanceChanged);
             });
         }
+        #[cfg(windows)]
+        if self.appearance.is_none() {
+            let proxy = std::sync::Mutex::new(self.factory.proxy.clone());
+            self.appearance = crate::system_colors::watch(move || {
+                if let Ok(proxy) = proxy.lock() {
+                    let _ = proxy.send_event(Event::AppearanceChanged);
+                }
+            });
+        }
         if self.factory.clipboard.borrow().is_none() {
             match crate::clipboard::Clipboard::new(
                 event_loop.owned_display_handle(),
@@ -9427,7 +9729,7 @@ impl WindowManager {
                     }
                 }
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Event::AppearanceChanged => {
                 for host in self.hosts.values_mut() {
                     crate::system_colors::sync(&host.context.ui);
@@ -10322,7 +10624,21 @@ impl Host {
     /// `editor`, the editor), the last (`old`) gives it up: IBus's context
     /// resets and loses focus, then has it again, made as the first takes it.
     fn ibus_target(&mut self, old: bool, new: bool, editor: Option<&zgx::widgets::EditorHandle>) {
+        // A composition shown in IBus's commit mode goes into the field
+        // losing focus, as GTK's IBus module commits it into its widget
+        // (both GtkEntry and GtkTextView, `scripts/linux_ime_survey.py`).
+        // IBus committed it as the context reset, by then into the field
+        // focus went to.
+        let composed = self.ibus_commit_preedit.take();
         if old && let Some(ibus) = &self.ibus {
+            if let Some(text) = composed
+                && ibus.commits_preedit()
+                && let Some(editor) = self
+                    .ime_target
+                    .and_then(|node| self.context.ui.editor(node))
+            {
+                editor.commit_composition(&text);
+            }
             ibus.reset();
             ibus.focus_out();
         }
@@ -10355,6 +10671,7 @@ impl Host {
         ibus.focus_in();
         // The caret's place goes again (`sync_ime_area`).
         self.ime_geometry = None;
+        self.ibus_cursor = None;
     }
 
     /// Whether IBus takes `event` first: an editor has the input method
@@ -10408,6 +10725,7 @@ impl Host {
                     self.ibus_release_keys()?;
                 }
                 Signal::Commit(text) => {
+                    self.ibus_commit_preedit = None;
                     if crate::native_ime::composition_target(&self.context.ui).is_some() {
                         self.ibus_ime(Ime::Preedit(String::new(), None), None)?;
                     }
@@ -10419,17 +10737,23 @@ impl Host {
                     cursor,
                     attributes,
                     visible,
+                    commit_mode,
                 } => {
                     if visible && !text.is_empty() {
+                        self.ibus_commit_preedit = commit_mode.then(|| text.clone());
                         let clauses = crate::ibus::clauses(&text, &attributes);
                         let at = crate::ibus::byte_at(&text, cursor);
                         self.ibus_ime(Ime::Preedit(text, Some((at, at))), clauses)?;
                     } else {
+                        self.ibus_commit_preedit = None;
                         self.ibus_ime(Ime::Preedit(String::new(), None), None)?;
                     }
                 }
                 Signal::ShowPreedit => {}
-                Signal::HidePreedit => self.ibus_ime(Ime::Preedit(String::new(), None), None)?,
+                Signal::HidePreedit => {
+                    self.ibus_commit_preedit = None;
+                    self.ibus_ime(Ime::Preedit(String::new(), None), None)?;
+                }
                 Signal::Forward {
                     keysym,
                     keycode,
@@ -10463,6 +10787,7 @@ impl Host {
                     self.ibus_tell_surrounding();
                 }
                 Signal::Gone => {
+                    self.ibus_commit_preedit = None;
                     for key in &mut self.ibus_keys {
                         key.taken.get_or_insert(false);
                     }
@@ -12237,9 +12562,12 @@ mod tests {
         let ms = |v: f64| Duration::from_secs_f64(v / 1e3);
         let origin = Instant::now();
         let point = (period - Latch::LEAD).as_secs_f64() * 1e3;
-        assert_eq!(pace_of(false, true), Pace::Steady);
-        assert_eq!(pace_of(true, true), Pace::Notch);
-        assert_eq!(pace_of(true, false), Pace::Live);
+        assert_eq!(pace_of(false, true, false), Pace::Steady);
+        assert_eq!(pace_of(true, true, false), Pace::Notch);
+        assert_eq!(pace_of(true, false, false), Pace::Live);
+        // An animation's frame is the link's; input it answers comes first.
+        assert_eq!(pace_of(false, false, true), Pace::Paced);
+        assert_eq!(pace_of(true, false, true), Pace::Live);
         // A frame ready just after its point sets a later cadence.
         let late = || {
             let mut latch = Latch::default();
@@ -12271,6 +12599,68 @@ mod tests {
         );
         assert!(second > after, "not at once");
     }
+    /// Above 60 Hz a live scroll's frame and an animation's (the display
+    /// link's) hand over `FAST_LEAD` (5 ms) before their refresh, clear of
+    /// the window server's latch; a live one ready later hands over at once.
+    /// A notch's, another steady frame's and any at 60 Hz keep to `LEAD`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn frames_above_60_hz_hand_over_well_before_their_refresh() {
+        use std::time::{Duration, Instant};
+        let ms = |v: f64| Duration::from_secs_f64(v / 1e3);
+        let origin = Instant::now();
+        let near = |a: Instant, b: Instant| (a.max(b) - a.min(b)) < Duration::from_micros(10);
+        let fast = Duration::from_nanos(8_333_333);
+        let refresh = origin + fast * 11;
+        let ready = origin + fast * 10 + ms(1.5);
+        for pace in [Pace::Live, Pace::Paced] {
+            let at = Latch::default().decide_for(ready, origin, fast, pace);
+            assert!(
+                near(at, refresh - Latch::FAST_LEAD),
+                "{pace:?}: {:?}",
+                refresh - at
+            );
+        }
+        for pace in [Pace::Notch, Pace::Steady] {
+            let at = Latch::default().decide_for(ready, origin, fast, pace);
+            assert!(
+                near(at, refresh - Latch::LEAD),
+                "{pace:?}: {:?}",
+                refresh - at
+            );
+        }
+        // Ready past the live point: at once.
+        let late = origin + fast * 10 + ms(4.);
+        assert_eq!(
+            Latch::default().decide_for(late, origin, fast, Pace::Live),
+            late
+        );
+        // An animation's frame ready past its point keeps to the next.
+        let paced = Latch::default().decide_for(late, origin, fast, Pace::Paced);
+        assert!(near(paced, refresh + fast - Latch::FAST_LEAD));
+        // At 60 Hz every point is `LEAD`'s.
+        let slow = Duration::from_micros(16_667);
+        let ready = origin + slow * 10 + ms(2.);
+        for pace in [Pace::Live, Pace::Paced] {
+            let at = Latch::default().decide_for(ready, origin, slow, pace);
+            assert!(near(at, origin + slow * 11 - Latch::LEAD), "{pace:?}");
+        }
+    }
+    /// An animation's frames (the display link's) keep to the refresh grid
+    /// above 60 Hz and at 60 Hz still hand over when ready; the app's own
+    /// frames keep to it at any rate.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn link_paced_frames_keep_to_the_grid_above_60_hz() {
+        use std::time::Duration;
+        let (fast, slow) = (
+            Duration::from_nanos(8_333_333),
+            Duration::from_micros(16_667),
+        );
+        assert!(takes_grid(true, fast));
+        assert!(!takes_grid(true, slow));
+        assert!(takes_grid(false, fast) && takes_grid(false, slow));
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn a_frame_held_to_a_later_cadence_says_so() {
@@ -12290,14 +12680,14 @@ mod tests {
         // The next, ready just before its point, could show a refresh
         // sooner: the cadence keeps it, and says so (`decide`'s note).
         let ready = origin + period * 12 + ms(point - 0.1);
-        let (_, _, kept) = latch.choose(ready, origin, period, false);
+        let (_, _, kept) = latch.choose(ready, origin, period, false, Latch::LEAD);
         assert!(kept);
         latch.decide(ready, origin, period, false);
         // Comfortably early, frame after frame, it gives way: none kept.
         let mut kept = true;
         for i in 0..=Latch::RETURN as u32 {
             let ready = origin + period * (14 + 2 * i) + ms(point - 3.);
-            kept = latch.choose(ready, origin, period, false).2;
+            kept = latch.choose(ready, origin, period, false, Latch::LEAD).2;
             latch.decide(ready, origin, period, false);
         }
         assert!(!kept);
@@ -12317,7 +12707,7 @@ mod tests {
         // later: about 3 ms to spare before its point, less `KEEP`.
         let mut frame = |i: u32, gpu: f64| {
             let could = origin + period * (10 + 2 * i) + ms(1.);
-            let start = latch.hold(could, origin, period);
+            let start = latch.hold(could, origin, period, Pace::Steady);
             latch.rendering(start);
             let at = latch.decide(start + ms(0.5), origin, period, false);
             latch.ran(ms(gpu));
@@ -12888,7 +13278,7 @@ mod tests {
         let manager = WindowManager {
             #[cfg(target_os = "linux")]
             native_data: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             appearance: None,
             _native_events: None,
             application_event: None,
@@ -13876,6 +14266,8 @@ mod tests {
             runtime: zgx::reactive::Runtime::new(),
         };
         let manager = WindowManager {
+            #[cfg(windows)]
+            appearance: None,
             _native_events: None,
             application_event: None,
             quit_on_last_window_close: true,

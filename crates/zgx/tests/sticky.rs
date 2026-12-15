@@ -258,3 +258,37 @@ fn clearing_it_puts_it_back() {
     frame(&ui);
     assert_eq!(top_of(&ui, head), -100.);
 }
+
+/// In a scroll view with padding (which scrolls with its content), a header
+/// holds `top` below the padding, as Chrome holds it (the parity harness's
+/// `geo2_sticky`): after two rows (5 + 2 × 27 down), it holds at 5 of
+/// padding and 4 of inset once scrolled past.
+#[test]
+fn it_holds_inside_its_scroll_views_padding() {
+    let mut ui = Ui::new(200., 200.);
+    let offset = ui.signal(0_f32);
+    let rows = |n: usize| (0..n).map(|_| div().h(24.).shrink_0());
+    let view = ui.mount(
+        row().items_start().child(
+            scroll(offset.clone())
+                .w(90.)
+                .h(120.)
+                .p(5.)
+                .gap(3.)
+                .children(rows(2))
+                .child(div().id("header").h(16.).shrink_0().sticky_top(4.))
+                .children(rows(6)),
+        ),
+    );
+    frame(&ui);
+    let header = view.find("header").unwrap();
+    // Not reached yet: where it was laid out.
+    assert_eq!(top_of(&ui, header), 59.);
+    offset.set(30.);
+    frame(&ui);
+    assert_eq!(top_of(&ui, header), 29.);
+    // Scrolled past: inside the padding, at its inset.
+    offset.set(55.5);
+    frame(&ui);
+    assert_eq!(top_of(&ui, header), 9.);
+}

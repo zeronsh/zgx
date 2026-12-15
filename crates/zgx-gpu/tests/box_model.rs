@@ -604,6 +604,37 @@ fn layered(layers: &[zgx::decoration::LayerStyle]) -> Vec<u8> {
     let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
     render(&mut gpu, &mut scene)
 }
+/// An image laid out with `space` lies as Chrome's picture shader lays it:
+/// a tile and its gap drawn into whole pixels (31 px and 3.5 into 35, the
+/// image stretched to 31.45), repeated and sampled linearly, so a tile's
+/// end spreads over two pixels (0.76 and 0.24 of the last two), not ends
+/// sharp on its own.
+#[test]
+fn spaced_image_tiles_end_as_chromes_picture_shader_ends_them() {
+    use zgx::decoration::{BackgroundPosition, BackgroundRepeat, BackgroundSize, CssBackground};
+    let white = zgx::image::ImageData::new(8, 8, vec![255; 8 * 8 * 4]).unwrap();
+    let layers = [zgx::decoration::LayerStyle {
+        paint: zgx::decoration::LayerPaint::Image(Arc::new(white)),
+        css: CssBackground {
+            size: BackgroundSize::parse("31px 31px"),
+            position: BackgroundPosition::parse("0 0"),
+            repeat: BackgroundRepeat::parse("space no-repeat"),
+            ..Default::default()
+        },
+    }];
+    let p = layered(&layers);
+    // White over the box's colour: how much of each pixel the tile covers.
+    let cover = |x: u32| f32::from(pixel(&p, x, 60)[0] - DARK[0]) / f32::from(255 - DARK[0]);
+    // The first tile from x = 50, the second from 84.5.
+    assert!(cover(79) > 0.97, "a tile's middle: {}", cover(79));
+    assert!(
+        (cover(80) - 0.758).abs() < 0.03,
+        "its last pixel: {}",
+        cover(80)
+    );
+    assert!((cover(81) - 0.244).abs() < 0.03, "the next: {}", cover(81));
+    assert!(cover(83) < 0.03, "its gap: {}", cover(83));
+}
 /// One colour, `c`, as a layer's gradient.
 fn solid_layer(c: [u8; 4]) -> zgx::decoration::LayerPaint {
     zgx::decoration::LayerPaint::Linear {
@@ -1124,4 +1155,150 @@ fn a_sharp_shadow_covers_half_a_pixel_it_half_reaches() {
     }
     assert_eq!(alpha(18, 70), 0);
     assert_eq!(alpha(121, 70), 0);
+}
+/// A background's clip box between device pixels lies as Blink snaps it:
+/// laid out from the box as laid out, each edge then on its nearest pixel.
+/// At 1.25, a box at 10.2 points (12.75 pixels, painted from 13) padded 6
+/// (7.5 pixels) has its content box from 20.25 to 55.25 pixels, so 20 to
+/// 55 whole; laid from the box as painted, it lay from 20.5 to 55.5, rows
+/// 20 and 55 each half covered. (Its colour is cut to the content box too,
+/// as CSS cuts it to the last layer's.)
+#[test]
+fn a_background_clip_box_between_pixels_snaps_from_the_box_as_laid_out() {
+    const NONE: [u8; 4] = [0; 4];
+    use zgx::decoration::{BackgroundBox, CssBackground, LayerStyle};
+    let _gpu_fixture = gpu_fixture();
+    let scale = 1.25;
+    let side = (SIZE as f32 * scale) as u32;
+    let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+    scene.set_pixel_scale(scale);
+    let padding = Insets::all(6.);
+    let mut quad = QuadStyle {
+        fill: color(DARK),
+        decoration: Some(Arc::new(Decoration::default())),
+        ..Default::default()
+    };
+    let layer = LayerStyle {
+        paint: solid_layer(RED),
+        css: CssBackground {
+            clip: BackgroundBox::parse("content-box"),
+            ..Default::default()
+        },
+    };
+    quad.decoration =
+        zgx::decoration::css_layers(&quad, &Default::default(), Some(&[layer]), None, padding);
+    scene.append(
+        scene.root(),
+        NodeKind::Quad(quad),
+        Style {
+            margin: Insets {
+                left: 10.,
+                top: 10.2,
+                ..Default::default()
+            },
+            padding_edges: Some(padding),
+            ..fixed(80., 40.)
+        },
+    );
+    let mut gpu = GpuRenderer::new(side, side).unwrap();
+    gpu.set_scale_factor(scale);
+    scene.flush();
+    gpu.render(&scene, &[Rect::new(0., 0., SIZE as f32, SIZE as f32)])
+        .unwrap();
+    let pixels = gpu.readback().unwrap();
+    let at = |y: u32| -> [u8; 4] {
+        pixels[((y * side + 62) * 4) as usize..][..4]
+            .try_into()
+            .unwrap()
+    };
+    let rows: Vec<[u8; 4]> = (18..22).chain(53..57).map(at).collect();
+    assert_eq!(
+        rows,
+        [NONE, NONE, RED, RED, RED, RED, NONE, NONE],
+        "rows 18 to 21 and 53 to 56"
+    );
+}
+
+/// A box 100 points wide at (20, 20) of `fill`, rounded 20, casting
+/// `shadow`, on a clear page: its pixels' alpha.
+fn rounded_casting(fill: Color, shadow: BoxShadow) -> impl Fn(usize, usize) -> u8 {
+    let mut scene = Scene::new(140., 140.);
+    scene.append(
+        scene.root(),
+        NodeKind::Quad(QuadStyle {
+            fill,
+            radius: 20.,
+            shadow: Some(shadow),
+            ..Default::default()
+        }),
+        Style {
+            width: Some(100.),
+            height: Some(100.),
+            margin: Insets {
+                left: 20.,
+                top: 20.,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut gpu = GpuRenderer::new(140, 140).unwrap();
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    let pixels = gpu.readback().unwrap();
+    move |x, y| pixels[(y * 140 + x) * 4 + 3]
+}
+
+/// A sharp shadow round a box (a focus ring) is antialiased round its
+/// corners as Chrome's is, not cut on whole pixels: its outer arc (radius
+/// 26 about (40, 40)), past the box's edge, has pixels it covers in part.
+#[test]
+fn a_sharp_ring_shadow_is_antialiased_round_its_corners() {
+    let _gpu_fixture = gpu_fixture();
+    let alpha = rounded_casting(Color(255, 255, 255, 255), black(0., 0., 0., 6.));
+    // (Direct3D 11 draws a sharp shadow's quads with draw.hlsl's shader,
+    // `d3d11_leave_out`: stepped.)
+    #[cfg(d3d11)]
+    if GpuRenderer::debug_d3d11_left_out().contains(&"continuous corners (drawn circular)") {
+        eprintln!("skipped: Direct3D 11 draws sharp shadows stepped (d3d11_left_out)");
+        return;
+    }
+    let partial = (0..40)
+        .flat_map(|y| (0..40).map(move |x| (x, y)))
+        .filter(|&(x, y)| (x as f32 + 0.5 - 40.).hypot(y as f32 + 0.5 - 40.) > 23.)
+        .filter(|&(x, y)| (30..=225).contains(&alpha(x, y)))
+        .count();
+    assert!(partial >= 12, "{partial} pixels partly covered");
+    assert_eq!(alpha(16, 70), 255, "the ring along a side");
+    assert_eq!(alpha(13, 70), 0, "past it");
+}
+
+/// Under a box of an opaque colour, a shadow runs a pixel in under its
+/// edge, as Chrome's does, so the box's antialiased edge shows no seam of
+/// what's under both: inside the shadow's edge everything is covered (but
+/// for a little where the ring's inner ramp, wider across a diagonal than
+/// Skia's, meets the box's). A box of a translucent colour still shows none
+/// of the shadow through it.
+#[test]
+fn a_shadow_runs_under_an_opaque_box_edge() {
+    let _gpu_fixture = gpu_fixture();
+    // Within 24 of the corner's centre (40, 40): the box's edge (20) and
+    // the shadow's past it, a sharp one's and a blurred one's.
+    let covered = |alpha: &dyn Fn(usize, usize) -> u8| {
+        (0..40)
+            .flat_map(|y| (0..40).map(move |x| (x, y)))
+            .filter(|&(x, y)| (x as f32 + 0.5 - 40.).hypot(y as f32 + 0.5 - 40.) < 24.)
+            .map(|(x, y)| alpha(x, y))
+            .min()
+            .unwrap()
+    };
+    let opaque = Color(255, 255, 255, 255);
+    for shadow in [black(0., 0., 0., 6.), black(1., 1., 1., 12.)] {
+        let least = covered(&rounded_casting(opaque, shadow));
+        assert!(least >= 245, "{least}");
+    }
+    let faint = Color(255, 255, 255, 128);
+    let alpha = rounded_casting(faint, black(0., 0., 0., 6.));
+    assert!((126..=130).contains(&alpha(20, 70)), "{}", alpha(20, 70));
+    assert_eq!(alpha(19, 70), 255, "the shadow just outside");
 }

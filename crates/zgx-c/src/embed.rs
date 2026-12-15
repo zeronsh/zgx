@@ -290,6 +290,22 @@ pub unsafe extern "C" fn zgx_term_on_event(
     drop(old);
 }
 
+/// Tells its handler `event` as its terminal would: a test's session has
+/// none to tell it.
+///
+/// # Safety
+/// `t` is a live session; `event` lives through the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_term_tell(t: *const c_void, event: *const RawTermEvent) {
+    // SAFETY: the caller's.
+    let t = unsafe { term(t) };
+    let Some((f, data, user)) = t.events.borrow().as_ref().map(|t| (t.f, t.data, t.user)) else {
+        return;
+    };
+    // SAFETY: the function given with its words, live until another is.
+    unsafe { f(data, user, event) }
+}
+
 /// Programs reading the clipboard (OSC 52) ask `f`, which answers each
 /// request once with [`zgx_term_clipboard_answer`]; none: the platform's
 /// terminal answers.
@@ -1012,6 +1028,22 @@ pub unsafe extern "C" fn zgx_web_on_event(
         free,
     }));
     drop(old);
+}
+
+/// Tells its handler `event` as its engine would: a test's page has none to
+/// tell it.
+///
+/// # Safety
+/// `w` is a live page; `event` lives through the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_web_tell(w: *const c_void, event: *const RawWebEvent) {
+    // SAFETY: the caller's.
+    let w = unsafe { web(w) };
+    let Some((f, data, user)) = w.events.borrow().as_ref().map(|t| (t.f, t.data, t.user)) else {
+        return;
+    };
+    // SAFETY: the function given with its words, live until another is.
+    unsafe { f(data, user, event) }
 }
 
 /// A text field (tracked alone), lent to `f` for the call; false (and `f`
