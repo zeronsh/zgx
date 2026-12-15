@@ -314,8 +314,9 @@ impl LayoutRunIter<'_> {
     /// zgx patch: the strut of the line `next` last gave: the ascent,
     /// descent and line height of its text, from which a renderer places
     /// the baseline at its own scale (CSS rounds them in device pixels).
-    /// Zeros before the first line and for a CSS line box
-    /// (`LayoutLine::css_box`), whose baseline stays where layout put it.
+    /// Zeros before the first line; for a CSS line box
+    /// (`LayoutLine::css_box`), the run's reaching highest
+    /// (`LayoutLine::css_strut`).
     /// Asked, not kept on each run: walking lines pays nothing for it.
     pub fn last_strut(&self) -> [f32; 3] {
         let layout = match self.paragraph {
@@ -326,7 +327,7 @@ impl LayoutRunIter<'_> {
             },
         };
         match self.layout_i.checked_sub(1).and_then(|i| layout.get(i)) {
-            Some(line) if line.css_box => [0.0; 3],
+            Some(line) if line.css_box() => line.css_strut(),
             Some(line) => [
                 line.max_ascent,
                 line.max_descent,
