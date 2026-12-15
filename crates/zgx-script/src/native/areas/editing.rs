@@ -438,9 +438,7 @@ unsafe fn none(_: &Tree, _: usize, _: &RawNode, _: &[RawProp]) -> Option<Made> {
     None
 }
 /// Its properties are its inputs' ([`editor`]): read as the input is made.
-unsafe fn as_given(view: View, _: &[RawProp], _: u16) -> View {
-    view
-}
+unsafe fn as_given(_: &mut View, _: &[RawProp], _: u16) {}
 
 /// A colour: fixed, the theme's, or followed.
 enum Shade {

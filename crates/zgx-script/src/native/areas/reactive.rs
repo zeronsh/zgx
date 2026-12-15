@@ -7,6 +7,7 @@
 //!
 //! Kinds `5 * kind::AREA..`, properties `0xF000 + 5 * 0x100..`: this
 //! area's own, so it grows without touching another's.
+use super::Edit;
 use super::{Area, Made, first_extra, first_kind};
 use crate::native::{Callback, RawNode, RawProp, Tree, called, tag};
 use std::{
@@ -175,7 +176,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 ///
 /// # Safety
 /// As [`crate::native::build`]'s.
-pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+pub(super) unsafe fn apply(view: &mut View, own: &[RawProp]) {
     let mut map = None;
     for p in own {
         match p.prop {
@@ -186,12 +187,12 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                     Rc::increment_strong_count(raw);
                     Rc::from_raw(raw)
                 };
-                view = view.on_mount(move |handle| r.attach(handle));
+                view.edit(|v| v.on_mount(move |handle| r.attach(handle)));
             }
             extra::LABEL_FOLLOWED if p.tag == tag::STATE_STR && p.a != 0 => {
                 // SAFETY: the caller's.
                 let label = unsafe { crate::native::held::<String>(p.a) };
-                view = view.accessible_label_when(move || label.get());
+                view.edit(|v| v.accessible_label_when(move || label.get()));
             }
             // A name a function writes, asked again as what it reads
             // changes (Luau's `label = function() … end`).
@@ -200,10 +201,12 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 let f =
                     unsafe { std::mem::transmute::<usize, crate::native::StyleFn>(p.a as usize) };
                 let f = crate::native::called(f, p);
-                view = view.accessible_label_when(move || {
-                    let mut out = String::new();
-                    crate::native::given_text(&mut out, &f);
-                    out
+                view.edit(|v| {
+                    v.accessible_label_when(move || {
+                        let mut out = String::new();
+                        crate::native::given_text(&mut out, &f);
+                        out
+                    })
                 });
             }
             extra::PROVIDE if p.b != 0 => {
@@ -218,33 +221,35 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 PROVIDING.set(true);
                 // Rows ask what they were given from now (`native::row_view`).
                 crate::native::hooked_on();
-                let (value, mut child) = (p.a, Some(view));
-                view = component(move |cx| {
-                    let mut given = cx
-                        .try_service::<Provided>()
-                        .map_or_else(Vec::new, |p| p.0.clone());
-                    given.push((name.clone(), value));
-                    let child = child.take().unwrap_or_else(zgx::compose::div);
-                    zgx::compose::provide(Provided(given), child)
+                let value = p.a;
+                view.edit(|view| {
+                    let mut child = Some(view);
+                    component(move |cx| {
+                        let mut given = cx
+                            .try_service::<Provided>()
+                            .map_or_else(Vec::new, |p| p.0.clone());
+                        given.push((name.clone(), value));
+                        let child = child.take().unwrap_or_else(zgx::compose::div);
+                        zgx::compose::provide(Provided(given), child)
+                    })
                 });
             }
             extra::MAP => map = Some(p),
             extra::MAP_TO => {
                 if let Some(map) = map.take() {
                     // SAFETY: the caller's.
-                    view = unsafe { mapped(view, map, p) };
+                    unsafe { mapped(view, map, p) };
                 }
             }
             extra::ON_CLEANUP if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
                 let f: Callback = unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
                 let cleanup = Cleanup(called(f, p));
-                view = view.on_mount(move |handle| handle.retain(cleanup));
+                view.edit(|v| v.on_mount(move |handle| handle.retain(cleanup)));
             }
             _ => {}
         }
     }
-    view
 }
 
 /// Calls its function as it drops: with its node (unless a build of its
@@ -649,13 +654,13 @@ pub fn find_text(
 /// As [`crate::native::build`]'s.
 #[cold]
 #[inline(never)]
-unsafe fn mapped(view: View, map: &RawProp, to: &RawProp) -> View {
+unsafe fn mapped(view: &mut View, map: &RawProp, to: &RawProp) {
     enum End {
         Num(f64),
         State(Signal<f64>),
     }
     let Some(&prop) = crate::node::Prop::ALL.get(usize::from(map.word as u16)) else {
-        return view;
+        return;
     };
     let clamp = map.word & 1 << 16 != 0;
     let end = |bits: u64, n: u32| match map.word & 1 << (17 + n) != 0 {
@@ -666,28 +671,30 @@ unsafe fn mapped(view: View, map: &RawProp, to: &RawProp) -> View {
     };
     let ends = [end(map.b, 0), end(map.c, 1), end(to.a, 2), end(to.b, 3)];
     let (num, single) = match (map.tag, map.a) {
-        (_, 0) => return view,
+        (_, 0) => return,
         // SAFETY (each): the caller's.
         (tag::STATE_NUM, a) => (Some(unsafe { crate::native::held::<f64>(a) }), None),
         (tag::STATE_F32, a) => (None, Some(unsafe { crate::native::held::<f32>(a) })),
-        _ => return view,
+        _ => return,
     };
-    view.more_style(move |_, out| {
-        let read = |end: &End| match end {
-            End::Num(v) => *v,
-            End::State(s) => s.get(),
-        };
-        let finite = |v: f64| v.is_finite().then_some(v);
-        let at = match (&num, &single) {
-            (Some(s), _) => s.get(),
-            (_, Some(s)) => f64::from(s.get()),
-            _ => f64::NAN,
-        };
-        let [a, b, c, d] = ends.each_ref().map(|e| finite(read(e)));
-        let value = crate::node::map_number(finite(at), [a, b], [c, d], clamp);
-        let styles = out.get_or_insert_with(zgx::style::Styles::new);
-        crate::lower::apply(styles, prop, &crate::node::Lit::Num(value));
-    })
+    view.edit(|v| {
+        v.more_style(move |_, out| {
+            let read = |end: &End| match end {
+                End::Num(v) => *v,
+                End::State(s) => s.get(),
+            };
+            let finite = |v: f64| v.is_finite().then_some(v);
+            let at = match (&num, &single) {
+                (Some(s), _) => s.get(),
+                (_, Some(s)) => f64::from(s.get()),
+                _ => f64::NAN,
+            };
+            let [a, b, c, d] = ends.each_ref().map(|e| finite(read(e)));
+            let value = crate::node::map_number(finite(at), [a, b], [c, d], clamp);
+            let styles = out.get_or_insert_with(zgx::style::Styles::new);
+            crate::lower::apply(styles, prop, &crate::node::Lit::Num(value));
+        })
+    });
 }
 
 // Persisted states (`ui.persist`'s, for C and Odin): each key one JSON file

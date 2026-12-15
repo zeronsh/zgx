@@ -6,6 +6,7 @@
 //!
 //! Kinds `2 * kind::AREA..`, properties `0xF000 + 2 * 0x100..`: this
 //! area's own, so it grows without touching another's.
+use super::Edit;
 use super::{Area, Made, first_extra};
 
 mod drag;
@@ -41,7 +42,7 @@ pub fn enable() {
 ///
 /// # Safety
 /// As [`apply`]'s.
-unsafe fn apply_kinded(view: View, own: &[RawProp], _kind: u16) -> View {
+unsafe fn apply_kinded(view: &mut View, own: &[RawProp], _kind: u16) {
     // SAFETY: the caller's.
     unsafe { apply(view, own) }
 }
@@ -442,28 +443,28 @@ struct Handlers([Option<Handler>; 15], Option<f32>);
 ///
 /// # Safety
 /// As [`crate::native::build`]'s: each handler lives as long as the view.
-pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+pub(super) unsafe fn apply(view: &mut View, own: &[RawProp]) {
     // Moved through only where it drags: a view is hundreds of bytes.
     if drag::given(own) {
         // SAFETY: the caller's.
-        view = unsafe { drag::apply(view, own) };
+        unsafe { drag::apply(view, own) };
     }
     let mut handlers = Handlers::default();
     let mut any = false;
     for p in own {
         let flag = p.tag == tag::BOOL && p.word != 0;
         match p.prop {
-            extra::CAPTURE_KEYS => view = view.capture_keys(flag),
-            extra::FOCUSABLE => view = view.focusable(flag),
-            extra::FOCUS_ON_PRESS => view = view.focus_on_press(flag),
-            extra::POINTER_EVENTS if p.tag == tag::BOOL => view = view.pointer_events(flag),
-            extra::DISABLED if p.tag == tag::BOOL => view = view.disabled(flag),
+            extra::CAPTURE_KEYS => view.edit(|v| v.capture_keys(flag)),
+            extra::FOCUSABLE => view.edit(|v| v.focusable(flag)),
+            extra::FOCUS_ON_PRESS => view.edit(|v| v.focus_on_press(flag)),
+            extra::POINTER_EVENTS if p.tag == tag::BOOL => view.edit(|v| v.pointer_events(flag)),
+            extra::DISABLED if p.tag == tag::BOOL => view.edit(|v| v.disabled(flag)),
             extra::DISABLED if p.tag == tag::STATE_BOOL && p.a != 0 => {
                 // SAFETY: the caller's.
                 let on = unsafe { crate::native::held::<bool>(p.a) };
-                view = view.disabled_when(move || on.get());
+                view.edit(|v| v.disabled_when(move || on.get()));
             }
-            extra::WINDOW_DRAG if flag => view = view.window_drag(),
+            extra::WINDOW_DRAG if flag => view.edit(|v| v.window_drag()),
             prop if (extra::ON_KEY..=extra::ON_MOUNT).contains(&prop)
                 && p.tag == tag::FN
                 && p.a != 0 =>
@@ -491,72 +492,83 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 // SAFETY: a function of this type, the caller's.
                 let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
-                view = view.on_navigate(move |navigation| {
-                    let e = RawEvent {
-                        kind: event::NAVIGATE,
-                        button: u32::from(navigation == zgx::input::Navigation::Forward),
-                        ..RawEvent::default()
-                    };
-                    // SAFETY: the caller's.
-                    unsafe { f(data, user, &e) };
+                view.edit(|v| {
+                    v.on_navigate(move |navigation| {
+                        let e = RawEvent {
+                            kind: event::NAVIGATE,
+                            button: u32::from(navigation == zgx::input::Navigation::Forward),
+                            ..RawEvent::default()
+                        };
+                        // SAFETY: the caller's.
+                        unsafe { f(data, user, &e) };
+                    })
                 });
             }
             extra::ON_POINTER_LOCK if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
                 let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
-                view = view.on_event(move |cx| {
-                    if cx.phase == EventPhase::Target
-                        && let InputEvent::PointerLockChange(locked) = cx.event
-                    {
-                        let e = RawEvent {
-                            kind: event::POINTER_LOCK,
-                            flags: if locked { held::ON } else { 0 },
-                            ..RawEvent::default()
-                        };
-                        // SAFETY: the caller's.
-                        unsafe { f(data, user, &e) };
-                    }
+                view.edit(|v| {
+                    v.on_event(move |cx| {
+                        if cx.phase == EventPhase::Target
+                            && let InputEvent::PointerLockChange(locked) = cx.event
+                        {
+                            let e = RawEvent {
+                                kind: event::POINTER_LOCK,
+                                flags: if locked { held::ON } else { 0 },
+                                ..RawEvent::default()
+                            };
+                            // SAFETY: the caller's.
+                            unsafe { f(data, user, &e) };
+                        }
+                    })
                 });
             }
             extra::FOCUS_GROUP if p.tag == tag::NUM => {
                 use zgx::input::FocusGroup;
-                view = view.focus_group(match f64::from_bits(p.a) as u32 {
-                    0 => FocusGroup::Vertical,
-                    1 => FocusGroup::Horizontal,
-                    _ => FocusGroup::Both,
+                view.edit(|v| {
+                    v.focus_group(match f64::from_bits(p.a) as u32 {
+                        0 => FocusGroup::Vertical,
+                        1 => FocusGroup::Horizontal,
+                        _ => FocusGroup::Both,
+                    })
                 });
             }
             extra::ZOOMABLE if p.tag == tag::STATE_NUM && p.a != 0 => {
                 // SAFETY: the caller's: a number state, live as the view.
                 let zoom = unsafe { crate::native::held::<f64>(p.a) };
                 let (read, written) = (zoom.clone(), zoom.clone());
-                view = view.zoomable_with(
-                    Box::new(move || zoom.get() as f32),
-                    Box::new(move || read.with_untracked(|z| *z as f32)),
-                    Box::new(move |next| {
-                        written.set(f64::from(next));
-                    }),
-                );
+                view.edit(|v| {
+                    v.zoomable_with(
+                        Box::new(move || zoom.get() as f32),
+                        Box::new(move || read.with_untracked(|z| *z as f32)),
+                        Box::new(move |next| {
+                            written.set(f64::from(next));
+                        }),
+                    )
+                });
             }
             extra::ON_PASTE if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
                 let f: PasteFn = unsafe { std::mem::transmute::<usize, PasteFn>(p.a as usize) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
-                view = view.on_paste(move |text| {
-                    let (at, len) = text.map_or((std::ptr::null(), 0), |t| (t.as_ptr(), t.len()));
-                    // SAFETY: the caller's.
-                    unsafe { f(data, user, at, len, text.is_some()) }
+                view.edit(|v| {
+                    v.on_paste(move |text| {
+                        let (at, len) =
+                            text.map_or((std::ptr::null(), 0), |t| (t.as_ptr(), t.len()));
+                        // SAFETY: the caller's.
+                        unsafe { f(data, user, at, len, text.is_some()) }
+                    })
                 });
             }
             // Followed: a boolean state.
             extra::POINTER_EVENTS if p.tag == tag::STATE_BOOL && p.a != 0 => {
                 // SAFETY: the caller's.
                 let on = unsafe { crate::native::held::<bool>(p.a) };
-                view = view.pointer_events_when(move || on.get());
+                view.edit(|v| v.pointer_events_when(move || on.get()));
             }
-            extra::UNFOCUSED_KEYS if flag => view = view.takes_unfocused_keys(),
-            extra::LIST_NAVIGATION => view = view.keyboard_navigation(flag),
+            extra::UNFOCUSED_KEYS if flag => view.edit(|v| v.takes_unfocused_keys()),
+            extra::LIST_NAVIGATION => view.edit(|v| v.keyboard_navigation(flag)),
             extra::ON_DOCUMENT_EVENT
             | extra::ON_EVENT
             | extra::ON_CLICK_WITH
@@ -569,53 +581,57 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
                 let h = Handler(f, p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 // SAFETY: the handler's data, the caller's.
-                view = unsafe { told(view, p.prop, h, f32::from_bits(p.word)) };
+                unsafe { told(view, p.prop, h, f32::from_bits(p.word)) };
             }
             extra::KEYMAP if p.a != 0 => {
                 // SAFETY: the caller's: `b` bindings, live for the build.
                 let raw = unsafe {
                     std::slice::from_raw_parts(p.a as usize as *const RawKeyBinding, p.b as usize)
                 };
-                view = view.keymap(keymap(raw));
+                view.edit(|v| v.keymap(keymap(raw)));
             }
             extra::KEY_CONTEXT if p.tag == tag::STR => {
                 // SAFETY: the caller's: the bytes, live for the call.
                 let name = unsafe { crate::native::str_of(p) };
-                view = view.keymap(zgx::actions::Keymap::new().context(name));
+                view.edit(|v| v.keymap(zgx::actions::Keymap::new().context(name)));
             }
             extra::ON_ACTION if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
                 let f: ActionFn = unsafe { std::mem::transmute::<usize, ActionFn>(p.a as usize) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
-                view = view.on_action(move |action: &Bound, cx| {
-                    // SAFETY: the caller's.
-                    if unsafe { f(data, user, action.0) } {
-                        cx.prevent_default();
-                        cx.stop_propagation();
-                    }
+                view.edit(|v| {
+                    v.on_action(move |action: &Bound, cx| {
+                        // SAFETY: the caller's.
+                        if unsafe { f(data, user, action.0) } {
+                            cx.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    })
                 });
             }
             extra::ON_COPY if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
                 let f: CopyFn = unsafe { std::mem::transmute::<usize, CopyFn>(p.a as usize) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
-                view = view.on_selection_copy(move |request| {
-                    let mut answer: Option<zgx::widgets::ClipboardContent> = None;
-                    let out = (&raw mut answer).cast::<c_void>();
-                    let (text, html) = (request.text, request.html);
-                    // SAFETY: the caller's.
-                    let answered = unsafe {
-                        f(
-                            data,
-                            user,
-                            text.as_ptr(),
-                            text.len(),
-                            html.as_ptr(),
-                            html.len(),
-                            out,
-                        )
-                    };
-                    answer.filter(|_| answered)
+                view.edit(|v| {
+                    v.on_selection_copy(move |request| {
+                        let mut answer: Option<zgx::widgets::ClipboardContent> = None;
+                        let out = (&raw mut answer).cast::<c_void>();
+                        let (text, html) = (request.text, request.html);
+                        // SAFETY: the caller's.
+                        let answered = unsafe {
+                            f(
+                                data,
+                                user,
+                                text.as_ptr(),
+                                text.len(),
+                                html.as_ptr(),
+                                html.len(),
+                                out,
+                            )
+                        };
+                        answer.filter(|_| answered)
+                    })
                 });
             }
             extra::VISIBLE_MARGIN if p.tag == tag::NUM => {
@@ -625,7 +641,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
         }
     }
     if !any {
-        return view;
+        return;
     }
     // Its node, kept as it mounts: where a pointer is on it, whether it
     // edits text for a key, what mounts or resizes it. Focus and blur alone
@@ -638,12 +654,11 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     }
     let handlers = Rc::new(handlers);
     let handle: Rc<OnceCell<NodeHandle>> = Rc::default();
-    view = mounted(view, &handlers, handle.clone());
+    mounted(view, &handlers, handle.clone());
     let input = (event::KEY..=event::AUX_CLICK).any(|e| handlers.0[e as usize].is_some());
     if input {
-        view = listened(view, handlers, handle);
+        listened(view, handlers, handle);
     }
-    view
 }
 
 /// The keymap of `raw`'s bindings; one whose keys or context don't parse
@@ -765,7 +780,7 @@ fn modifiers<'a>(names: impl Iterator<Item = &'a str>) -> Option<Modifiers> {
 /// The caller's: `h` lives as long as the view.
 #[cold]
 #[inline(never)]
-unsafe fn told(view: View, prop: u16, h: Handler, distance: f32) -> View {
+unsafe fn told(view: &mut View, prop: u16, h: Handler, distance: f32) {
     let simple = move |kind: u32, flags: u32| {
         let e = RawEvent {
             kind,
@@ -776,7 +791,7 @@ unsafe fn told(view: View, prop: u16, h: Handler, distance: f32) -> View {
         unsafe { h.call(&e) };
     };
     let distance = if distance.is_finite() { distance } else { 0. };
-    match prop {
+    view.edit(|view| match prop {
         extra::ON_CLICK_WITH => view.on_click_with(move |m| simple(event::CLICK, flags_of(m))),
         extra::ON_LIST_END => view.on_end(distance, move || simple(event::LIST_END, 0)),
         extra::ON_LIST_START => view.on_start(distance, move || simple(event::LIST_START, 0)),
@@ -796,7 +811,7 @@ unsafe fn told(view: View, prop: u16, h: Handler, distance: f32) -> View {
             // SAFETY: the caller's.
             unsafe { told_event(&h, event) };
         }),
-    }
+    });
 }
 
 /// Tells `h` a key, press, release, move or wheel `event` as a script's
@@ -926,52 +941,54 @@ fn key_name(key: &Key) -> String {
 
 /// The handle as it mounts (for points in its own space), with `ON_MOUNT`
 /// and `ON_RESIZE` heard there.
-fn mounted(view: View, handlers: &Rc<Handlers>, handle: Rc<OnceCell<NodeHandle>>) -> View {
+fn mounted(view: &mut View, handlers: &Rc<Handlers>, handle: Rc<OnceCell<NodeHandle>>) {
     let (mount, resize) = (get(handlers, event::MOUNT), get(handlers, event::RESIZE));
     let (visible, margin) = (get(handlers, event::VISIBLE), handlers.1);
-    view.on_mount(move |node| {
-        if let Some(h) = visible {
-            on_visible(&node, h, margin);
-        }
-        let _ = handle.set(node.clone());
-        if let Some(h) = mount {
-            let e = RawEvent {
-                kind: event::MOUNT,
-                ..RawEvent::default()
-            };
-            // SAFETY: the caller's.
-            unsafe { h.call(&e) };
-        }
-        // An observer only for a handler: each costs every frame that
-        // moves anything. Size changes only: moving does not report.
-        if let Some(h) = resize
-            && let Some(sizes) = node.observe_size()
-            && let Some(ui) = node.ui()
-        {
-            let runtime = ui.runtime.clone();
-            drop(ui);
-            let last = Cell::new(None::<(f32, f32)>);
-            let inner = runtime.clone();
-            let effect = runtime.effect(move || {
-                let size = sizes.get();
-                if last.get().is_none() && size == (0., 0.) {
-                    return;
-                }
-                if last.replace(Some(size)) == Some(size) {
-                    return;
-                }
+    view.edit(|v| {
+        v.on_mount(move |node| {
+            if let Some(h) = visible {
+                on_visible(&node, h, margin);
+            }
+            let _ = handle.set(node.clone());
+            if let Some(h) = mount {
                 let e = RawEvent {
-                    kind: event::RESIZE,
-                    width: size.0,
-                    height: size.1,
+                    kind: event::MOUNT,
                     ..RawEvent::default()
                 };
                 // SAFETY: the caller's.
-                inner.untracked(|| unsafe { h.call(&e) });
-            });
-            node.retain(effect);
-        }
-    })
+                unsafe { h.call(&e) };
+            }
+            // An observer only for a handler: each costs every frame that
+            // moves anything. Size changes only: moving does not report.
+            if let Some(h) = resize
+                && let Some(sizes) = node.observe_size()
+                && let Some(ui) = node.ui()
+            {
+                let runtime = ui.runtime.clone();
+                drop(ui);
+                let last = Cell::new(None::<(f32, f32)>);
+                let inner = runtime.clone();
+                let effect = runtime.effect(move || {
+                    let size = sizes.get();
+                    if last.get().is_none() && size == (0., 0.) {
+                        return;
+                    }
+                    if last.replace(Some(size)) == Some(size) {
+                        return;
+                    }
+                    let e = RawEvent {
+                        kind: event::RESIZE,
+                        width: size.0,
+                        height: size.1,
+                        ..RawEvent::default()
+                    };
+                    // SAFETY: the caller's.
+                    inner.untracked(|| unsafe { h.call(&e) });
+                });
+                node.retain(effect);
+            }
+        })
+    });
 }
 
 /// `ON_VISIBLE` heard at `node`, as lower.rs hears a script's: changes
@@ -1042,34 +1059,36 @@ fn on_visible(node: &NodeHandle, h: Handler, margin: Option<f32>) {
 }
 
 /// Its focus and blur handlers alone, told as [`listened`] tells them.
-fn focused(view: View, handlers: &Handlers) -> View {
+fn focused(view: &mut View, handlers: &Handlers) {
     let (focus, blur) = (
         handlers.0[event::FOCUS as usize],
         handlers.0[event::BLUR as usize],
     );
-    view.on_event(move |cx| {
-        // As they bubble, once.
-        if cx.phase == EventPhase::Capture {
-            return;
-        }
-        let (h, kind) = match cx.event {
-            InputEvent::Focus => (focus, event::FOCUS),
-            InputEvent::Blur => (blur, event::BLUR),
-            _ => return,
-        };
-        if let Some(h) = h.filter(|_| DENIED.get() & (1 << kind) == 0) {
-            let e = RawEvent {
-                kind,
-                ..RawEvent::default()
+    view.edit(|v| {
+        v.on_event(move |cx| {
+            // As they bubble, once.
+            if cx.phase == EventPhase::Capture {
+                return;
+            }
+            let (h, kind) = match cx.event {
+                InputEvent::Focus => (focus, event::FOCUS),
+                InputEvent::Blur => (blur, event::BLUR),
+                _ => return,
             };
-            // SAFETY: the caller's.
-            unsafe { h.call(&e) };
-        }
-    })
+            if let Some(h) = h.filter(|_| DENIED.get() & (1 << kind) == 0) {
+                let e = RawEvent {
+                    kind,
+                    ..RawEvent::default()
+                };
+                // SAFETY: the caller's.
+                unsafe { h.call(&e) };
+            }
+        })
+    });
 }
 
 /// One listener for the input handlers, as lower.rs's `with_events`.
-fn listened(view: View, handlers: Rc<Handlers>, handle: Rc<OnceCell<NodeHandle>>) -> View {
+fn listened(view: &mut View, handlers: Rc<Handlers>, handle: Rc<OnceCell<NodeHandle>>) {
     let captures = get(&handlers, event::PRESS).is_some()
         && (get(&handlers, event::POINTER_MOVE).is_some()
             || get(&handlers, event::RELEASE).is_some());
@@ -1077,226 +1096,228 @@ fn listened(view: View, handlers: Rc<Handlers>, handle: Rc<OnceCell<NodeHandle>>
     let mut last: Option<(f32, f32)> = None;
     let mut double_armed = false;
     let mut aux_pressed: Option<PointerButton> = None;
-    view.on_event(move |cx| {
-        let local = |x: f32, y: f32| {
-            handle
-                .get()
-                .and_then(|h| h.scene().map(|s| s.borrow().local_point(h.node(), x, y)))
-                .unwrap_or((x, y))
-        };
-        let pointer = |kind: u32, x: f32, y: f32, flags: u32| {
-            let (local_x, local_y) = local(x, y);
-            RawEvent {
-                kind,
-                flags,
-                x,
-                y,
-                local_x,
-                local_y,
-                ..RawEvent::default()
+    view.edit(|v| {
+        v.on_event(move |cx| {
+            let local = |x: f32, y: f32| {
+                handle
+                    .get()
+                    .and_then(|h| h.scene().map(|s| s.borrow().local_point(h.node(), x, y)))
+                    .unwrap_or((x, y))
+            };
+            let pointer = |kind: u32, x: f32, y: f32, flags: u32| {
+                let (local_x, local_y) = local(x, y);
+                RawEvent {
+                    kind,
+                    flags,
+                    x,
+                    y,
+                    local_x,
+                    local_y,
+                    ..RawEvent::default()
+                }
+            };
+            let held_now = flags_of(cx.pointer_modifiers());
+            if captures
+                && cx.phase == EventPhase::Target
+                && matches!(
+                    cx.event,
+                    InputEvent::PointerDown {
+                        button: PointerButton::Primary,
+                        ..
+                    }
+                )
+            {
+                cx.capture_pointer();
             }
-        };
-        let held_now = flags_of(cx.pointer_modifiers());
-        if captures
-            && cx.phase == EventPhase::Target
-            && matches!(
-                cx.event,
+            // A child's events reach this node going down and coming back up:
+            // the handlers hear them once, as they bubble.
+            if cx.phase == EventPhase::Capture {
+                return;
+            }
+            // SAFETY (every call): the caller's.
+            match &cx.event {
                 InputEvent::PointerDown {
+                    x,
+                    y,
                     button: PointerButton::Primary,
-                    ..
-                }
-            )
-        {
-            cx.capture_pointer();
-        }
-        // A child's events reach this node going down and coming back up:
-        // the handlers hear them once, as they bubble.
-        if cx.phase == EventPhase::Capture {
-            return;
-        }
-        // SAFETY (every call): the caller's.
-        match &cx.event {
-            InputEvent::PointerDown {
-                x,
-                y,
-                button: PointerButton::Primary,
-            } => {
-                double_armed = cx.click_count() == 2;
-                if let Some(h) = get(&handlers, event::PRESS) {
-                    let mut e = pointer(event::PRESS, *x, *y, held_now);
-                    e.clicks = u32::from(cx.click_count());
-                    unsafe { h.call(&e) };
-                }
-            }
-            InputEvent::PointerUp {
-                x,
-                y,
-                button: PointerButton::Primary,
-            } => {
-                if let Some(h) = get(&handlers, event::RELEASE) {
-                    unsafe { h.call(&pointer(event::RELEASE, *x, *y, held_now)) };
-                }
-                if std::mem::take(&mut double_armed)
-                    && let Some(h) = get(&handlers, event::DOUBLE_CLICK)
-                {
-                    let e = pointer(event::DOUBLE_CLICK, *x, *y, held_now);
-                    cx.stop_propagation();
-                    unsafe { h.call(&e) };
-                }
-            }
-            InputEvent::PointerDown { button, .. } if *button != PointerButton::Primary => {
-                aux_pressed = Some(*button);
-            }
-            InputEvent::PointerUp { x, y, button } if *button != PointerButton::Primary => {
-                if aux_pressed.take() == Some(*button)
-                    && let Some(h) = get(&handlers, event::AUX_CLICK)
-                {
-                    let mut e = pointer(event::AUX_CLICK, *x, *y, held_now);
-                    e.button = match button {
-                        PointerButton::Middle => 1,
-                        PointerButton::Secondary => 2,
-                        PointerButton::Other(n) => u32::from(*n),
-                        PointerButton::Primary => 0,
-                    };
-                    cx.stop_propagation();
-                    unsafe { h.call(&e) };
-                }
-            }
-            InputEvent::PointerMove { x, y } => {
-                let (dx, dy) = last.map_or((0., 0.), |(lx, ly)| (x - lx, y - ly));
-                last = Some((*x, *y));
-                if let Some(h) = get(&handlers, event::POINTER_MOVE) {
-                    let mut e = pointer(event::POINTER_MOVE, *x, *y, held_now);
-                    (e.dx, e.dy) = (dx, dy);
-                    unsafe { h.call(&e) };
-                }
-            }
-            InputEvent::PointerMotion { dx, dy } => {
-                let (x, y) = handle.get().and_then(|h| h.pointer()).unwrap_or_default();
-                if let Some(h) = get(&handlers, event::POINTER_MOVE) {
-                    let mut e = pointer(event::POINTER_MOVE, x, y, held_now | held::LOCKED);
-                    (e.dx, e.dy) = (*dx, *dy);
-                    unsafe { h.call(&e) };
-                }
-            }
-            InputEvent::PointerEnter => {
-                if let Some(h) = get(&handlers, event::HOVER) {
-                    let e = RawEvent {
-                        kind: event::HOVER,
-                        flags: held::ON,
-                        ..RawEvent::default()
-                    };
-                    unsafe { h.call(&e) };
-                }
-            }
-            InputEvent::PointerLeave => {
-                last = None;
-                double_armed = false;
-                aux_pressed = None;
-                if let Some(h) = get(&handlers, event::HOVER) {
-                    let e = RawEvent {
-                        kind: event::HOVER,
-                        ..RawEvent::default()
-                    };
-                    unsafe { h.call(&e) };
-                }
-            }
-            InputEvent::KeyDown {
-                key,
-                modifiers,
-                repeat,
-            } => {
-                if let Some(h) = get(&handlers, event::KEY) {
-                    let name = key_name(key);
-                    let code = cx.key_code().unwrap_or_default().to_string();
-                    let mut flags = flags_of(*modifiers);
-                    if *repeat {
-                        flags |= held::REPEAT;
+                } => {
+                    double_armed = cx.click_count() == 2;
+                    if let Some(h) = get(&handlers, event::PRESS) {
+                        let mut e = pointer(event::PRESS, *x, *y, held_now);
+                        e.clicks = u32::from(cx.click_count());
+                        unsafe { h.call(&e) };
                     }
-                    if handle.get().is_some_and(|h| h.editing()) {
-                        flags |= held::EDITING;
+                }
+                InputEvent::PointerUp {
+                    x,
+                    y,
+                    button: PointerButton::Primary,
+                } => {
+                    if let Some(h) = get(&handlers, event::RELEASE) {
+                        unsafe { h.call(&pointer(event::RELEASE, *x, *y, held_now)) };
                     }
-                    let e = RawEvent {
-                        kind: event::KEY,
-                        flags,
-                        key: name.as_ptr(),
-                        key_len: name.len(),
-                        code: code.as_ptr(),
-                        code_len: code.len(),
-                        ..RawEvent::default()
-                    };
-                    if unsafe { h.call(&e) } {
-                        cx.prevent_default();
+                    if std::mem::take(&mut double_armed)
+                        && let Some(h) = get(&handlers, event::DOUBLE_CLICK)
+                    {
+                        let e = pointer(event::DOUBLE_CLICK, *x, *y, held_now);
                         cx.stop_propagation();
+                        unsafe { h.call(&e) };
                     }
                 }
-            }
-            InputEvent::KeyUp { key, modifiers, .. } => {
-                if let Some(h) = get(&handlers, event::KEY_UP) {
-                    let name = key_name(key);
-                    let e = RawEvent {
-                        kind: event::KEY_UP,
-                        flags: flags_of(*modifiers),
-                        key: name.as_ptr(),
-                        key_len: name.len(),
-                        ..RawEvent::default()
-                    };
-                    unsafe { h.call(&e) };
+                InputEvent::PointerDown { button, .. } if *button != PointerButton::Primary => {
+                    aux_pressed = Some(*button);
                 }
-            }
-            InputEvent::Focus => {
-                if let Some(h) = get(&handlers, event::FOCUS) {
-                    let e = RawEvent {
-                        kind: event::FOCUS,
-                        ..RawEvent::default()
-                    };
-                    unsafe { h.call(&e) };
-                }
-            }
-            InputEvent::Blur => {
-                if let Some(h) = get(&handlers, event::BLUR) {
-                    let e = RawEvent {
-                        kind: event::BLUR,
-                        ..RawEvent::default()
-                    };
-                    unsafe { h.call(&e) };
-                }
-            }
-            InputEvent::Scroll {
-                x,
-                y,
-                delta_x,
-                delta_y,
-            } => {
-                if let Some(h) = get(&handlers, event::WHEEL) {
-                    // In the box's own points, as `local_x` is.
-                    let (dx, dy) = handle
-                        .get()
-                        .and_then(|h| {
-                            let scene = h.scene()?;
-                            let delta = (*delta_x, *delta_y);
-                            Some(scene.borrow().local_delta(h.node(), (*x, *y), delta))
-                        })
-                        .unwrap_or((*delta_x, *delta_y));
-                    let mut e = pointer(event::WHEEL, *x, *y, held_now);
-                    (e.dx, e.dy) = (dx, dy);
-                    if unsafe { h.call(&e) } {
-                        cx.prevent_default();
+                InputEvent::PointerUp { x, y, button } if *button != PointerButton::Primary => {
+                    if aux_pressed.take() == Some(*button)
+                        && let Some(h) = get(&handlers, event::AUX_CLICK)
+                    {
+                        let mut e = pointer(event::AUX_CLICK, *x, *y, held_now);
+                        e.button = match button {
+                            PointerButton::Middle => 1,
+                            PointerButton::Secondary => 2,
+                            PointerButton::Other(n) => u32::from(*n),
+                            PointerButton::Primary => 0,
+                        };
                         cx.stop_propagation();
+                        unsafe { h.call(&e) };
                     }
                 }
-            }
-            InputEvent::Pinch { x, y, delta } => {
-                if let Some(h) = get(&handlers, event::PINCH) {
-                    let mut e = pointer(event::PINCH, *x, *y, held_now);
-                    e.scale = *delta;
-                    if unsafe { h.call(&e) } {
-                        cx.prevent_default();
-                        cx.stop_propagation();
+                InputEvent::PointerMove { x, y } => {
+                    let (dx, dy) = last.map_or((0., 0.), |(lx, ly)| (x - lx, y - ly));
+                    last = Some((*x, *y));
+                    if let Some(h) = get(&handlers, event::POINTER_MOVE) {
+                        let mut e = pointer(event::POINTER_MOVE, *x, *y, held_now);
+                        (e.dx, e.dy) = (dx, dy);
+                        unsafe { h.call(&e) };
                     }
                 }
+                InputEvent::PointerMotion { dx, dy } => {
+                    let (x, y) = handle.get().and_then(|h| h.pointer()).unwrap_or_default();
+                    if let Some(h) = get(&handlers, event::POINTER_MOVE) {
+                        let mut e = pointer(event::POINTER_MOVE, x, y, held_now | held::LOCKED);
+                        (e.dx, e.dy) = (*dx, *dy);
+                        unsafe { h.call(&e) };
+                    }
+                }
+                InputEvent::PointerEnter => {
+                    if let Some(h) = get(&handlers, event::HOVER) {
+                        let e = RawEvent {
+                            kind: event::HOVER,
+                            flags: held::ON,
+                            ..RawEvent::default()
+                        };
+                        unsafe { h.call(&e) };
+                    }
+                }
+                InputEvent::PointerLeave => {
+                    last = None;
+                    double_armed = false;
+                    aux_pressed = None;
+                    if let Some(h) = get(&handlers, event::HOVER) {
+                        let e = RawEvent {
+                            kind: event::HOVER,
+                            ..RawEvent::default()
+                        };
+                        unsafe { h.call(&e) };
+                    }
+                }
+                InputEvent::KeyDown {
+                    key,
+                    modifiers,
+                    repeat,
+                } => {
+                    if let Some(h) = get(&handlers, event::KEY) {
+                        let name = key_name(key);
+                        let code = cx.key_code().unwrap_or_default().to_string();
+                        let mut flags = flags_of(*modifiers);
+                        if *repeat {
+                            flags |= held::REPEAT;
+                        }
+                        if handle.get().is_some_and(|h| h.editing()) {
+                            flags |= held::EDITING;
+                        }
+                        let e = RawEvent {
+                            kind: event::KEY,
+                            flags,
+                            key: name.as_ptr(),
+                            key_len: name.len(),
+                            code: code.as_ptr(),
+                            code_len: code.len(),
+                            ..RawEvent::default()
+                        };
+                        if unsafe { h.call(&e) } {
+                            cx.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    }
+                }
+                InputEvent::KeyUp { key, modifiers, .. } => {
+                    if let Some(h) = get(&handlers, event::KEY_UP) {
+                        let name = key_name(key);
+                        let e = RawEvent {
+                            kind: event::KEY_UP,
+                            flags: flags_of(*modifiers),
+                            key: name.as_ptr(),
+                            key_len: name.len(),
+                            ..RawEvent::default()
+                        };
+                        unsafe { h.call(&e) };
+                    }
+                }
+                InputEvent::Focus => {
+                    if let Some(h) = get(&handlers, event::FOCUS) {
+                        let e = RawEvent {
+                            kind: event::FOCUS,
+                            ..RawEvent::default()
+                        };
+                        unsafe { h.call(&e) };
+                    }
+                }
+                InputEvent::Blur => {
+                    if let Some(h) = get(&handlers, event::BLUR) {
+                        let e = RawEvent {
+                            kind: event::BLUR,
+                            ..RawEvent::default()
+                        };
+                        unsafe { h.call(&e) };
+                    }
+                }
+                InputEvent::Scroll {
+                    x,
+                    y,
+                    delta_x,
+                    delta_y,
+                } => {
+                    if let Some(h) = get(&handlers, event::WHEEL) {
+                        // In the box's own points, as `local_x` is.
+                        let (dx, dy) = handle
+                            .get()
+                            .and_then(|h| {
+                                let scene = h.scene()?;
+                                let delta = (*delta_x, *delta_y);
+                                Some(scene.borrow().local_delta(h.node(), (*x, *y), delta))
+                            })
+                            .unwrap_or((*delta_x, *delta_y));
+                        let mut e = pointer(event::WHEEL, *x, *y, held_now);
+                        (e.dx, e.dy) = (dx, dy);
+                        if unsafe { h.call(&e) } {
+                            cx.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    }
+                }
+                InputEvent::Pinch { x, y, delta } => {
+                    if let Some(h) = get(&handlers, event::PINCH) {
+                        let mut e = pointer(event::PINCH, *x, *y, held_now);
+                        e.scale = *delta;
+                        if unsafe { h.call(&e) } {
+                            cx.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        }
-    })
+        })
+    });
 }

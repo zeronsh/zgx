@@ -5,6 +5,7 @@
 //!
 //! Kinds `1 * kind::AREA..`, properties `0xF000 + 1 * 0x100..`: this
 //! area's own, so it grows without touching another's.
+use super::Edit;
 use super::{Area, Made, first_extra, first_kind};
 use crate::native::{
     Called, KeyedRowFn, KeysFn, RawNode, RawProp, RawTree, RowFn, Tree, build_row, called, held,
@@ -51,7 +52,7 @@ pub fn enable() {
 ///
 /// # Safety
 /// As [`apply`]'s.
-unsafe fn apply_kinded(view: View, own: &[RawProp], kind: u16) -> View {
+unsafe fn apply_kinded(view: &mut View, own: &[RawProp], kind: u16) {
     // SAFETY: the caller's.
     unsafe { apply(view, own, kind) }
 }
@@ -397,44 +398,46 @@ pub(super) fn made_whole(kind: u16, own: &[RawProp]) -> bool {
 ///
 /// # Safety
 /// As [`crate::native::build`]'s.
-pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
+pub(super) unsafe fn apply(view: &mut View, own: &[RawProp], kind: u16) {
     let mut query: Option<(Query, Vec<(Prop, Lit)>)> = None;
     for p in own {
         match p.prop {
-            extra::CONTAINER if on(p) => view = view.container(),
+            extra::CONTAINER if on(p) => view.edit(|v| v.container()),
             extra::CONTENTS if p.tag == tag::BOOL => {
-                view = if on(p) {
-                    view.contents()
-                } else {
-                    view.not_contents()
-                };
+                view.edit(|v| {
+                    if on(p) {
+                        v.contents()
+                    } else {
+                        v.not_contents()
+                    }
+                });
             }
             extra::LIST_AHEAD => {
                 if let Some(viewports) = number(p).filter(|v| v.is_finite() && *v >= 0.) {
-                    view = view.list_ahead(viewports);
+                    view.edit(|v| v.list_ahead(viewports));
                 }
             }
-            extra::VIRTUALIZE_ANCESTOR if on(p) => view = view.virtualize_in_ancestor(),
+            extra::VIRTUALIZE_ANCESTOR if on(p) => view.edit(|v| v.virtualize_in_ancestor()),
             // A virtual list's, as a scroll view's are (`scroll_of`), as
             // lower.rs's `list_edges` sets a script's.
-            extra::SCROLL_CONTAIN if on(p) && super::is_list(&view, kind) => {
-                view = view.overscroll_contain();
+            extra::SCROLL_CONTAIN if on(p) && super::is_list(view, kind) => {
+                view.edit(|v| v.overscroll_contain());
             }
-            extra::SCROLL_BAR if p.tag == tag::BOOL && super::is_list(&view, kind) => {
-                view = view.scrollbar(on(p));
+            extra::SCROLL_BAR if p.tag == tag::BOOL && super::is_list(view, kind) => {
+                view.edit(|v| v.scrollbar(on(p)));
             }
-            extra::SCROLL_PADDING if super::is_list(&view, kind) => {
+            extra::SCROLL_PADDING if super::is_list(view, kind) => {
                 if let Some(all) = number(p) {
-                    view = view.scroll_padding(Insets::all(all));
+                    view.edit(|v| v.scroll_padding(Insets::all(all)));
                 } else if p.tag == tag::STATE_NUM && p.a != 0 {
                     // SAFETY: the caller's.
                     let all = unsafe { held::<f64>(p.a) };
-                    view = view.scroll_padding_with(move || Insets::all(all.get() as f32));
+                    view.edit(|v| v.scroll_padding_with(move || Insets::all(all.get() as f32)));
                 }
             }
             extra::QUERY => {
                 if let Some((query, styles)) = query.take() {
-                    view = when_container(view, query, styles);
+                    when_container(view, query, styles);
                 }
                 let bound = |bits: u64, set: u32| {
                     (p.word & set != 0).then_some(f32::from_bits(bits as u32))
@@ -452,25 +455,27 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
             extra::SCROLLBAR_STYLE if p.a != 0 => {
                 // SAFETY: the caller's: a live style (zgx-c's).
                 let style = unsafe { &*(p.a as usize as *const ScrollbarStyle) };
-                view = view.scrollbar_style(style.clone());
+                view.edit(|v| v.scrollbar_style(style.clone()));
             }
             extra::THEME if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
                 let f: ThemeFn = unsafe { std::mem::transmute::<usize, ThemeFn>(p.a as usize) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
-                view = theme_scope_with(
-                    // SAFETY: the caller's: a live `ThemeOverride`, or null.
-                    move || match unsafe { f(data, user) } {
-                        at if at.is_null() => ThemeOverride::new(),
-                        at => unsafe { &*at.cast::<ThemeOverride>() }.clone(),
-                    },
-                    view,
-                );
+                view.edit(|view| {
+                    theme_scope_with(
+                        // SAFETY: the caller's: a live `ThemeOverride`, or null.
+                        move || match unsafe { f(data, user) } {
+                            at if at.is_null() => ThemeOverride::new(),
+                            at => unsafe { &*at.cast::<ThemeOverride>() }.clone(),
+                        },
+                        view,
+                    )
+                });
             }
             extra::THEME if p.a != 0 => {
                 // SAFETY: the caller's: a live `ThemeOverride` (zgx-c's).
                 let over = unsafe { &*(p.a as usize as *const ThemeOverride) };
-                view = theme_scope(over.clone(), view);
+                view.edit(|view| theme_scope(over.clone(), view));
             }
             prop if p.slot == crate::native::slot::QUERY => {
                 if let (Some((_, styles)), Some(prop), Some(lit)) = (
@@ -485,16 +490,15 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
         }
     }
     if let Some((query, styles)) = query {
-        view = when_container(view, query, styles);
+        when_container(view, query, styles);
     }
-    view
 }
 
 /// `view` with `styles` while `query` holds (`View::when_container`).
 #[cold]
 #[inline(never)]
-fn when_container(view: View, query: Query, styles: Vec<(Prop, Lit)>) -> View {
-    view.when_container(query, move |s| crate::lower::apply_all(s, &styles))
+fn when_container(view: &mut View, query: Query, styles: Vec<(Prop, Lit)>) {
+    view.edit(|v| v.when_container(query, move |s| crate::lower::apply_all(s, &styles)));
 }
 
 fn on(p: &RawProp) -> bool {
@@ -1113,7 +1117,8 @@ unsafe fn sized_list_of(own: &[RawProp]) -> View {
         };
         // SAFETY: the caller's: what the properties hold lives as long as
         // the view.
-        let list = unsafe { super::apply_props(list, &options, kind::SIZED_LIST) };
+        let mut list = list;
+        unsafe { super::apply_props(&mut list, &options, kind::SIZED_LIST) };
         let (Some((f, data, user)), Some(_)) = (sticky, heights) else {
             return list;
         };
