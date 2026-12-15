@@ -1818,8 +1818,25 @@ fn apply_resolved(
     if let Some(padding) = resolved.padding {
         style.padding_edges = Some(padding);
     }
-    if let Some(size) = intrinsic_size {
-        intrinsic_sizes(resolved, &mut style, size);
+    if let Some((width, height)) = intrinsic_size {
+        let padding = style
+            .padding_edges
+            .unwrap_or(crate::scene::Insets::all(style.padding));
+        if resolved.width.is_none() && resolved.width_percent.is_none() {
+            style.width = Some(width + padding.left.max(0.) + padding.right.max(0.));
+        }
+        if resolved.height.is_none() && resolved.height_percent.is_none() {
+            style.height = Some(height + padding.top.max(0.) + padding.bottom.max(0.));
+        }
+        // A ratio of its own gives an axis its styles leave unsized
+        // (`ratio_sizes`), not the pixels it holds.
+        if resolved
+            .layout_options
+            .as_deref()
+            .is_some_and(|options| options.aspect_ratio.is_some())
+        {
+            ratio_sizes(resolved, &mut style);
+        }
     }
 
     let mut content_options = crate::layout::LayoutOptions::default();
@@ -2068,33 +2085,6 @@ fn ratio_sizes(resolved: &Styles, style: &mut crate::scene::Style) {
     } else if tall && !wide {
         (style.width, style.width_percent) = (None, None);
         style.intrinsic_width = false;
-    }
-}
-/// The size of what a box holds (an image's pixels, `size`) as its own on
-/// each axis its styles leave unsized (around its padding), unless a ratio
-/// of its own gives that one (`ratio_sizes`). Out of line: what most
-/// styles applied hold no such size.
-#[inline(never)]
-fn intrinsic_sizes(
-    resolved: &Styles,
-    style: &mut crate::scene::Style,
-    (width, height): (f32, f32),
-) {
-    let padding = style
-        .padding_edges
-        .unwrap_or(crate::scene::Insets::all(style.padding));
-    if resolved.width.is_none() && resolved.width_percent.is_none() {
-        style.width = Some(width + padding.left.max(0.) + padding.right.max(0.));
-    }
-    if resolved.height.is_none() && resolved.height_percent.is_none() {
-        style.height = Some(height + padding.top.max(0.) + padding.bottom.max(0.));
-    }
-    if resolved
-        .layout_options
-        .as_deref()
-        .is_some_and(|options| options.aspect_ratio.is_some())
-    {
-        ratio_sizes(resolved, style);
     }
 }
 /// What a style with rare properties sets as it's applied, or clears from
