@@ -349,6 +349,7 @@ foreign lib {
 	zgx_state_str_peek :: proc(state: rawptr, out: [^]u8, cap: uint) -> uint ---
 	zgx_state_str_sub :: proc(state: rawptr, from, to: uint, out: [^]u8, cap: uint) -> uint ---
 	zgx_state_str_find :: proc(state: rawptr, query: [^]u8, len: uint, match_case: bool, limit: uint, out: [^]u64, cap: uint, more: ^bool) -> uint ---
+	zgx_state_str_count :: proc(state: rawptr, query: [^]u8, len: uint, match_case: bool, limit: uint, more: ^bool) -> uint ---
 	zgx_list_push :: proc(list: rawptr, word: u64) ---
 	zgx_list_insert :: proc(list: rawptr, index: u64, word: u64) ---
 	zgx_list_remove :: proc(list: rawptr, index: u64, out: ^u64) -> bool ---

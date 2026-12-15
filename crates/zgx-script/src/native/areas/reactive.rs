@@ -633,17 +633,19 @@ pub fn timer(period: Duration, repeat: bool, fire: impl FnMut() -> bool + 'stati
     Timer(stop, handle)
 }
 
-/// Where `needle` is in `text`, as a script's `state:find` finds it: each
-/// match's byte range (not overlapping, ASCII letters' case folded unless
-/// `case`), at most `limit`, and whether there were more.
+/// Where `needle` is in a text state's text, as a script's `state:find`
+/// finds it: at most `limit` byte ranges, whether there were more. Kept:
+/// the same search of the same text again (an editor's marks and a find
+/// bar's count of one query, a letter typed and taken back) reads nothing
+/// again. Followed as the state's value is.
 #[doc(hidden)]
 pub fn find_text(
-    text: &str,
+    text: &Signal<String>,
     needle: &[u8],
     case: bool,
     limit: usize,
-) -> (Vec<(usize, usize)>, bool) {
-    crate::value::find_all(&[text.as_bytes()], needle, case, limit)
+) -> std::rc::Rc<(Vec<(usize, usize)>, bool)> {
+    crate::value::find_kept_string(text, needle, case, limit)
 }
 
 /// `view` with the style `map` names following its state, mapped from its

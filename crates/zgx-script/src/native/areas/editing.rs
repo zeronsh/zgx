@@ -853,16 +853,18 @@ fn code(mut view: View, o: &mut Options, text: &EditorValue, theme: &Rc<ThemeSco
             let strong = (find.current_color.as_ref())
                 .and_then(|c| c.get(&theme))
                 .unwrap_or_else(|| theme.color(tok::WARNING));
-            let find_in = |pieces: &[&[u8]]| {
-                crate::value::find_all(pieces, query.as_bytes(), case, find.limit)
-            };
-            let (found, _) = match &text {
-                EditorValue::String(text) => text.with(|text| find_in(&[text.as_bytes()])),
-                EditorValue::Text(text) => {
-                    text.with(|text| find_in(&text.chunks().map(str::as_bytes).collect::<Vec<_>>()))
+            let found = match &text {
+                // Kept: the find bar's count (`count_matches`) of the same
+                // search, and a query typed and taken back, read nothing again.
+                EditorValue::String(text) => {
+                    crate::value::find_kept_string(text, query.as_bytes(), case, find.limit)
                 }
+                EditorValue::Text(text) => std::rc::Rc::new(text.with(|text| {
+                    let pieces = text.chunks().map(str::as_bytes).collect::<Vec<_>>();
+                    crate::value::find_all(&pieces, query.as_bytes(), case, find.limit)
+                })),
             };
-            (found.into_iter().enumerate())
+            (found.0.iter().copied().enumerate())
                 .map(|(i, (from, to))| (from..to, if i + 1 == current { strong } else { marked }))
                 .collect()
         }

@@ -3802,17 +3802,7 @@ fn add_reads<T: 'static, M: UserDataMethods<T>>(
         "find",
         move |lua, s: &T, (query, options): (mlua::LuaString, Option<Table>)| {
             let (case, limit) = search_options(options.as_ref())?;
-            let signal = state(s).fresh();
-            let needle = query.as_bytes();
-            // Tracked as `get` is, found here or not.
-            signal.with(|_| ());
-            let found = recent_find(signal, &needle, case, limit).unwrap_or_else(|| {
-                let found = Rc::new(
-                    signal.with(|value| find_all(&string_pieces(value), &needle, case, limit)),
-                );
-                keep_find(signal, &needle, case, limit, found.clone());
-                found
-            });
+            let found = find_kept(state(s).fresh(), &query.as_bytes(), case, limit);
             let (found, more) = (&found.0, found.1);
             let list = lua.create_table_with_capacity(found.len(), 0)?;
             for (i, &(start, end)) in found.iter().enumerate() {
@@ -3830,18 +3820,9 @@ fn add_reads<T: 'static, M: UserDataMethods<T>>(
         "count",
         move |_, s: &T, (query, options): (mlua::LuaString, Option<Table>)| {
             let (case, limit) = search_options(options.as_ref())?;
-            let signal = state(s).fresh();
-            let needle = query.as_bytes();
-            // Tracked as `get` is, found here or not; what it finds kept
-            // for `find` (the same search's matches) and the next count.
-            signal.with(|_| ());
-            let found = recent_find(signal, &needle, case, limit).unwrap_or_else(|| {
-                let found = Rc::new(
-                    signal.with(|value| find_all(&string_pieces(value), &needle, case, limit)),
-                );
-                keep_find(signal, &needle, case, limit, found.clone());
-                found
-            });
+            // What it finds kept for `find` (the same search's matches)
+            // and the next count.
+            let found = find_kept(state(s).fresh(), &query.as_bytes(), case, limit);
             Ok((found.0.len(), found.1))
         },
     );
@@ -3861,11 +3842,11 @@ fn search_options(options: Option<&Table>) -> mlua::Result<(bool, usize)> {
 /// chunks); none for anything else.
 /// What a search found: its matches' byte ranges, and whether there were
 /// more than its limit.
-type Matches = Rc<(Vec<(usize, usize)>, bool)>;
-/// A search lately made (`state:find`): of which state, at which version
+pub(crate) type Matches = Rc<(Vec<(usize, usize)>, bool)>;
+/// A search lately made: of which state, at which version
 /// (`Signal::version`), for what, and what it found.
-struct Found {
-    signal: zgx::reactive::WeakSignal<Value>,
+struct Found<T> {
+    signal: zgx::reactive::WeakSignal<T>,
     version: u64,
     needle: Box<[u8]>,
     case: bool,
@@ -3873,17 +3854,54 @@ struct Found {
     found: Matches,
 }
 /// Searches kept: a search box's query searched again as it was (a letter
-/// typed and taken back, the search pane drawn again) is answered from here
-/// while the text is unchanged, not by reading all of it.
+/// typed and taken back, the search pane drawn again, the editor marking
+/// what the find bar counts) is answered from here while the text is
+/// unchanged, not by reading all of it.
 const KEPT_FINDS: usize = 4;
+type Finds<T> = RefCell<Vec<Found<T>>>;
 thread_local! {
-    static FINDS: RefCell<Vec<Found>> = const { RefCell::new(Vec::new()) };
+    static FINDS: Finds<Value> = const { RefCell::new(Vec::new()) };
+    #[cfg(feature = "native")]
+    static STRING_FINDS: Finds<String> = const { RefCell::new(Vec::new()) };
 }
-/// What `find` last found for this search, if the text has not changed
-/// since (the same state, alive, at the same version).
-fn recent_find(signal: &Signal<Value>, needle: &[u8], case: bool, limit: usize) -> Option<Matches> {
+/// Where `needle` is in a script's text state (`find_all`, `state:find`
+/// and `state:count`, an editor's `find` marks): what was last found for
+/// this search if the text has not changed since (the same state, alive,
+/// at the same version), else searched and kept. Tracked as `get` is.
+pub(crate) fn find_kept(
+    signal: &Signal<Value>,
+    needle: &[u8],
+    case: bool,
+    limit: usize,
+) -> Matches {
+    kept(&FINDS, signal, needle, case, limit, |value| {
+        find_all(&string_pieces(value), needle, case, limit)
+    })
+}
+/// `find_kept`, of an app's text state (Odin's and C's).
+#[cfg(feature = "native")]
+pub(crate) fn find_kept_string(
+    signal: &Signal<String>,
+    needle: &[u8],
+    case: bool,
+    limit: usize,
+) -> Matches {
+    kept(&STRING_FINDS, signal, needle, case, limit, |text| {
+        find_all(&[text.as_bytes()], needle, case, limit)
+    })
+}
+fn kept<T: 'static>(
+    finds: &'static std::thread::LocalKey<Finds<T>>,
+    signal: &Signal<T>,
+    needle: &[u8],
+    case: bool,
+    limit: usize,
+    search: impl FnOnce(&T) -> (Vec<(usize, usize)>, bool),
+) -> Matches {
+    // Tracked as `get` is, found here or not.
+    signal.with(|_| ());
     let version = signal.version();
-    FINDS.with(|finds| {
+    let recent = finds.with(|finds| {
         finds
             .borrow()
             .iter()
@@ -3895,10 +3913,12 @@ fn recent_find(signal: &Signal<Value>, needle: &[u8], case: bool, limit: usize) 
                     && f.signal.upgrade().is_some_and(|s| s.same(signal))
             })
             .map(|f| f.found.clone())
-    })
-}
-fn keep_find(signal: &Signal<Value>, needle: &[u8], case: bool, limit: usize, found: Matches) {
-    FINDS.with(|finds| {
+    });
+    if let Some(found) = recent {
+        return found;
+    }
+    let found = Rc::new(signal.with_untracked(search));
+    finds.with(|finds| {
         let mut finds = finds.borrow_mut();
         // The dead and the stale go first, then the oldest.
         finds.retain(|f| f.signal.is_alive());
@@ -3907,13 +3927,14 @@ fn keep_find(signal: &Signal<Value>, needle: &[u8], case: bool, limit: usize, fo
         }
         finds.push(Found {
             signal: signal.downgrade(),
-            version: signal.version(),
+            version,
             needle: needle.into(),
             case,
             limit,
-            found,
+            found: found.clone(),
         });
     });
+    found
 }
 pub(crate) fn string_pieces(value: &Value) -> Vec<&[u8]> {
     match value {
@@ -4505,5 +4526,42 @@ mod tests {
         assert!(list.set_path(&[PathKey::Index(5)], 1.0.into()).is_err());
         assert!(list.set_path(&[key("x")], 1.0.into()).is_err());
         assert!(Value::Num(1.).set_path(&[key("x")], 1.0.into()).is_err());
+    }
+
+    /// One search of a text, kept: the same query again (an editor's marks
+    /// and its find bar's count, a letter typed and taken back) is the
+    /// same result, not the text read again, until the text changes; a
+    /// script's text state and an app's alike.
+    #[test]
+    fn a_search_made_again_is_the_one_kept_until_the_text_changes() {
+        let runtime = Runtime::new();
+        let text = runtime.signal(Value::from("an apple and an ant"));
+        let first = find_kept(&text, b"an", true, usize::MAX);
+        assert_eq!(first.0, [(0, 2), (9, 11), (13, 15), (16, 18)]);
+        let other = find_kept(&text, b"an ", true, usize::MAX);
+        assert_eq!(other.0, [(0, 3), (13, 16)]);
+        assert!(Rc::ptr_eq(
+            &first,
+            &find_kept(&text, b"an", true, usize::MAX)
+        ));
+        assert!(!Rc::ptr_eq(
+            &first,
+            &find_kept(&text, b"an", false, usize::MAX)
+        ));
+        assert!(!Rc::ptr_eq(&first, &find_kept(&text, b"an", true, 2)));
+        text.set(Value::from("ant"));
+        assert_eq!(find_kept(&text, b"an", true, usize::MAX).0, [(0, 2)]);
+        #[cfg(feature = "native")]
+        {
+            let app = runtime.signal(String::from("an apple and an ant"));
+            let first = find_kept_string(&app, b"an", true, 3);
+            assert_eq!(*first, (vec![(0, 2), (9, 11), (13, 15)], true));
+            assert!(Rc::ptr_eq(&first, &find_kept_string(&app, b"an", true, 3)));
+            app.set("ant".into());
+            assert_eq!(
+                *find_kept_string(&app, b"an", true, 3),
+                (vec![(0, 2)], false)
+            );
+        }
     }
 }
