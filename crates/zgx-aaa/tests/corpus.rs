@@ -252,7 +252,7 @@ fn ours(shape: &Shape, user: &Path, to: Transform, gpu: Msaa4) -> Mask {
         miter_limit: stroke.miter_limit,
     };
     let transform = [to.sx, to.ky, to.kx, to.sy, to.tx, to.ty];
-    stroke_msaa4(&points, &verbs, &stroke, transform, gpu, None)
+    stroke_msaa4(&points, &verbs, &stroke, None, transform, gpu, None)
 }
 
 /// zgx-aaa's masks against `gpu`'s references, each scale's means printed;

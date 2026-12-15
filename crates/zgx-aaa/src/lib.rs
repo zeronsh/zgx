@@ -3,20 +3,29 @@
 //! A path's coverage as Chrome rasters it. `fill` is Skia's analytic
 //! anti-aliased fill (`SkScan_AAAPath`), ported: each pixel's coverage worked
 //! out from the area of the path over it. `fill_msaa4` and `stroke_msaa4` are
-//! Chrome's GPU raster: 4x multisampled, each curve flattened and each stroke
-//! tessellated as Skia's GPU backends do. `no_std`; with `std`, a thread
-//! keeps its edge lists from fill to fill.
+//! Chrome's GPU raster: 4x multisampled (8x in Ganesh's atlas on Windows),
+//! each curve flattened and each stroke tessellated as Skia's GPU backends
+//! do. `shape_coverage`, `dashed_circle_coverage` and `hairline` are the
+//! shapes and thin strokes it covers analytically instead. `no_std`; with
+//! `std`, a thread keeps its edge lists from fill to fill.
 #![no_std]
 #![doc(hidden)]
 extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+mod circle;
+mod convex;
+mod dash;
+mod hairline;
 mod msaa;
 mod raster;
+mod shape;
 mod stroke;
 
 use alloc::vec::Vec;
+
+pub use shape::{Shape, Style};
 
 /// A path's verbs, each taking the next of its points: a move and a line
 /// one, a quadratic two (control, end), a cubic three, a close none.
@@ -77,6 +86,15 @@ pub struct Msaa4 {
     /// The rasterizer's sub-pixel precision: vertices snap to 1/2^bits of a
     /// pixel, 0 for none. SwiftShader has 4 bits; a GPU's 8 move no sample.
     pub subpixel_bits: u8,
+    /// Samples a pixel: 4 (Metal, SwiftShader), or 8 (Chrome's Ganesh on
+    /// Direct3D 11), at the standard positions.
+    pub samples: u8,
+    /// Whether the target itself isn't multisampled, only the atlas
+    /// (Chrome's Ganesh on Direct3D 11): with no multisampled target to fall
+    /// back on, the atlas takes paths of up to 256² pixels rather than 128²,
+    /// strokes too (as their outlines' fills), and Ganesh covers a dashed
+    /// circle analytically (`dashed_circle_coverage`).
+    pub coverage_target: bool,
 }
 
 impl Msaa4 {
@@ -84,16 +102,29 @@ impl Msaa4 {
     pub const METAL: Self = Self {
         atlas: false,
         subpixel_bits: 0,
+        samples: 4,
+        coverage_target: false,
     };
     /// Chrome's Ganesh on a GPU (Windows, Linux): the atlas, no snapping.
     pub const GANESH: Self = Self {
         atlas: true,
         subpixel_bits: 0,
+        samples: 4,
+        coverage_target: false,
+    };
+    /// Chrome's Ganesh on Direct3D 11 (Windows): 8 samples a pixel.
+    pub const D3D11: Self = Self {
+        atlas: true,
+        subpixel_bits: 0,
+        samples: 8,
+        coverage_target: true,
     };
     /// Chrome's Ganesh on SwiftShader, as Linux CI's parity baselines draw.
     pub const SWIFTSHADER: Self = Self {
         atlas: true,
         subpixel_bits: 4,
+        samples: 4,
+        coverage_target: false,
     };
 }
 
@@ -111,8 +142,8 @@ pub fn fill_msaa4(
     clip: Option<[i32; 4]>,
 ) -> Mask {
     let samples = match gpu.atlas {
-        true => msaa::fill_samples(points, verbs),
-        false => &msaa::STANDARD_SAMPLES,
+        true => msaa::fill_samples(points, verbs, gpu),
+        false => msaa::standard(gpu.samples),
     };
     msaa::fill(points, verbs, rule, samples, gpu.subpixel_bits, clip)
 }
@@ -154,16 +185,98 @@ pub struct Stroke {
 /// stepped to a quarter pixel, round caps as whole circles), in the path's
 /// units, then mapped by `transform` (sx, ky, kx, sy, tx, ty: x' = sx·x +
 /// kx·y + tx, y' = ky·x + sy·y + ty) into device pixels, 4× multisampled on
-/// the target's own samples, within `clip` as `fill_msaa4`. Dashes are the
-/// caller's: a dashed path in.
+/// the target's own samples, within `clip` as `fill_msaa4`. `dash` (its
+/// intervals, on then off, and its offset) dashes the path first, as Skia's
+/// dash path effect does.
 #[doc(hidden)]
 pub fn stroke_msaa4(
     points: &[[f32; 2]],
     verbs: &[Verb],
     stroke: &Stroke,
+    dash: Option<(&[f32], f32)>,
     transform: [f32; 6],
     gpu: Msaa4,
     clip: Option<[i32; 4]>,
 ) -> Mask {
-    stroke::stroke(points, verbs, stroke, transform, gpu, clip)
+    stroke::stroke(points, verbs, stroke, dash, transform, gpu, clip)
+}
+
+/// `shape` drawn as `style`, mapped by `transform` into device pixels and
+/// covered as Chrome covers the shapes it takes as such (a rect, a rounded
+/// rect, an oval, a stroked line): by each pixel centre's distance to the
+/// edge (a stroked rect, where `gpu`'s target isn't multisampled, as
+/// Ganesh's stroked rect op covers it). None where Chrome would draw it as a
+/// path.
+#[doc(hidden)]
+pub fn shape_coverage(
+    shape: Shape,
+    style: Style,
+    transform: [f32; 6],
+    gpu: Msaa4,
+    clip: Option<[i32; 4]>,
+) -> Option<Mask> {
+    shape::coverage(shape, style, transform, gpu.coverage_target, clip)
+}
+
+/// A circle about `centre`, `radius` in its own units, stroked `width` wide
+/// with butt caps and dashed `on` then `off` from `phase` in (its dash of
+/// one interval each), mapped by `transform` into device pixels, covered as
+/// Chrome's Ganesh covers it: analytically (`ButtCapDashedCircleOp`), each
+/// pixel by its distance to the ring's edges and the chord to each dash's
+/// end. None where Ganesh would draw it as a path (a transform that isn't a
+/// similarity, a stroke as wide as the circle, an empty interval).
+#[doc(hidden)]
+pub fn dashed_circle_coverage(
+    centre: [f32; 2],
+    radius: f32,
+    width: f32,
+    on_off_phase: [f32; 3],
+    transform: [f32; 6],
+    clip: Option<[i32; 4]>,
+) -> Option<Mask> {
+    circle::dashed(centre, radius, width, on_off_phase, transform, clip)
+}
+
+/// The coverage a stroke `width` wide (its own units) takes under
+/// `transform` (sx, ky, kx, sy, tx, ty) as Ganesh's hairline, where it
+/// draws one a pixel wide in its place (`SkDrawTreatAsHairline`): None a
+/// pixel or wider.
+#[doc(hidden)]
+pub fn hairline_coverage_of(width: f32, transform: [f32; 6]) -> Option<f32> {
+    let [sx, ky, kx, sy, ..] = transform;
+    hairline::treat_as_hairline(width, [sx, ky, kx, sy])
+}
+
+/// `points` and `verbs` (their own units) stroked as Chrome's Ganesh draws a
+/// stroke under a pixel wide on a target that isn't multisampled
+/// (`AAHairLinePathRenderer`): a pixel-wide line of `coverage` (as
+/// `hairline_coverage_of` gives it), mapped by `transform` into device
+/// pixels, within `clip`.
+#[doc(hidden)]
+pub fn hairline(
+    points: &[[f32; 2]],
+    verbs: &[Verb],
+    transform: [f32; 6],
+    coverage: f32,
+    clip: Option<[i32; 4]>,
+) -> Mask {
+    hairline::hairline(points, verbs, transform, coverage, clip)
+}
+
+/// `points` and `verbs` (device pixels), convex, filled (`half` None) or
+/// stroked `half` a width either side with mitred corners, covered as
+/// Chrome's Ganesh covers a convex path on a target that isn't multisampled
+/// (`AAConvexPathRenderer`, `AALinearizingConvexPathRenderer`): by each
+/// pixel's distance to the outline, within `clip`. None where it would draw
+/// it otherwise (not convex; a stroke of more than one closed contour, or
+/// with a corner past `miter_limit`).
+#[doc(hidden)]
+pub fn convex_coverage(
+    points: &[[f32; 2]],
+    verbs: &[Verb],
+    half: Option<f32>,
+    miter_limit: f32,
+    clip: Option<[i32; 4]>,
+) -> Option<Mask> {
+    convex::convex(points, verbs, half, miter_limit, clip)
 }

@@ -15,8 +15,13 @@ pub enum Shape<'a> {
     /// Filled by the rule.
     Fill(tiny_skia::FillRule),
     /// Stroked, its dashes too.
-    Stroke(&'a tiny_skia::Stroke),
+    Stroke(&'a tiny_skia::Stroke, Option<Dash<'a>>),
 }
+
+/// A stroke's dashes: its intervals (on, off, ...) and its offset, as the
+/// stroke's own `StrokeDash` was made from (it keeps them to itself).
+#[doc(hidden)]
+pub type Dash<'a> = (&'a [f32], f32);
 
 /// A path's coverage: `width` x `height` bytes, rows down, the first pixel at
 /// (`left`, `top`) in the pixmap's pixels.
