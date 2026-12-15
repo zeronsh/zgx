@@ -237,7 +237,9 @@ fn guess_script(buffer: &mut harfrust::UnicodeBuffer, run: &str) {
 /// `buffer`) advanced by its kerning's fraction of a unit, which harfrust
 /// rounded off (`GlyphPosition::zgx_delta_fraction`): a pass of its own,
 /// out of line and asked for from what the glyph loop keeps anyway, so a run
-/// of a face without variations pays nothing for it.
+/// of a face without variations pays nothing for it (cold: the glyph loop's
+/// registers stay as they were without it).
+#[cold]
 #[inline(never)]
 fn add_delta_fractions(glyphs: &mut [ShapeGlyph], buffer: &harfrust::GlyphBuffer, font: &Font) {
     let font_scale = font.metrics().units_per_em as f32;
