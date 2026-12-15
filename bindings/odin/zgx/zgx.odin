@@ -1631,6 +1631,12 @@ hover_over :: proc(h: Headless, s: string) -> bool {
 wheel_over :: proc(h: Headless, s: string, dx, dy: f32) -> bool {
 	return zgx_headless_wheel_text(Raw_Headless(h), raw_data(s), uint(len(s)), dx, dy)
 }
+// Turns the wheel over what `target` names (as `click_target`'s: a code
+// editor, a list, which have no one text to aim at) by `dx`, `dy` points,
+// as Luau's test `scroll` does.
+wheel_target :: proc(h: Headless, target: string, dx, dy: f32) -> bool {
+	return zgx_headless_wheel_target(Raw_Headless(h), raw_data(target), uint(len(target)), dx, dy)
+}
 // Reports the system's display settings and the modifier keys held, as a
 // desktop host does: what `prefers()` and `modifiers()` read.
 report_system :: proc(h: Headless, prefers: bit_set[Preference;u32] = {}, held: bit_set[Held;u32] = {}) {

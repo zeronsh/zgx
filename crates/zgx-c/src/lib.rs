@@ -1614,6 +1614,40 @@ pub unsafe extern "C" fn zgx_headless_wheel_text(
     true
 }
 
+/// Turns the wheel over the middle of what `target` names (as
+/// `zgx_headless_click_target`'s: a code editor, a list, which have no one
+/// text to aim at) by `dx`, `dy` points, then lays out, as Luau's test
+/// `scroll` does. False if it names nothing mounted, or several.
+///
+/// # Safety
+/// As `zgx_headless_click_target`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_wheel_target(
+    headless: *mut Headless,
+    target_at: *const u8,
+    len: usize,
+    dx: f32,
+    dy: f32,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(target)) = (unsafe { &mut *headless }, unsafe { text(target_at, len) })
+    else {
+        return false;
+    };
+    let Some(node) = headless.target(target) else {
+        return false;
+    };
+    let r = headless.ui.scene.borrow().hit_bounds(node);
+    headless.ui.dispatch(zgx::input::InputEvent::Scroll {
+        x: r.x + r.width / 2.,
+        y: r.y + r.height / 2.,
+        delta_x: dx,
+        delta_y: dy,
+    });
+    headless.settle();
+    true
+}
+
 /// Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
 /// "Home", "PageUp", "F5", or a character), `held` its modifiers (shift 1,
 /// ctrl 2, alt 4, meta 8, and 16 the platform's shortcut key: meta on
