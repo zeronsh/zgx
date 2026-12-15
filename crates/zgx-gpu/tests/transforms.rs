@@ -1289,6 +1289,155 @@ fn a_still_shrunk_layer_keeps_its_edges_hard() {
     }
 }
 
+/// A still, shrunk layer's edges between pixels are covered once, by its
+/// raster (at its scale, on the window's pixels): its composite edges it
+/// at its content's enclosing texels, as Chrome's compositor does, not at
+/// its box's edges again, which halved them (0.55 about the centre takes
+/// the box's left edge at 11 to 28.55: 45% of pixel 28 covered).
+#[test]
+fn a_still_shrunk_layers_edges_are_covered_once() {
+    use zgx::{compose::prelude::*, widgets::Ui};
+    let _gpu_fixture = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+    // Rounded: its edges where they fall, not snapped to the raster's
+    // pixels as a plain rect's are. Scaled itself, so its box is what its
+    // layer paints.
+    let shape = div()
+        .absolute()
+        .left(11.)
+        .top(11.)
+        .w(78.)
+        .h(78.)
+        .rounded(6.)
+        .bg(rgb(0xff0000))
+        .scale_xy(0.55, 0.55);
+    ui.mount(div().w(100.).h(100.).child(shape));
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let a = alphas(&gpu.readback().unwrap());
+    let row: Vec<u8> = (26..32).map(|x| a[(50 * SIZE + x) as usize]).collect();
+    // 45% of 255, give or take the raster's own filtering (covered twice,
+    // 86).
+    assert!(row[2].abs_diff(115) <= 12, "{row:?}");
+    assert!(row[3] >= 250, "{row:?}");
+}
+
+/// Text in a still layer shown smaller has its baseline where Chrome's
+/// goes: laid out on a whole pixel at the window's scale, then scaled and
+/// put on a pixel, not laid out on a pixel of the smaller scale (18
+/// points at 0.9 on a display of 2×: a pixel higher). The window's scale
+/// as it is: 16 point Geist's normal line is 31 pixels at 1.5×, with no
+/// leading over its ascent and descent there, but a pixel less above its
+/// baseline at 1.35 over 0.9 in f32 (1.4999999), floored.
+#[test]
+fn text_shown_smaller_keeps_its_baseline_where_it_is_laid_out() {
+    let _gpu_fixture = gpu_fixture();
+    const GEIST: &[u8] = include_bytes!("fonts/GeistVariable-subset.ttf");
+    // The last row its glyphs ink at `window`, drawn at `shown` about its
+    // box's corner, in Geist or the default face.
+    let last_row = |window: f32, shown: f32, size: f32, geist: bool| {
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.set_scale_factor(window);
+        let mut scene = Scene::new(SIZE as f32 / window, SIZE as f32 / window);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        // As a window's host does: its lines' normal height in its pixels.
+        scene.set_pixel_scale(window);
+        let card = label(&mut scene, 10., 10., (60., 24.), size);
+        let text = scene.children(card)[0];
+        scene.set_kind(
+            text,
+            NodeKind::Text {
+                text: "HH".into(),
+                color: Color(255, 255, 255, 255),
+                font_size: size,
+            },
+        );
+        if geist {
+            zgx_gpu::text::FontData::new(GEIST.to_vec())
+                .unwrap()
+                .install(&mut gpu.text_system().borrow_mut());
+            scene.set_font(
+                text,
+                zgx::text_layout::FontStyle {
+                    family: zgx::text_layout::FontFamily::Named("Geist".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        if shown != 1. {
+            scene.set_local_transform(
+                card,
+                LocalTransform {
+                    origin: (0., 0.),
+                    ..scaled(shown)
+                },
+            );
+        }
+        let damage = scene.flush().damage;
+        gpu.render(&scene, &damage).unwrap();
+        let a = alphas(&gpu.readback().unwrap());
+        (0..SIZE)
+            .rev()
+            .find(|y| (0..SIZE).any(|x| a[(y * SIZE + x) as usize] > 127))
+            .expect("inked")
+    };
+    // Those where the two roundings part.
+    for (window, size, shown, geist) in [
+        (2., 18., 0.9, false),
+        (2., 18., 0.7, false),
+        (2., 12., 0.8, false),
+        (1.5, 16., 0.9, true),
+    ] {
+        // Its box's corner at 10 points; its baseline the row after its ink.
+        let corner = 10. * window;
+        let laid = last_row(window, 1., size, geist) + 1 - corner as u32;
+        let expected = (corner + laid as f32 * shown).round() as u32 - 1;
+        assert_eq!(
+            last_row(window, shown, size, geist),
+            expected,
+            "{size} at {shown} at {window}x: laid out {laid} below its box"
+        );
+    }
+}
+
+/// A box moved toward the eye in perspective (`translateZ`) rasterizes as
+/// Chrome's composited layer does: at the scale it shows at (1.25), its
+/// texels counted from its own corner, not put on the window's pixels.
+/// So two halves that abut at its middle (texel 37.5) each cover half of
+/// the texel they share, and the ground shows a little through it, as it
+/// does in Chrome; on the window's pixels they met edge to edge.
+#[test]
+fn a_box_moved_forward_in_depth_keeps_its_texels_from_its_corner() {
+    use zgx::{compose::prelude::*, style::Styles, widgets::Ui};
+    let _gpu_fixture = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+    let half = || div().w(30.).h(40.).bg(rgb(0xff0000));
+    ui.mount(
+        div().w(SIZE as f32).h(SIZE as f32).child(
+            div()
+                .absolute()
+                .left(70.)
+                .top(80.)
+                .w(60.)
+                .h(40.)
+                .flex_row()
+                .style(Styles::new().css_transform("perspective(200px) translateZ(40px)"))
+                .child(half())
+                .child(half()),
+        ),
+    );
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let a = alphas(&gpu.readback().unwrap());
+    let row: Vec<u8> = (96..104).map(|x| a[(100 * SIZE + x) as usize]).collect();
+    assert!(row.iter().any(|a| *a < 250), "{row:?}");
+    assert!(row.iter().all(|a| *a > 128), "{row:?}");
+}
+
 /// Shrinking, a layer keeps to √2 steps, drawn once per step it crosses;
 /// held still, it is drawn once more at its scale exactly, then kept.
 #[test]

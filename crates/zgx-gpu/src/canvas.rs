@@ -2827,7 +2827,11 @@ fn draw_label(
         size.1,
         &label.text.font,
         zoom * fine,
-        fine,
+        // Drawn finer than it shows: laid out at the zoom it shows at.
+        match fine != 1. {
+            true => zoom,
+            false => 0.,
+        },
         label.text.color,
         phase,
     );
@@ -3157,7 +3161,7 @@ fn rasterize_scaled(
     height: f32,
     font: &zgx::text_layout::FontStyle,
     scale: f32,
-    fine: f32,
+    shown: f32,
     color: zgx::scene::Color,
     phase: f32,
 ) -> Vec<(i32, i32, Arc<cosmic_text::SwashImage>)> {
@@ -3166,7 +3170,7 @@ fn rasterize_scaled(
     let runs = crate::text::LaidRuns::new(&lines);
     // Canvas text has no line box: a normal line measured at 1x.
     let glyphs = crate::text::without_line_phase(|| {
-        crate::styled_glyphs::<true>(Vec::new(), runs, scale, fine, phase, false, |_, _| (0, 0))
+        crate::styled_glyphs::<true>(Vec::new(), runs, scale, shown, phase, false, |_, _| (0, 0))
     });
     let smoothing = crate::text::smoothing(color);
     glyphs

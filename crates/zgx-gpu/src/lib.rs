@@ -1970,8 +1970,9 @@ fn spans_cover(clip: Rect, rects: impl Iterator<Item = Rect>, scale: f32) -> boo
 /// Drawn in `color` (rich text: each run's), each glyph's key is thickened
 /// for it as it's made (`text::smoothing`, `Shaped::smoothing`); without,
 /// not at all.
-/// `FINE`: in a layer rasterized finer than it shows, `fine` times
-/// (`GpuRenderer::fine`); the copy for every other text has no such code.
+/// `FINE`: in a layer rasterized at another scale than it shows, its
+/// lines laid out at `shown` (`GpuRenderer::fine_shown`); the copy for
+/// every other text has no such code.
 /// Placed `phase` of a pixel past their origin's whole pixel
 /// (`glyph_phase`).
 /// `font` is plain text's, whose line height says whether its lines' heights
@@ -1984,7 +1985,7 @@ fn glyphs_of<'a, const FINE: bool>(
     starts: &[usize],
     rich: Option<&zgx::rich_text::RichText>,
     scale: f32,
-    fine: f32,
+    shown: f32,
     phase: f32,
     color: Option<zgx::scene::Color>,
     font: &zgx::text_layout::FontStyle,
@@ -2006,7 +2007,7 @@ fn glyphs_of<'a, const FINE: bool>(
                 _ => 0,
             };
             let (mut current, mut level) = (0, level_of(0));
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, phase, set, |line, glyph| {
+            styled_glyphs::<FINE>(glyphs, runs, scale, shown, phase, set, |line, glyph| {
                 let byte = starts[line] + glyph.start;
                 if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
@@ -2018,7 +2019,7 @@ fn glyphs_of<'a, const FINE: bool>(
         // Every plain buffer here uses text::attrs, without colour spans.
         None => {
             let level = color.map_or(0, text::smoothing);
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, phase, set, |_, _| (0, level))
+            styled_glyphs::<FINE>(glyphs, runs, scale, shown, phase, set, |_, _| (0, level))
         }
     }
 }
@@ -2063,7 +2064,7 @@ fn styled_glyphs<'a, const FINE: bool>(
     mut glyphs: Vec<Glyph>,
     mut runs: impl text::StrutRuns<'a>,
     scale: f32,
-    fine: f32,
+    shown: f32,
     phase: f32,
     set: bool,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> (usize, u8),
@@ -2073,11 +2074,16 @@ fn styled_glyphs<'a, const FINE: bool>(
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
         // Each line's baseline on a whole device pixel, where CSS puts it.
-        // In a layer rasterized finer than it shows (`GpuRenderer::fine`),
-        // on a pixel of the scale it shows at.
-        let baseline = match FINE && fine != 1. {
+        // In a layer rasterized at another scale than it shows
+        // (`GpuRenderer::fine`), on a pixel of the scale it shows at
+        // (`shown`, 0 outside such a layer).
+        let baseline = match FINE && shown != 0. {
             false => baselines.of(&run, &runs, scale),
-            true => baselines.of(&run, &runs, scale / fine) * fine,
+            // Its baselines where Chrome's go: laid out on whole pixels of
+            // the scale outside, then scaled and put on a pixel. That scale
+            // as it is, not `scale` over `fine`: 1.5 times 0.9 is 1.3499999
+            // in f32, and over 0.9 that is 1.4999999, a half that rounds down.
+            true => (baselines.of(&run, &runs, shown) * (scale / shown)).round(),
         };
         for glyph in run.glyphs {
             // Each glyph in its subpixel place at every scale, as Chrome's
@@ -5266,6 +5272,7 @@ fn edge_layers(
     quads: &mut [Quad],
     layers: &FxHashMap<NodeId, LayerCache>,
     (x, y): (f32, f32),
+    scale: f32,
 ) -> bool {
     let mut any = false;
     for draw in draws {
@@ -5289,8 +5296,22 @@ fn edge_layers(
         {
             continue;
         }
-        let c = layer.content;
-        quad.fade = [c.x - x, c.y - y, c.width, c.height];
+        // What it painted out to whole texels, as Chrome's compositor
+        // edges a layer's quad at its content's enclosing texels: a raster
+        // at a fraction of its box (`shrunk_scale`) has its box's edges
+        // covered in its texels already, not covered twice.
+        let (b, c) = (layer.bounds, layer.content);
+        let scale = scale * f32::from_bits(layer.factor).abs();
+        let out = |at: f32, from: f32, up: bool| match up {
+            true => from + ((at - from) * scale - 1e-3).ceil() / scale,
+            false => from + ((at - from) * scale + 1e-3).floor() / scale,
+        };
+        let (left, top) = (out(c.x, b.x, false), out(c.y, b.y, false));
+        let (right, bottom) = (
+            out(c.x + c.width, b.x, true),
+            out(c.y + c.height, b.y, true),
+        );
+        quad.fade = [left - x, top - y, right - left, bottom - top];
         quad.options[1] = 3.;
         quad.options[2] = 2.;
         draw.shading = Shading::ImageEffect;
@@ -6399,8 +6420,14 @@ pub struct GpuRenderer {
     in_layer: bool,
     /// How much finer than its own grid the layer being drawn rasterizes
     /// (`tilted`, nested layers' multiplied): text in it goes on the pixels
-    /// of `scale` over this, as drawn unturned, only finer.
+    /// of `scale` over this, as drawn unturned, only finer. Under 1 in a
+    /// layer shown smaller and rasterized at that scale (`shrunk_scale`):
+    /// its lines laid out on the pixels of the scale outside, then scaled.
     fine: f32,
+    /// The scale the layer being drawn's texts are laid out at when it is
+    /// drawn at another scale than it shows (`fine` not 1; `shown_scale`),
+    /// then scaled (`styled_glyphs`). 0 otherwise.
+    fine_shown: f32,
     /// Where the layer being drawn's own box lies in it: `fine`'s grid
     /// counts from there.
     grid_origin: (f32, f32),
@@ -7967,6 +7994,7 @@ impl GpuRenderer {
             copy_offset: None,
             in_layer: false,
             fine: 1.,
+            fine_shown: 0.,
             grid_origin: (0., 0.),
             layer_root: None,
             root_on_pixels: None,
@@ -10419,6 +10447,12 @@ impl GpuRenderer {
         // Too large at the scale it shows at: the finest step that fits.
         let at_scale = (exact || magnifying || shrunk) && fits(factor);
         let exact = exact && at_scale;
+        // Shown smaller at its scale and upright, its texts laid out at the
+        // scale outside, as Chrome lays them out before it scales them.
+        let text = match shrunk && at_scale && tilt == 1. {
+            true => factor,
+            false => 1.,
+        };
         let mut coarser = false;
         if !at_scale {
             while step > 0 && !fits(step_scale(step)) {
@@ -10450,6 +10484,7 @@ impl GpuRenderer {
         // rather than resampled half a pixel off.
         let aligned = placed
             .filter(|_| at_scale && !exact && !moving && factor != 1.)
+            .filter(|_| !scene.composited_in_depth(id))
             .and_then(|placed| placed.aligned(scale));
         // Moving, its texels where they were at this scale: its grid's
         // phase from its box's corner kept as it was (worked out again from
@@ -10661,7 +10696,7 @@ impl GpuRenderer {
                 items,
                 bounds,
                 cache.texture,
-                scale,
+                (scale, text),
                 &damage,
                 false,
                 snapped,
@@ -10783,8 +10818,16 @@ impl GpuRenderer {
         // again no finer than that glyph fits.
         let coarser_glyphs = magnifying && factor > 1.;
         let outer = std::mem::replace(&mut self.layer_glyph_too_large, (0., coarser_glyphs));
-        let (texture, result) =
-            self.paint_layer_on(scene, items, bounds, texture, scale, &whole, true, snapped);
+        let (texture, result) = self.paint_layer_on(
+            scene,
+            items,
+            bounds,
+            texture,
+            (scale, text),
+            &whole,
+            true,
+            snapped,
+        );
         let (too_large, _) = std::mem::replace(&mut self.layer_glyph_too_large, outer);
         let result = result?;
         add_layer_stats(stats, &result);
@@ -10849,7 +10892,7 @@ impl GpuRenderer {
         items: Vec<zgx::scene::PaintItem<'_>>,
         bounds: Rect,
         texture: wgpu::Texture,
-        scale: f32,
+        scale: (f32, f32),
         damage: &[Rect],
         fresh: bool,
         snapped: Option<(f32, f32)>,
@@ -10871,7 +10914,7 @@ impl GpuRenderer {
         mut items: Vec<zgx::scene::PaintItem<'_>>,
         bounds: Rect,
         texture: wgpu::Texture,
-        scale: f32,
+        (scale, shrunk): (f32, f32),
         damage: &[Rect],
         fresh: bool,
     ) -> (wgpu::Texture, Result<GpuStats, GpuError>) {
@@ -10906,6 +10949,14 @@ impl GpuRenderer {
         };
         let fine = self.fine;
         self.fine = fine * tilt;
+        if shrunk != 1. {
+            self.fine = self.shrunk_text(shrunk);
+        }
+        let shown = self.fine_shown;
+        self.fine_shown = match self.fine != 1. {
+            true => self.shown_scale((fine, shown), device_scale, shrunk),
+            false => 0.,
+        };
         // Its texts shaped as finely (`refine_shapes`).
         let like = match self.fine != 1. || !self.fine_shapes.is_empty() {
             true => self.refine_shapes(&items),
@@ -10925,6 +10976,7 @@ impl GpuRenderer {
         self.layer_root = root;
         self.in_layer = in_layer;
         self.fine = fine;
+        self.fine_shown = shown;
         self.grid_origin = grid_origin;
         self.layer_origin = old_origin;
         let texture = std::mem::replace(&mut self.target, target);
@@ -11083,6 +11135,30 @@ impl GpuRenderer {
         self.drew_curves = curves;
         if !curves {
             self.canvases.forget_curved();
+        }
+    }
+    /// `fine` in a layer rasterized `shrunk` times its scale outside
+    /// (`shrunk_scale`): its texts drawn with turned layers' code, which
+    /// lays their lines out at that scale (`styled_glyphs`).
+    #[cold]
+    #[inline(never)]
+    fn shrunk_text(&mut self, shrunk: f32) -> f32 {
+        self.turned = true;
+        self.turned_frame = self.layer_frame;
+        self.fine * shrunk
+    }
+    /// `fine_shown` in a layer drawn `fine` times finer than it shows,
+    /// inside one drawn `outer` (its `fine` and `fine_shown`) at
+    /// `device_scale`. Shown smaller, the scale outside exactly, or the
+    /// outer layer's if it too was drawn at another scale: Chrome lays text
+    /// out at the window's. Turned, the scale it shows at.
+    #[cold]
+    #[inline(never)]
+    fn shown_scale(&self, (fine, shown): (f32, f32), device_scale: f32, shrunk: f32) -> f32 {
+        match (shrunk != 1., fine != 1.) {
+            (true, false) => device_scale,
+            (true, true) => shown,
+            (false, _) => self.scale / self.fine,
         }
     }
     /// `tilted` for a layer prepared this frame, which turned is noted
@@ -12854,7 +12930,7 @@ impl GpuRenderer {
                 &[],
                 None,
                 self.scale,
-                self.fine,
+                self.fine_shown,
                 phase,
                 Some(color),
                 item.font,
@@ -12873,7 +12949,7 @@ impl GpuRenderer {
                 &starts,
                 Some(rich),
                 self.scale,
-                self.fine,
+                self.fine_shown,
                 phase,
                 Some(color),
                 item.font,
@@ -12922,7 +12998,7 @@ impl GpuRenderer {
                     &text::line_starts(&b),
                     rich.as_deref(),
                     self.scale,
-                    self.fine,
+                    self.fine_shown,
                     phase,
                     Some(color),
                     item.font,
@@ -14546,7 +14622,13 @@ impl GpuRenderer {
         // Transformed layers' edges, covered as Skia covers a quad's: out
         // of the walk, which compiles as it did.
         if scene.any_transformed()
-            && edge_layers(&mut draws, &mut quads, &self.layers, self.layer_origin)
+            && edge_layers(
+                &mut draws,
+                &mut quads,
+                &self.layers,
+                self.layer_origin,
+                self.scale,
+            )
         {
             self.prepare_image_effects();
         }
@@ -26546,7 +26628,7 @@ pub fn plain_glyph_places(
             Vec::new(),
             runs,
             scale,
-            1.,
+            0.,
             phase,
             text::sets_lines(font),
             |_, _| (0, 0),
@@ -26608,7 +26690,7 @@ pub fn rich_glyph_places(
                 &starts,
                 Some(rich),
                 scale,
-                1.,
+                0.,
                 phase,
                 None,
                 &plain,
@@ -26626,7 +26708,7 @@ pub fn rich_glyph_places(
             &text::line_starts(&buffer),
             Some(rich),
             scale,
-            1.,
+            0.,
             phase,
             None,
             &plain,
