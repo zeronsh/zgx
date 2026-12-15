@@ -233,6 +233,21 @@ fn guess_script(buffer: &mut harfrust::UnicodeBuffer, run: &str) {
     }
 }
 
+/// zgx: each glyph of a run of a variable instance (`glyphs`, shaped as
+/// `buffer`) advanced by its kerning's fraction of a unit, which harfrust
+/// rounded off (`GlyphPosition::zgx_delta_fraction`): a pass of its own,
+/// out of line and asked for from what the glyph loop keeps anyway, so a run
+/// of a face without variations pays nothing for it (cold: the glyph loop's
+/// registers stay as they were without it).
+#[cold]
+#[inline(never)]
+fn add_delta_fractions(glyphs: &mut [ShapeGlyph], buffer: &harfrust::GlyphBuffer, font: &Font) {
+    let font_scale = font.metrics().units_per_em as f32;
+    for (glyph, pos) in glyphs.iter_mut().zip(buffer.glyph_positions()) {
+        glyph.x_advance += pos.zgx_delta_fraction() / font_scale;
+    }
+}
+
 fn shape_fallback(
     scratch: &mut ShapeBuffer,
     glyphs: &mut Vec<ShapeGlyph>,
@@ -386,6 +401,14 @@ fn shape_fallback(
             cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, attrs),
             metrics_opt: attrs.metrics_opt.map(Into::into),
         });
+    }
+
+    // zgx: and a variable instance's kerning as HarfBuzz gives it at
+    // Chrome's font scale (16.16 pixels) on every platform: its variation's
+    // delta not rounded to a whole unit (`add_delta_fractions`; SF's pairs
+    // from 18 px, Geist's at weights between its masters).
+    if !font.shaper().coords().is_empty() {
+        add_delta_fractions(&mut glyphs[glyph_start..], &glyph_buffer, font);
     }
 
     // Adjust end of glyphs

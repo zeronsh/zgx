@@ -51,7 +51,10 @@ fn apply_value(
         return Some(worked);
     }
     if ctx.face.ot_tables.var_store.is_some() {
-        macro_rules! read_delta {
+        // zgx: each delta in 16.16 fixed point (`OtTables::delta_fixed`),
+        // rounded to whole units as before but for the advance's, which
+        // keeps its fraction (`GlyphPosition::zgx_add_delta`).
+        macro_rules! read_fixed {
             () => {{
                 let rec_offset = data.read_at::<u16>(offset).ok()? as usize;
                 offset += 2;
@@ -65,11 +68,17 @@ fn apply_value(
                     if format == VARIATION_INDEX_FORMAT {
                         let outer = data.read_at::<u16>(rec_offset).ok()?;
                         let inner = data.read_at::<u16>(rec_offset + 2).ok()?;
-                        // zgx: kept once worked out (`OtTables::delta`).
-                        value = ctx.face.ot_tables.delta(outer, inner);
-                        worked |= value != 0;
+                        // zgx: kept once worked out (`OtTables::delta_fixed`).
+                        value = ctx.face.ot_tables.delta_fixed(outer, inner);
                     }
                 }
+                value
+            }};
+        }
+        macro_rules! read_delta {
+            () => {{
+                let value = ((i64::from(read_fixed!()) + 0x8000) >> 16) as i32;
+                worked |= value != 0;
                 value
             }};
         }
@@ -81,7 +90,9 @@ fn apply_value(
         }
         if format.contains(ValueFormat::X_ADVANCE_DEVICE) {
             if is_horizontal {
-                pos.x_advance += read_delta!();
+                let whole = pos.zgx_add_delta(read_fixed!());
+                worked |= whole != 0;
+                pos.x_advance += whole;
             } else {
                 offset += 2;
             }

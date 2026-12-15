@@ -207,14 +207,24 @@ impl<'a> OtTables<'a> {
     }
 
     /// zgx: the delta of `var_store`'s set `outer`, `inner` at `coords`
-    /// (`ItemVariationStore::compute_delta`), kept once worked out.
+    /// (`ItemVariationStore::compute_delta`): `delta_fixed` rounded.
     pub fn delta(&self, outer: u16, inner: u16) -> i32 {
+        ((i64::from(self.delta_fixed(outer, inner)) + 0x8000) >> 16) as i32
+    }
+
+    /// zgx: the delta of `var_store`'s set `outer`, `inner` at `coords` in
+    /// 16.16 fixed point, as `ItemVariationStore::compute_delta` sums it
+    /// before rounding it to a whole unit (`fixed_delta`), kept once worked
+    /// out: HarfBuzz scales the unrounded delta to the font's scale, and
+    /// Chrome's scale (16.16 pixels) keeps its fraction of a unit.
+    pub fn delta_fixed(&self, outer: u16, inner: u16) -> i32 {
         let Some(vs) = self.var_store.as_ref() else {
             return 0;
         };
         let compute = || {
-            vs.compute_delta(DeltaSetIndex { outer, inner }, self.coords)
+            fixed_delta(vs, DeltaSetIndex { outer, inner }, self.coords)
                 .unwrap_or_default()
+                .clamp(i64::from(i32::MIN) + 1, i64::from(i32::MAX)) as i32
         };
         #[cfg(feature = "std")]
         if crate::hb::face::keeps_variations() {
@@ -786,4 +796,34 @@ impl ClassDefInfo {
                 .map_or(0, |idx| records[idx].class())
         }
     }
+}
+
+/// zgx: `ItemVariationStore::compute_delta` before it rounds: the sum of a
+/// delta set's region deltas by their scalars, in 16.16 fixed point.
+fn fixed_delta(
+    vs: &ItemVariationStore,
+    index: DeltaSetIndex,
+    coords: &[F2Dot14],
+) -> Result<i64, ReadError> {
+    if coords.is_empty() || index == DeltaSetIndex::NO_VARIATION_INDEX {
+        return Ok(0);
+    }
+    let data = match vs.item_variation_data().get(index.outer as usize) {
+        Some(data) => data?,
+        None => return Ok(0),
+    };
+    let regions = vs.variation_region_list()?.variation_regions();
+    let region_indices = data.region_indexes();
+    let mut accum = 0i64;
+    for (i, region_delta) in data.delta_set(index.inner).enumerate() {
+        let region_index = region_indices
+            .get(i)
+            .ok_or(ReadError::MalformedData(
+                "invalid delta sets in ItemVariationStore",
+            ))?
+            .get() as usize;
+        let region = regions.get(region_index)?;
+        accum += region_delta as i64 * region.compute_scalar(coords).to_bits() as i64;
+    }
+    Ok(accum)
 }
