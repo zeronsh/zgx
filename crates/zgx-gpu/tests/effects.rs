@@ -877,3 +877,101 @@ fn a_layer_drawn_again_for_the_budget_draws_its_blurred_layers_first() {
         );
     }
 }
+
+/// A text in a half opaque layer (a disabled field) is drawn on the row it
+/// is outside one, as Chrome's: its place in the layer's points, a
+/// subtraction, was 8.399998 for 8.4, 10.499997 pixels at 1.25x, and
+/// rounded a row above the window's 79.5 until text rows were rounded as a
+/// LayoutUnit is (`device_pixel`).
+#[test]
+fn a_text_on_a_half_pixel_keeps_its_row() {
+    let _gpu = gpu_fixture();
+    const GEIST: &[u8] = include_bytes!("fonts/GeistVariable-subset.ttf");
+    let scale = 1.25;
+    let (w, h) = (300, 125);
+    let first_ink = |top: f32, opacity: f32| -> usize {
+        let mut gpu = GpuRenderer::new(w, h).unwrap();
+        gpu.set_scale_factor(scale);
+        zgx_gpu::text::FontData::new(GEIST.to_vec())
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut scene = Scene::new(240., 100.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        scene.set_pixel_scale(scale);
+        gpu.install_text(&mut scene);
+        scene.append(
+            scene.root(),
+            NodeKind::Rect(Color(255, 255, 255, 255)),
+            Style {
+                width: Some(240.),
+                height: Some(100.),
+                ..Default::default()
+            },
+        );
+        let field = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Overlay),
+            Style {
+                width: Some(220.),
+                height: Some(38.4),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(field, Transform { x: 8.8, y: top });
+        scene.set_effects(
+            field,
+            Effects {
+                opacity,
+                ..Default::default()
+            },
+        );
+        scene.append(
+            field,
+            NodeKind::Rect(Color(240, 240, 240, 255)),
+            Style {
+                width: Some(220.),
+                height: Some(38.4),
+                ..Default::default()
+            },
+        );
+        let text = scene.append(
+            field,
+            NodeKind::Text {
+                text: "Disabled".into(),
+                font_size: 16.,
+                color: Color(0, 0, 0, 255),
+            },
+            Style {
+                width: Some(200.),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(text, Transform { x: 9.6, y: 8.4 });
+        scene.set_font(
+            text,
+            zgx::text_layout::FontStyle {
+                family: zgx::text_layout::FontFamily::Named("Geist".into()),
+                ..Default::default()
+            },
+        );
+        let d = scene.flush().damage;
+        gpu.render(&scene, &d).unwrap();
+        let pixels = gpu.readback().unwrap();
+        (0..h as usize)
+            .find(|&y| (20..250).any(|x| pixels[(y * w as usize + x) * 4] < 200))
+            .expect("the text's ink")
+    };
+    // The layer on whole pixels a pixel apart, the text 10.5 pixels into
+    // it: some take the subtraction's loss.
+    let rows: Vec<(usize, usize)> = (0..20)
+        .map(|k| {
+            let top = 40. + k as f32 * 0.8;
+            (first_ink(top, 0.5), first_ink(top, 1.))
+        })
+        .collect();
+    let off: Vec<_> = rows
+        .iter()
+        .filter(|(layer, window)| layer != window)
+        .collect();
+    assert!(off.is_empty(), "rows in a layer and out of one: {off:?}");
+}
