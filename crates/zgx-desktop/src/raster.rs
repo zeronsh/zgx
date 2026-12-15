@@ -1468,8 +1468,8 @@ impl Raster {
             return true;
         };
         let (x0, y0, x1, y1) = self.region(clip);
-        // Its origin on a whole pixel, as the GPU renderer snaps it.
-        let (ox, oy) = (bounds.x.round() as i32, bounds.y.round() as i32);
+        // Its top on a whole pixel, as the GPU renderer snaps it.
+        let oy = bounds.y.round() as i32;
         // Thickened for its colour as the GPU renderer keys its glyphs
         // (macOS's font smoothing, Chrome's text contrast on Windows and Linux).
         let smoothing = zgx_gpu::text::smoothing(color);
@@ -1490,20 +1490,33 @@ impl Raster {
             let at = (gx + x as i32, oy + y as i32);
             self.shared_glyph(image, at, color, (x0, y0, x1, y1), bounds, effects);
         }
-        // Its underlines in its colour, as the GPU draws them: on whole
-        // pixels.
+        // Its underlines in its colour, as the GPU draws them: their whole
+        // pixels from past its glyphs' pixel by their phase, and an end
+        // pixel each covers in part at that share (`zgx_gpu::solid_span`).
+        let lined = gx as f32 + phase;
         for line in underlines {
-            let (left, top) = ((line.x + ox as f32).round(), (line.y + oy as f32).round());
-            let right = (line.x + ox as f32 + line.width).round();
-            let line = Rect::new(left, top, right - left, line.height.round().max(1.));
-            let Some(shown) = intersect(line, clip) else {
-                continue;
-            };
-            let (lx0, ly0, lx1, ly1) = self.region(shown);
-            for py in ly0..ly1 {
-                let alpha = effects.opacity * edge_alpha(py as f32, bounds, effects.edge_fade);
-                for pixel in &mut self.pixels[py * self.width + lx0..py * self.width + lx1] {
-                    blend(pixel, color, alpha);
+            let b = line.bounds;
+            let top = (b.y + oy as f32).round();
+            let at = |x: f32| lined + x;
+            let span = zgx_gpu::solid_span(
+                (at(b.x), at(b.x + b.width)),
+                line.uncut.map(|[x, width]| (at(x), at(x + width))),
+            );
+            let ends = span.ends.into_iter().flatten();
+            let spans = (span.whole.map(|(from, to)| (from, to, 1.)).into_iter())
+                .chain(ends.map(|(x, step)| (x, x + 1., zgx_gpu::line_cover(step))));
+            for (left, right, cover) in spans {
+                let line = Rect::new(left, top, right - left, b.height.round().max(1.));
+                let Some(shown) = intersect(line, clip) else {
+                    continue;
+                };
+                let (lx0, ly0, lx1, ly1) = self.region(shown);
+                for py in ly0..ly1 {
+                    let alpha =
+                        effects.opacity * cover * edge_alpha(py as f32, bounds, effects.edge_fade);
+                    for pixel in &mut self.pixels[py * self.width + lx0..py * self.width + lx1] {
+                        blend(pixel, color, alpha);
+                    }
                 }
             }
         }
@@ -1564,8 +1577,9 @@ impl Raster {
     }
     /// Rich text from the shared services (`share_text`), laid out and each
     /// glyph placed and keyed as the GPU renderer does at 1x, thickened for
-    /// its run's colour: false without them. Its decorations on whole
-    /// pixels, backgrounds under the glyphs and lines over them.
+    /// its run's colour: false without them. Its decorations as the GPU
+    /// draws them (a solid line's end pixels covered in part), backgrounds
+    /// under the glyphs and lines over them.
     fn shared_rich_text(
         &mut self,
         text: &zgx::rich_text::RichText,
@@ -1607,25 +1621,48 @@ impl Raster {
         let region = self.region(clip);
         // Its origin on a whole pixel, as the GPU renderer snaps it.
         let (ox, oy) = (bounds.x.round() as i32, bounds.y.round() as i32);
+        // A solid line from where the GPU renderer puts it, past its
+        // glyphs' pixel by their phase: its whole pixels, and an end pixel
+        // it covers in part at that share (`zgx_gpu::solid_span`).
+        let lined = gx as f32 + phase;
         let paint = |raster: &mut Self, background: bool| {
             for d in decorations.iter().filter(|d| d.background == background) {
-                let (left, top) = (
-                    (d.bounds.x + ox as f32).round(),
-                    (d.bounds.y + oy as f32).round(),
-                );
-                let right = (d.bounds.x + ox as f32 + d.bounds.width).round();
+                let top = (d.bounds.y + oy as f32).round();
                 let bottom = (d.bounds.y + oy as f32 + d.bounds.height).round();
-                let line = Rect::new(left, top, right - left, (bottom - top).max(1.));
-                let Some(shown) = intersect(line, clip) else {
-                    continue;
-                };
-                let (lx0, ly0, lx1, ly1) = raster.region(shown);
-                for py in ly0..ly1 {
-                    let alpha = effects.opacity * edge_alpha(py as f32, bounds, effects.edge_fade);
-                    for pixel in
-                        &mut raster.pixels[py * raster.width + lx0..py * raster.width + lx1]
-                    {
-                        blend(pixel, d.color, alpha);
+                let solid = !d.background
+                    && d.bounds.width > 0.
+                    && d.line_style(text) == zgx::rich_text::LineStyle::Solid;
+                let mut spans = [None; 3];
+                if solid {
+                    let at = |x: f32| lined + x;
+                    let span = zgx_gpu::solid_span(
+                        (at(d.bounds.x), at(d.bounds.x + d.bounds.width)),
+                        d.uncut.map(|[x, width]| (at(x), at(x + width))),
+                    );
+                    spans[0] = span.whole.map(|(from, to)| (from, to, 1.));
+                    for (k, end) in span.ends.into_iter().enumerate() {
+                        spans[k + 1] = end.map(|(x, step)| (x, x + 1., zgx_gpu::line_cover(step)));
+                    }
+                } else {
+                    let left = (d.bounds.x + ox as f32).round();
+                    let right = (d.bounds.x + ox as f32 + d.bounds.width).round();
+                    spans[0] = Some((left, right, 1.));
+                }
+                for (left, right, cover) in spans.into_iter().flatten() {
+                    let line = Rect::new(left, top, right - left, (bottom - top).max(1.));
+                    let Some(shown) = intersect(line, clip) else {
+                        continue;
+                    };
+                    let (lx0, ly0, lx1, ly1) = raster.region(shown);
+                    for py in ly0..ly1 {
+                        let alpha = effects.opacity
+                            * cover
+                            * edge_alpha(py as f32, bounds, effects.edge_fade);
+                        for pixel in
+                            &mut raster.pixels[py * raster.width + lx0..py * raster.width + lx1]
+                        {
+                            blend(pixel, d.color, alpha);
+                        }
                     }
                 }
             }
