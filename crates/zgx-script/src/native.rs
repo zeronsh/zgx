@@ -1208,7 +1208,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
     // After its children: what wraps it (a tooltip) wraps it whole.
     if raw.flags & flag::AREA != 0 && !areas::made_whole(raw.kind, own) {
         // SAFETY: the caller's.
-        view = unsafe { areas::apply(view, own, raw.kind) };
+        unsafe { areas::apply(&mut view, own, raw.kind) };
     }
     // What animations find by its ID and classes.
     if COMPOSED

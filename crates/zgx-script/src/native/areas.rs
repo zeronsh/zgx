@@ -78,7 +78,7 @@ pub const fn first_extra(n: u16) -> u16 {
 struct Entry {
     made: unsafe fn(&Tree, usize, &RawNode, &[RawProp]) -> Option<Made>,
     composed: unsafe fn(&Tree, usize, &RawNode, &[RawProp]) -> Option<Made>,
-    apply: unsafe fn(View, &[RawProp], u16) -> View,
+    apply: unsafe fn(&mut View, &[RawProp], u16),
     /// What an input's properties of this area make of it, read as its
     /// node is (`editing`'s alone).
     editor: unsafe fn(&[RawProp]) -> Option<Box<dyn Editor>>,
@@ -108,7 +108,7 @@ impl Entry {
     const fn new(
         made: unsafe fn(&Tree, usize, &RawNode, &[RawProp]) -> Option<Made>,
         composed: unsafe fn(&Tree, usize, &RawNode, &[RawProp]) -> Option<Made>,
-        apply: unsafe fn(View, &[RawProp], u16) -> View,
+        apply: unsafe fn(&mut View, &[RawProp], u16),
     ) -> Self {
         Self {
             made,
@@ -223,7 +223,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 /// As [`super::build`]'s.
 #[cold]
 #[inline(never)]
-pub(super) unsafe fn apply(view: View, own: &[RawProp], kind: u16) -> View {
+pub(super) unsafe fn apply(view: &mut View, own: &[RawProp], kind: u16) {
     // A sized list gave its list its own properties as it made it
     // (`containers::list_option`): the rest are what wraps it.
     if kind == containers::kind::SIZED_LIST {
@@ -247,6 +247,20 @@ pub(super) fn made_whole(kind: u16, own: &[RawProp]) -> bool {
     kind / super::kind::AREA == containers::AREA_NUMBER && containers::made_whole(kind, own)
 }
 
+/// The view passed through a builder in its place
+/// ([`crate::lower::moved_through`]): `view.edit(|v| v.focusable(true))`.
+/// An area's functions take the view by reference, so a node's few builders
+/// cost a copy each, not a move in and out of every call on the way.
+pub(super) trait Edit {
+    fn edit(&mut self, f: impl FnOnce(View) -> View);
+}
+impl Edit for View {
+    #[inline(always)]
+    fn edit(&mut self, f: impl FnOnce(View) -> View) {
+        crate::lower::moved_through(self, f);
+    }
+}
+
 /// Whether a node of `kind` made `view` a virtual list: one itself, or
 /// (a measured or keyed list's) the component that builds it, which gives
 /// it what is set on it. A list's options reach only these.
@@ -259,7 +273,7 @@ pub(super) fn is_list(view: &View, of: u16) -> bool {
 ///
 /// # Safety
 /// As [`super::build`]'s.
-pub(super) unsafe fn apply_props(mut view: View, own: &[RawProp], kind: u16) -> View {
+pub(super) unsafe fn apply_props(view: &mut View, own: &[RawProp], kind: u16) {
     let mut present = 0u32;
     for p in own {
         if p.prop >= first_extra(1) {
@@ -271,25 +285,25 @@ pub(super) unsafe fn apply_props(mut view: View, own: &[RawProp], kind: u16) -> 
             continue;
         }
         // SAFETY (each): the caller's.
-        view = match area {
-            anim::AREA_NUMBER => unsafe { anim::apply(view, own) },
-            components::AREA_NUMBER => unsafe { components::apply(view, own) },
+        match area {
+            anim::AREA_NUMBER => view.edit(|v| unsafe { anim::apply(v, own) }),
+            components::AREA_NUMBER => view.edit(|v| unsafe { components::apply(v, own) }),
             n @ (containers::AREA_NUMBER
             | controls::AREA_NUMBER
             | events::AREA_NUMBER
             | overlays::AREA_NUMBER
-            | editing::AREA_NUMBER) => match enabled(n) {
-                Some(entry) => unsafe { (entry.apply)(view, own, kind) },
-                None => view,
-            },
-            embed::AREA_NUMBER => unsafe { embed::apply(view, own) },
-            media::AREA_NUMBER => unsafe { media::apply(view, own) },
-            platform::AREA_NUMBER => unsafe { platform::apply(view, own) },
+            | editing::AREA_NUMBER) => {
+                if let Some(entry) = enabled(n) {
+                    unsafe { (entry.apply)(view, own, kind) }
+                }
+            }
+            embed::AREA_NUMBER => view.edit(|v| unsafe { embed::apply(v, own) }),
+            media::AREA_NUMBER => view.edit(|v| unsafe { media::apply(v, own) }),
+            platform::AREA_NUMBER => view.edit(|v| unsafe { platform::apply(v, own) }),
             reactive::AREA_NUMBER => unsafe { reactive::apply(view, own) },
-            text::AREA_NUMBER => unsafe { text::apply(view, own, kind) },
-            windows::AREA_NUMBER => unsafe { windows::apply(view, own) },
-            _ => view,
-        };
+            text::AREA_NUMBER => view.edit(|v| unsafe { text::apply(v, own, kind) }),
+            windows::AREA_NUMBER => view.edit(|v| unsafe { windows::apply(v, own) }),
+            _ => {}
+        }
     }
-    view
 }

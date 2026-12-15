@@ -2095,7 +2095,7 @@ fn lower_node(node: &Rc<Node>, low: &Rc<Lowering>, out: &mut MaybeUninit<View>) 
 /// `view` passed through `f` by value, in its place. Should `f` unwind, a
 /// `div` takes its place: what `f` was given is dropped as it unwinds.
 #[inline(always)]
-fn moved_through(view: &mut View, f: impl FnOnce(View) -> View) {
+pub(crate) fn moved_through(view: &mut View, f: impl FnOnce(View) -> View) {
     struct Refill(*mut View);
     impl Drop for Refill {
         fn drop(&mut self) {

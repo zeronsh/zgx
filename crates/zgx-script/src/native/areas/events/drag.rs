@@ -2,6 +2,7 @@
 //! script's: a source's payload is a 64-bit word of the caller's (an
 //! index, a handle), carried as [`Payload`] so only this interface's
 //! destinations take it; files dragged in from other apps come as paths.
+use super::super::Edit;
 use super::{RawEvent, event, extra, held};
 use crate::native::{RawProp, RawStr, RawTree, RowFn, build_row, tag};
 use std::{
@@ -160,7 +161,7 @@ pub(super) fn given(own: &[RawProp]) -> bool {
 ///
 /// # Safety
 /// As [`crate::native::build`]'s: each handler lives as long as the view.
-pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+pub(super) unsafe fn apply(view: &mut View, own: &[RawProp]) {
     let mut d = Drags::default();
     for p in own {
         // SAFETY: the caller's: each property's function of its type.
@@ -188,10 +189,12 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     if let Some(Fn3(f, data, user)) = d.drag {
         // False starts no drag from this press: a row that drags only some
         // of what it shows.
-        view = view.on_drag_when(move || {
-            let mut payload = 0;
-            // SAFETY: the caller's.
-            unsafe { f(data, user, &mut payload) }.then_some(Payload(payload))
+        view.edit(|v| {
+            v.on_drag_when(move || {
+                let mut payload = 0;
+                // SAFETY: the caller's.
+                unsafe { f(data, user, &mut payload) }.then_some(Payload(payload))
+            })
         });
     }
     if let Some(Fn3(f, data, user)) = d.preview {
@@ -203,63 +206,73 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 build_row(&out)
             }
         };
-        view = match (d.anchor, d.offset) {
+        view.edit(|view| match (d.anchor, d.offset) {
             (None, None) => view.drag_preview(build),
             (anchor, offset) => view.drag_preview_anchored(
                 anchor.unwrap_or_default(),
                 offset.unwrap_or_default(),
                 build,
             ),
-        };
+        });
     }
     if let Some(end) = d.end {
-        view = view.on_drag_end(move |payload: &Payload, dropped| {
-            let at = RawDrag {
-                dropped,
-                ..RawDrag::default()
-            };
-            // SAFETY: the caller's.
-            unsafe { end.call(*payload, &at) };
+        view.edit(|v| {
+            v.on_drag_end(move |payload: &Payload, dropped| {
+                let at = RawDrag {
+                    dropped,
+                    ..RawDrag::default()
+                };
+                // SAFETY: the caller's.
+                unsafe { end.call(*payload, &at) };
+            })
         });
     }
     if let Some(outside) = d.outside {
-        view = view.on_drag_outside(move |payload: &Payload, e| {
-            let at = RawDrag {
-                x: e.x,
-                y: e.y,
-                grab_x: e.grab_x,
-                grab_y: e.grab_y,
-                ..RawDrag::default()
-            };
-            // SAFETY: the caller's.
-            unsafe { outside.call(*payload, &at) };
+        view.edit(|v| {
+            v.on_drag_outside(move |payload: &Payload, e| {
+                let at = RawDrag {
+                    x: e.x,
+                    y: e.y,
+                    grab_x: e.grab_x,
+                    grab_y: e.grab_y,
+                    ..RawDrag::default()
+                };
+                // SAFETY: the caller's.
+                unsafe { outside.call(*payload, &at) };
+            })
         });
     }
     if let Some(Fn3(f, data, user)) = d.export {
-        view = view.drag_export(move |payload: &Payload| {
-            let mut out = DragExport::default();
-            // SAFETY: the caller's.
-            unsafe { f(data, user, payload.0, &mut out) };
-            out.0
+        view.edit(|v| {
+            v.drag_export(move |payload: &Payload| {
+                let mut out = DragExport::default();
+                // SAFETY: the caller's.
+                unsafe { f(data, user, payload.0, &mut out) };
+                out.0
+            })
         });
     }
     if let Some(moves) = d.moves_window {
         // SAFETY: the caller's.
-        view = view.drag_moves_window(move |payload: &Payload| unsafe {
-            moves.call(*payload, &RawDrag::default())
+        view.edit(|v| {
+            v.drag_moves_window(move |payload: &Payload| unsafe {
+                moves.call(*payload, &RawDrag::default())
+            })
         });
     }
     let destination =
         d.drop.is_some() || d.over.is_some() || d.leave.is_some() || d.spring.is_some();
     if !destination && d.file_drop.is_none() && d.file_hover.is_none() {
-        return view;
+        return;
     }
     let handle: Rc<OnceCell<NodeHandle>> = Rc::default();
-    view = view.on_mount({
-        let handle = handle.clone();
-        move |node| {
-            let _ = handle.set(node);
-        }
+    view.edit(|v| {
+        v.on_mount({
+            let handle = handle.clone();
+            move |node| {
+                let _ = handle.set(node);
+            }
+        })
     });
     // Where a point is, in the window's points and the node's own.
     let place = {
@@ -285,107 +298,110 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     };
     if destination {
         let place = place.clone();
-        view = view.on_event(move |cx| {
-            if cx.phase == EventPhase::Capture {
-                return;
-            }
-            let InputEvent::Drag(e) = cx.event.clone() else {
-                return;
-            };
-            let Some(&payload) = e.payload.downcast_ref::<Payload>() else {
-                return;
-            };
-            let at = place(e.x, e.y);
-            // SAFETY: the caller's, as each call below.
-            let accepts = || d.accept.is_none_or(|f| unsafe { f.call(payload, &at) });
-            match e.phase {
-                DragPhase::Over if accepts() => {
-                    cx.accept_drag();
-                    // The nearest accepting destination is the one that shows it.
-                    cx.stop_propagation();
-                    if let Some(f) = d.over {
-                        // SAFETY: the caller's.
-                        unsafe { f.call(payload, &at) };
-                    }
+        view.edit(|v| {
+            v.on_event(move |cx| {
+                if cx.phase == EventPhase::Capture {
+                    return;
                 }
-                DragPhase::Leave => {
-                    if let Some(f) = d.leave {
-                        // SAFETY: the caller's.
-                        unsafe { f.call(payload, &at) };
+                let InputEvent::Drag(e) = cx.event.clone() else {
+                    return;
+                };
+                let Some(&payload) = e.payload.downcast_ref::<Payload>() else {
+                    return;
+                };
+                let at = place(e.x, e.y);
+                // SAFETY: the caller's, as each call below.
+                let accepts = || d.accept.is_none_or(|f| unsafe { f.call(payload, &at) });
+                match e.phase {
+                    DragPhase::Over if accepts() => {
+                        cx.accept_drag();
+                        // The nearest accepting destination is the one that shows it.
+                        cx.stop_propagation();
+                        if let Some(f) = d.over {
+                            // SAFETY: the caller's.
+                            unsafe { f.call(payload, &at) };
+                        }
                     }
-                }
-                DragPhase::Drop if !cx.default_prevented() && accepts() => {
-                    if let Some(f) = d.drop {
-                        // SAFETY: the caller's.
-                        unsafe { f.call(payload, &at) };
+                    DragPhase::Leave => {
+                        if let Some(f) = d.leave {
+                            // SAFETY: the caller's.
+                            unsafe { f.call(payload, &at) };
+                        }
                     }
-                    cx.prevent_default();
-                    cx.stop_propagation();
-                }
-                // Sprang open unless it returned false.
-                DragPhase::Spring if !cx.default_prevented() && accepts() => {
-                    // SAFETY: the caller's.
-                    if let Some(f) = d.spring
-                        && unsafe { f.call(payload, &at) }
-                    {
+                    DragPhase::Drop if !cx.default_prevented() && accepts() => {
+                        if let Some(f) = d.drop {
+                            // SAFETY: the caller's.
+                            unsafe { f.call(payload, &at) };
+                        }
                         cx.prevent_default();
                         cx.stop_propagation();
                     }
+                    // Sprang open unless it returned false.
+                    DragPhase::Spring if !cx.default_prevented() && accepts() => {
+                        // SAFETY: the caller's.
+                        if let Some(f) = d.spring
+                            && unsafe { f.call(payload, &at) }
+                        {
+                            cx.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
+            })
         });
     }
     if d.file_drop.is_some() || d.file_hover.is_some() {
         let over = Cell::new(false);
-        view = view.on_event(move |cx| {
-            if cx.phase == EventPhase::Capture {
-                return;
-            }
-            let now = match &cx.event {
-                InputEvent::FileHover { .. } => true,
-                InputEvent::FileHoverCancelled
-                | InputEvent::FilesDrop { .. }
-                | InputEvent::FilesDropRejected { .. } => false,
-                _ => return,
-            };
-            if over.replace(now) != now
-                && let Some(Fn3(f, data, user)) = d.file_hover
-            {
-                let e = RawEvent {
-                    kind: event::FILE_HOVER,
-                    flags: if now { held::ON } else { 0 },
-                    ..RawEvent::default()
+        view.edit(|v| {
+            v.on_event(move |cx| {
+                if cx.phase == EventPhase::Capture {
+                    return;
+                }
+                let now = match &cx.event {
+                    InputEvent::FileHover { .. } => true,
+                    InputEvent::FileHoverCancelled
+                    | InputEvent::FilesDrop { .. }
+                    | InputEvent::FilesDropRejected { .. } => false,
+                    _ => return,
                 };
+                if over.replace(now) != now
+                    && let Some(Fn3(f, data, user)) = d.file_hover
+                {
+                    let e = RawEvent {
+                        kind: event::FILE_HOVER,
+                        flags: if now { held::ON } else { 0 },
+                        ..RawEvent::default()
+                    };
+                    // SAFETY: the caller's.
+                    unsafe { f(data, user, &e) };
+                }
+                let InputEvent::FilesDrop { x, y, paths } = &cx.event else {
+                    return;
+                };
+                let Some(Fn3(f, data, user)) = d.file_drop else {
+                    return;
+                };
+                if cx.default_prevented() {
+                    return;
+                }
+                let paths: Vec<String> = paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                let raw: Vec<RawStr> = paths
+                    .iter()
+                    .map(|p| RawStr {
+                        at: p.as_ptr(),
+                        len: p.len(),
+                    })
+                    .collect();
+                let at = place(*x, *y);
                 // SAFETY: the caller's.
-                unsafe { f(data, user, &e) };
-            }
-            let InputEvent::FilesDrop { x, y, paths } = &cx.event else {
-                return;
-            };
-            let Some(Fn3(f, data, user)) = d.file_drop else {
-                return;
-            };
-            if cx.default_prevented() {
-                return;
-            }
-            let paths: Vec<String> = paths
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect();
-            let raw: Vec<RawStr> = paths
-                .iter()
-                .map(|p| RawStr {
-                    at: p.as_ptr(),
-                    len: p.len(),
-                })
-                .collect();
-            let at = place(*x, *y);
-            // SAFETY: the caller's.
-            unsafe { f(data, user, raw.as_ptr(), raw.len(), &at) };
-            cx.prevent_default();
-            cx.stop_propagation();
+                unsafe { f(data, user, raw.as_ptr(), raw.len(), &at) };
+                cx.prevent_default();
+                cx.stop_propagation();
+            })
         });
     }
-    view
 }

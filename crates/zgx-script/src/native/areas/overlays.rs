@@ -7,6 +7,7 @@
 //!
 //! Kinds `4 * kind::AREA..`, properties `0xF000 + 4 * 0x100..`: this
 //! area's own, so it grows without touching another's.
+use super::Edit;
 use super::{Area, Made, first_extra, first_kind};
 use crate::native::{
     Callback, RawNode, RawProp, RawTree, RowFn, Tree, animating, called, composed, held, slice,
@@ -38,7 +39,7 @@ pub fn enable() {
 ///
 /// # Safety
 /// As [`apply`]'s.
-unsafe fn apply_kinded(view: View, own: &[RawProp], _kind: u16) -> View {
+unsafe fn apply_kinded(view: &mut View, own: &[RawProp], _kind: u16) {
     // SAFETY: the caller's.
     unsafe { apply(view, own) }
 }
@@ -476,7 +477,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 /// # Safety
 /// As [`crate::native::build`]'s: the context menu's function lives as
 /// long as the view.
-pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+pub(super) unsafe fn apply(view: &mut View, own: &[RawProp]) {
     let mut tip = None;
     let (mut tip_at, mut tip_delay, mut tip_card) = (None, None, false);
     for p in own {
@@ -494,30 +495,32 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             extra::TOOLTIP_INTERACTIVE => tip_card = p.tag == tag::BOOL && p.word != 0,
             extra::CONTEXT_MENU_OPEN if p.tag == tag::STATE_BOOL && p.a != 0 => {
                 // SAFETY: the caller's.
-                view = view.context_menu_open(unsafe { held(p.a) });
+                view.edit(|v| v.context_menu_open(unsafe { held(p.a) }));
             }
             // Checked, to assistive technology (a menu item's own too): a
             // boolean or a boolean state, followed.
             extra::CHECKED if p.tag == tag::BOOL => {
                 let on = p.word != 0;
-                view = view.checked_when(move || on);
+                view.edit(|v| v.checked_when(move || on));
             }
             extra::CHECKED if p.tag == tag::STATE_BOOL && p.a != 0 => {
                 // SAFETY: the caller's.
                 let on = unsafe { held::<bool>(p.a) };
-                view = view.checked_when(move || on.get());
+                view.edit(|v| v.checked_when(move || on.get()));
             }
             extra::CONTEXT_MENU if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
                 let f: RowFn = unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) };
                 let (f, data, user) = called(f, p);
-                view = view.context_menu(move |_| {
-                    let mut out = RawTree::EMPTY;
-                    // SAFETY: the caller's: a whole tree written, or none.
-                    unsafe {
-                        f(data, user, 0, &mut out);
-                        items(&out)
-                    }
+                view.edit(|v| {
+                    v.context_menu(move |_| {
+                        let mut out = RawTree::EMPTY;
+                        // SAFETY: the caller's: a whole tree written, or none.
+                        unsafe {
+                            f(data, user, 0, &mut out);
+                            items(&out)
+                        }
+                    })
                 });
             }
             extra::CONTEXT_MENU_SPAN if p.tag == tag::FN && p.a != 0 => {
@@ -525,38 +528,40 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 let f: SpanMenuFn =
                     unsafe { std::mem::transmute::<usize, SpanMenuFn>(p.a as usize) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
-                view = view.context_menu_with_span(move |e, span| {
-                    let at = [e.x, e.y, e.local_x, e.local_y];
-                    let (index, href, text) = match span {
-                        Some(s) => (s.index as i64, s.href.as_deref().unwrap_or(""), &*s.text),
-                        None => (-1, "", ""),
-                    };
-                    let mut out = RawTree::EMPTY;
-                    // SAFETY: the caller's: a whole tree written, or none.
-                    unsafe {
-                        f(
-                            data,
-                            user,
-                            &at,
-                            index,
-                            href.as_ptr(),
-                            href.len(),
-                            text.as_ptr(),
-                            text.len(),
-                            &mut out,
-                        );
-                        items(&out)
-                    }
+                view.edit(|v| {
+                    v.context_menu_with_span(move |e, span| {
+                        let at = [e.x, e.y, e.local_x, e.local_y];
+                        let (index, href, text) = match span {
+                            Some(s) => (s.index as i64, s.href.as_deref().unwrap_or(""), &*s.text),
+                            None => (-1, "", ""),
+                        };
+                        let mut out = RawTree::EMPTY;
+                        // SAFETY: the caller's: a whole tree written, or none.
+                        unsafe {
+                            f(
+                                data,
+                                user,
+                                &at,
+                                index,
+                                href.as_ptr(),
+                                href.len(),
+                                text.as_ptr(),
+                                text.len(),
+                                &mut out,
+                            );
+                            items(&out)
+                        }
+                    })
                 });
             }
             extra::CONTEXT_MENU_BELOW => {
-                view = view.context_menu_below(p.tag == tag::BOOL && p.word != 0)
+                view.edit(|v| v.context_menu_below(p.tag == tag::BOOL && p.word != 0))
             }
             _ => {}
         }
     }
     let Some(tip) = tip else {
-        return view;
+        return;
     };
     let mut tip = zgx::compose::Tooltip::from(tip).interactive(tip_card);
     if let Some(at) = tip_at {
@@ -565,7 +570,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     if let Some(delay) = tip_delay {
         tip = tip.delay(delay);
     }
-    view.tooltip(tip)
+    view.edit(|v| v.tooltip(tip));
 }
 
 /// A context menu's items: the tree's root's children, each its own view.

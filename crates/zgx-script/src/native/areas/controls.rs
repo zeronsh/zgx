@@ -6,6 +6,7 @@
 //!
 //! Kinds `3 * kind::AREA..`, properties `0xF000 + 3 * 0x100..`: this
 //! area's own, so it grows without touching another's.
+use super::Edit;
 use super::containers::WhenFn;
 use super::{Area, Made, first_extra, first_kind};
 use crate::native::{
@@ -1080,21 +1081,20 @@ unsafe fn library<const COMPOSED: bool>(
 ///
 /// # Safety
 /// As [`crate::native::build`]'s.
-pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
+pub(super) unsafe fn apply(view: &mut View, own: &[RawProp], kind: u16) {
     if own
         .iter()
         .any(|p| (extra::ARIA_ROLE..=extra::ADJUST_KEYS).contains(&p.prop))
     {
         // SAFETY: the caller's.
-        view = unsafe { accessible(view, own) };
+        unsafe { accessible(view, own) };
     }
-    match own
+    if let Some(p) = own
         .iter()
         .find(|p| p.prop == extra::FIELD && p.tag == tag::INDEX && p.a != 0)
     {
         // SAFETY: the caller's.
-        Some(p) => unsafe { field(view, own, kind, &*(p.a as usize as *const RawFormField)) },
-        None => view,
+        unsafe { field(view, own, kind, &*(p.a as usize as *const RawFormField)) };
     }
 }
 
@@ -1163,7 +1163,7 @@ unsafe fn text_of(p: &RawProp) -> Option<Box<dyn FnMut() -> String>> {
 /// As [`crate::native::build`]'s.
 #[cold]
 #[inline(never)]
-unsafe fn accessible(mut view: View, own: &[RawProp]) -> View {
+unsafe fn accessible(view: &mut View, own: &[RawProp]) {
     use zgx::semantics::Live;
     let number = |p: &RawProp| (p.tag == tag::NUM).then(|| f64::from_bits(p.a));
     let (mut min, mut max, mut step) = (None, None, None);
@@ -1173,19 +1173,19 @@ unsafe fn accessible(mut view: View, own: &[RawProp]) -> View {
         match p.prop {
             extra::ARIA_ROLE if p.tag == tag::STR => {
                 if let Some(role) = crate::node::a11y_role(unsafe { str_of(p) }) {
-                    view = view.role(role);
+                    view.edit(|v| v.role(role));
                 }
             }
             extra::HEADING => {
                 if let Some(level) = number(p).filter(|l| *l >= 1.) {
-                    view = view.heading(level.min(6.) as usize);
+                    view.edit(|v| v.heading(level.min(6.) as usize));
                 }
             }
             extra::LEVEL => match p.tag {
-                tag::NUM => view = view.level(f64::from_bits(p.a).clamp(1., 255.) as usize),
+                tag::NUM => view.edit(|v| v.level(f64::from_bits(p.a).clamp(1., 255.) as usize)),
                 tag::STATE_INT if p.a != 0 => {
                     let level = unsafe { held::<i64>(p.a) };
-                    view = view.level_when(move || level.get().clamp(1, 255) as usize);
+                    view.edit(|v| v.level_when(move || level.get().clamp(1, 255) as usize));
                 }
                 _ => {}
             },
@@ -1193,58 +1193,63 @@ unsafe fn accessible(mut view: View, own: &[RawProp]) -> View {
             extra::SELECTED if p.tag == tag::FN && p.a != 0 => {
                 let f = unsafe { std::mem::transmute::<usize, WhenFn>(p.a as usize) };
                 let (f, data, user) = called(f, p);
-                view = view.selected_when(move || unsafe { f(data, user) });
+                view.edit(|v| v.selected_when(move || unsafe { f(data, user) }));
             }
             extra::SELECTED => {
                 if let Some(f) = unsafe { flag_of(p) } {
-                    view = view.selected_when(f);
+                    view.edit(|v| v.selected_when(f));
                 }
             }
             extra::EXPANDED => {
                 if let Some(f) = unsafe { flag_of(p) } {
-                    view = view.expanded_when(f);
+                    view.edit(|v| v.expanded_when(f));
                 }
             }
             extra::PRESSED => {
                 if let Some(f) = unsafe { flag_of(p) } {
-                    view = view.pressed_when(f);
+                    view.edit(|v| v.pressed_when(f));
                 }
             }
-            extra::RADIO_ITEM if p.tag == tag::BOOL && p.word != 0 => view = view.radio_item(),
+            extra::RADIO_ITEM if p.tag == tag::BOOL && p.word != 0 => view.edit(|v| v.radio_item()),
             extra::LIVE => match number(p) {
-                Some(1.) => view = view.live(Live::Polite),
-                Some(2.) => view = view.live(Live::Assertive),
+                Some(1.) => view.edit(|v| v.live(Live::Polite)),
+                Some(2.) => view.edit(|v| v.live(Live::Assertive)),
                 _ => {}
             },
             extra::DESCRIPTION => match p.tag {
-                tag::STR => view = view.accessible_description(unsafe { str_of(p) }),
+                tag::STR => view.edit(|v| v.accessible_description(unsafe { str_of(p) })),
                 _ => {
                     if let Some(f) = unsafe { text_of(p) } {
-                        view = view.description_when(f);
+                        view.edit(|v| v.description_when(f));
                     }
                 }
             },
             extra::ERROR => {
                 if let Some(mut f) = unsafe { text_of(p) } {
-                    view = view.error_when(move || Some(f()).filter(|e| !e.is_empty()));
+                    view.edit(|v| v.error_when(move || Some(f()).filter(|e| !e.is_empty())));
                 }
             }
-            extra::HIDDEN if p.tag == tag::BOOL && p.word != 0 => view = view.accessible_hidden(),
-            extra::MODAL if p.tag == tag::BOOL && p.word != 0 => view = view.accessible_modal(),
+            extra::HIDDEN if p.tag == tag::BOOL && p.word != 0 => {
+                view.edit(|v| v.accessible_hidden())
+            }
+            extra::MODAL if p.tag == tag::BOOL && p.word != 0 => {
+                view.edit(|v| v.accessible_modal())
+            }
             extra::VALUE_TEXT => {
                 if let Some(f) = unsafe { text_of(p) } {
-                    view = view.value_when(f);
+                    view.edit(|v| v.value_when(f));
                 }
             }
             extra::ARIA_LABEL => {
                 if let Some(f) = unsafe { text_of(p) } {
-                    view = view.accessible_label_when(f);
+                    view.edit(|v| v.accessible_label_when(f));
                 }
             }
             extra::ACTIVE_DESCENDANT if p.tag == tag::STATE_STR && p.a != 0 => {
                 let id = unsafe { held::<String>(p.a) };
-                view = view
-                    .active_descendant(move || id.with(|id| (!id.is_empty()).then(|| id.clone())));
+                view.edit(|v| {
+                    v.active_descendant(move || id.with(|id| (!id.is_empty()).then(|| id.clone())))
+                });
             }
             extra::NUMERIC if p.tag == tag::STATE_NUM && p.a != 0 => {
                 numeric = Some(unsafe { held::<f64>(p.a) });
@@ -1261,25 +1266,26 @@ unsafe fn accessible(mut view: View, own: &[RawProp]) -> View {
         }
     }
     let (Some(min), Some(max)) = (min, max) else {
-        return view;
+        return;
     };
     if let Some(value) = numeric {
-        view = view.numeric_when(min, max, move || value.get());
+        view.edit(|v| v.numeric_when(min, max, move || value.get()));
     }
     if let Some((f, data, user)) = adjust {
         let empty = crate::native::RawStr {
             at: std::ptr::null(),
             len: 0,
         };
-        view = view.adjustable(step.unwrap_or((max - min) / 100.), move |next| {
-            // SAFETY: the caller's.
-            unsafe { f(data, user, next, empty) }
+        view.edit(|v| {
+            v.adjustable(step.unwrap_or((max - min) / 100.), move |next| {
+                // SAFETY: the caller's.
+                unsafe { f(data, user, next, empty) }
+            })
         });
         if keys {
-            view = view.adjustable_keys();
+            view.edit(|v| v.adjustable_keys());
         }
     }
-    view
 }
 
 /// `view` bound to a form's `field` (`extra::FIELD`): left, it is
@@ -1290,7 +1296,7 @@ unsafe fn accessible(mut view: View, own: &[RawProp]) -> View {
 /// As [`crate::native::build`]'s: `field` lives as long as the view.
 #[cold]
 #[inline(never)]
-unsafe fn field(mut view: View, own: &[RawProp], kind: u16, field: &RawFormField) -> View {
+unsafe fn field(view: &mut View, own: &[RawProp], kind: u16, field: &RawFormField) {
     use zgx::input::{EventPhase, InputEvent, Key};
     let given = |prop: u16| own.iter().any(|p| p.prop == prop);
     // SAFETY (each `held`): the caller's.
@@ -1298,7 +1304,7 @@ unsafe fn field(mut view: View, own: &[RawProp], kind: u16, field: &RawFormField
         (!field.touched.is_null()).then(|| unsafe { held::<bool>(field.touched as usize as u64) });
     if !field.error.is_null() && !given(extra::ERROR) {
         let error = unsafe { held::<String>(field.error as usize as u64) };
-        view = view.error_when(move || error.with(|e| (!e.is_empty()).then(|| e.clone())));
+        view.edit(|v| v.error_when(move || error.with(|e| (!e.is_empty()).then(|| e.clone()))));
     }
     if !field.r#ref.is_null() && !given(super::reactive::extra::REF) {
         let held_ref = RawProp {
@@ -1311,7 +1317,7 @@ unsafe fn field(mut view: View, own: &[RawProp], kind: u16, field: &RawFormField
             c: 0,
         };
         // SAFETY: the caller's: a ref, live as long as the view.
-        view = unsafe { super::reactive::apply(view, &[held_ref]) };
+        unsafe { super::reactive::apply(view, &[held_ref]) };
     }
     let one_line = kind == crate::native::kind::INPUT
         && !own
@@ -1322,35 +1328,37 @@ unsafe fn field(mut view: View, own: &[RawProp], kind: u16, field: &RawFormField
         .filter(|_| one_line)
         .map(|f| (f, field.data, field.user));
     if touched.is_none() && submit.is_none() {
-        return view;
+        return;
     }
     // After the node's own handlers (the events area's, applied first).
-    view.on_event(move |cx| {
-        if cx.phase != EventPhase::Target {
-            return;
-        }
-        match &cx.event {
-            InputEvent::Blur => {
-                if let Some(touched) = &touched {
-                    touched.set(true);
-                }
+    view.edit(|v| {
+        v.on_event(move |cx| {
+            if cx.phase != EventPhase::Target {
+                return;
             }
-            InputEvent::KeyDown { key, modifiers, .. }
-                if matches!(key, Key::Enter)
-                    && !(modifiers.shift
-                        || modifiers.alt
-                        || modifiers.control
-                        || modifiers.meta)
-                    && !cx.default_prevented() =>
-            {
-                if let Some((f, data, user)) = submit {
-                    // SAFETY: the caller's.
-                    unsafe { f(data, user) };
-                    cx.prevent_default();
-                    cx.stop_propagation();
+            match &cx.event {
+                InputEvent::Blur => {
+                    if let Some(touched) = &touched {
+                        touched.set(true);
+                    }
                 }
+                InputEvent::KeyDown { key, modifiers, .. }
+                    if matches!(key, Key::Enter)
+                        && !(modifiers.shift
+                            || modifiers.alt
+                            || modifiers.control
+                            || modifiers.meta)
+                        && !cx.default_prevented() =>
+                {
+                    if let Some((f, data, user)) = submit {
+                        // SAFETY: the caller's.
+                        unsafe { f(data, user) };
+                        cx.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        }
-    })
+        })
+    });
 }
