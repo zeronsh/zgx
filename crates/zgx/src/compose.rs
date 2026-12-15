@@ -12611,11 +12611,15 @@ impl NodeHandle {
         ui.input.lock_pointer(&ui.scene, self.node)
     }
     /// If this is a scroll view or list (or inside one's root), how far it is
-    /// scrolled along its axis and how far it can scroll: `(offset, range)`.
+    /// scrolled along its axis and how far it can scroll: `(offset, range)`;
+    /// a text area's, down its text.
     #[doc(hidden)]
     pub fn scroll_extent(&self) -> Option<(f32, f32)> {
-        let (offset, range, _) = self.ui.upgrade()?.scroll_report(self.node)?;
-        Some((offset, range))
+        let ui = self.ui.upgrade()?;
+        if let Some((offset, range, _)) = ui.scroll_report(self.node) {
+            return Some((offset, range));
+        }
+        ui.editor(self.node)?.text_scroll()
     }
     /// Let the pointer go, if the node holds its lock.
     pub fn unlock_pointer(&self) {

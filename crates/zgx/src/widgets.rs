@@ -1805,6 +1805,14 @@ impl EditorHandle {
     pub fn scroll_offset(&self) -> (f32, f32) {
         *self.hint.scrolled.offset.borrow()
     }
+    /// A text area's scroll down its text and how far it can go, as last
+    /// laid out: `(offset, range)`. None for a one-line input.
+    pub(crate) fn text_scroll(&self) -> Option<(f32, f32)> {
+        self.multiline.then(|| {
+            let range = self.hint.scrolled.limit.get().1.max(0.);
+            (self.hint.scrolled.offset.borrow().1.clamp(0., range), range)
+        })
+    }
     /// Its viewport's height and its text's, as last drawn, for an editor
     /// with a scrollbar (`View::scrollbar`; none: zero): it scrolls by as
     /// much as the text is the taller.
