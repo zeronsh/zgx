@@ -1,0 +1,4 @@
+---
+section: performance
+---
+- **A `ui.list` row of plain elements is built straight into the view** (zgx-script): while a row's function runs, a row, column, div, text or button with literal styles, hover/active/focus/disabled styles and `on_click` goes into a per-row arena, and the row is lowered from it, with no `Node` per element. Anything else (ids, refs, classes, state-bound styles, other events, components) is a `Node` as before, inside or around arena elements, and a list whose rows are mostly such nodes builds them as nodes. An element kept from an earlier row and used later is an error saying so. The script API is unchanged; every example's rows build the same both ways (`tests/direct_rows.rs`). A Luau list scrolls with up to 8% fewer instructions (library-scroll −5.1%, micro-vscroll-variable −8.1%).

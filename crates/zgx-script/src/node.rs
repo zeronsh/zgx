@@ -1239,6 +1239,7 @@ impl Node {
             Kind::Div => "div",
             Kind::Overlay => "overlay",
             Kind::Button => "button",
+            Kind::Direct(ref arena, at) => crate::direct::tag(&arena.borrow(), at),
             Kind::Scroll { .. } => "scroll",
             Kind::Text(_) => "text",
             Kind::Markdown { .. } => "markdown_view",
@@ -1594,6 +1595,9 @@ pub(crate) enum Kind {
     Div,
     Overlay,
     Button,
+    /// An element of a list row's arena given where a node is taken
+    /// (`direct::node_of`): built from the arena as it lowers.
+    Direct(crate::direct::Shared, u32),
     /// `offset`: state the scroll position follows and reports, in points.
     /// `follow`: stays at the end while the content grows, until scrolled away.
     Scroll {
@@ -3118,6 +3122,314 @@ pub(crate) fn env(lua: &Lua) -> mlua::Result<mlua::AppDataRef<'_, Env>> {
     lua.app_data_ref::<Env>()
         .ok_or_else(|| mlua::Error::runtime("ui library used outside a script host"))
 }
+/// The arena of the row being built, if any (`direct`), its property list
+/// lent to `node` to read its table into.
+#[inline]
+fn lend_props(node: &mut Node) -> Option<crate::direct::Shared> {
+    let arena = crate::direct::current()?;
+    node.props = std::mem::take(&mut arena.borrow_mut().lent);
+    Some(arena)
+}
+
+/// Whether `node` is a range of the script's own (`role = "slider"`).
+fn is_range(node: &Node) -> bool {
+    node.a11y.as_ref().is_some_and(|a11y| {
+        use zgx::semantics::Role;
+        matches!(a11y.role, Some(Role::Slider | Role::SpinButton))
+    })
+}
+/// `ui.row`, `ui.column`, `ui.div` or `ui.overlay` while a row builds into
+/// an arena: an element of it if plain (`made_in`).
+#[cold]
+#[inline(never)]
+fn direct_container(
+    lua: &Lua,
+    owner: Weak<Vm>,
+    kind: Kind,
+    table: Option<&Table>,
+    lint: crate::DesignLint,
+) -> mlua::Result<Element> {
+    let mut node = Node::new(owner, kind);
+    let Some(table) = table else {
+        return made_in(lua, crate::direct::current(), node, Vec::new());
+    };
+    let arena = lend_props(&mut node);
+    let items = fill_props(lua, &mut node, table, None, lint)?;
+    if is_range(&node) {
+        fill_children(lua, &mut node, items)?;
+        read_range(lua, &mut node, table)?;
+        return node_ud(lua, node).map(Element::UserData);
+    }
+    made_in(lua, arena, node, items)
+}
+/// `ui.button` while a row builds into an arena (`direct_container`).
+#[cold]
+#[inline(never)]
+fn direct_button(
+    lua: &Lua,
+    owner: Weak<Vm>,
+    table: Option<&Table>,
+    lint: crate::DesignLint,
+) -> mlua::Result<Element> {
+    let mut node = Node::new(owner, Kind::Button);
+    let Some(table) = table else {
+        return made_in(lua, crate::direct::current(), node, Vec::new());
+    };
+    button_look(lua, table)?;
+    let arena = lend_props(&mut node);
+    let items = fill_props(lua, &mut node, table, None, lint)?;
+    made_in(lua, arena, node, items)
+}
+/// `ui.text` while a row builds into an arena (`direct_container`).
+#[cold]
+#[inline(never)]
+fn direct_text_node(
+    lua: &Lua,
+    owner: Weak<Vm>,
+    arg: mlua::Value,
+    lint: crate::DesignLint,
+) -> mlua::Result<Element> {
+    let mlua::Value::Table(table) = arg else {
+        let text = text_of(lua, arg, "ui.text", false)?;
+        let node = Node::new(owner, Kind::Text(text));
+        return made_in(lua, crate::direct::current(), node, Vec::new());
+    };
+    // The content is element 1; the rest are styles.
+    let mut args = TextArgs::default();
+    let mut node = Node::new(owner, Kind::Text(Text::Literal(zgx::TextStr::empty())));
+    let arena = lend_props(&mut node);
+    let items = fill_props(lua, &mut node, &table, Some(&mut args), lint)?;
+    let literal = args.literal.unwrap_or(false);
+    node.kind = Kind::Text(text_of(lua, args.content, "ui.text", literal)?);
+    made_in(lua, arena, node, items)
+}
+fn made_in(
+    lua: &Lua,
+    arena: Option<crate::direct::Shared>,
+    mut node: Node,
+    items: Vec<(i64, Child)>,
+) -> mlua::Result<Element> {
+    if let Some(arena) = arena {
+        let mut arena = arena.borrow_mut();
+        if let Some(kind) = direct_kind(&node)
+            && (items.is_empty() || node.kind.takes_children())
+            && direct_children_fit(&items, &arena)
+        {
+            return direct_element(lua, &mut arena, kind, node, items).map(Element::Light);
+        }
+        arena.fell_back += 1;
+        // Its room back, for the next element (this node keeps its own).
+        if arena.lent.capacity() == 0 && node.props.is_empty() {
+            arena.lent = std::mem::take(&mut node.props);
+        }
+    }
+    fill_children(lua, &mut node, items)?;
+    node_ud(lua, node).map(Element::UserData)
+}
+// What `ui.row`, `ui.text` and the like give the script: a node
+// (`UserData`), or an element of the row being built's arena (`Light`),
+// pushed as it is.
+use mlua::UserDataOrLight as Element;
+
+/// The arena kind of a node that lowers as an arena element does: a row,
+/// column, div, button or text with literal styles, interaction styles and
+/// an `on_click` at most (`lower::direct_into` builds what `build` would).
+fn direct_kind(node: &Node) -> Option<u8> {
+    let kind = match node.kind {
+        Kind::Column => crate::direct::COLUMN,
+        Kind::Row => crate::direct::ROW,
+        Kind::Div => crate::direct::DIV,
+        Kind::Button => crate::direct::BUTTON,
+        Kind::Text(_) => crate::direct::TEXT,
+        _ => return None,
+    };
+    let plain = node.id.is_none()
+        && node.label.is_none()
+        && node.a11y.is_none()
+        && node.classes.is_empty()
+        && node.refs.is_empty()
+        && node.focusable.is_none()
+        && node.shaders.is_none()
+        && node.press_flags == 0
+        && node.selectable.is_none()
+        && node.source.is_none()
+        && node.rare.is_none()
+        && node.events.as_deref().is_none_or(only_click)
+        && node.pseudo.iter().all(|(p, _)| *p != Pseudo::Container)
+        && node
+            .props
+            .iter()
+            .all(|(p, s)| matches!(s, Source::Lit(_)) && *p != Prop::BgImage);
+    plain.then_some(kind)
+}
+/// Whether `events` holds an `on_click` and nothing else.
+fn only_click(events: &Events) -> bool {
+    #[cfg(feature = "audio")]
+    if events.sound.is_some() {
+        return false;
+    }
+    let Events {
+        click: _,
+        press,
+        release,
+        rare,
+        hover,
+        pointer_move,
+        key,
+        key_up,
+        focus,
+        blur,
+        wheel,
+        pinch,
+        zoomable,
+        mount,
+        resize,
+        visible,
+        visible_margin,
+        drags,
+        context_menu,
+        context_menu_style,
+        context_menu_below,
+        #[cfg(feature = "audio")]
+            sound: _,
+        input,
+    } = events;
+    press.is_none()
+        && release.is_none()
+        && rare.is_none()
+        && hover.is_none()
+        && pointer_move.is_none()
+        && key.is_none()
+        && key_up.is_none()
+        && focus.is_none()
+        && blur.is_none()
+        && wheel.is_none()
+        && pinch.is_none()
+        && zoomable.is_none()
+        && mount.is_none()
+        && resize.is_none()
+        && visible.is_none()
+        && visible_margin.is_none()
+        && drags.is_none()
+        && context_menu.is_none()
+        && context_menu_style.is_none()
+        && !context_menu_below
+        && !input
+}
+/// Whether an arena element can hold these children as they are: the
+/// row's elements, nodes that don't take its flow, texts and nothing.
+/// Anything else (a nested list, a value `children` turns into a node or
+/// refuses) makes it a node, whose `children` reads them as before.
+fn direct_children_fit(items: &[(i64, Child)], arena: &crate::direct::Arena) -> bool {
+    items.iter().all(|(_, child)| match child {
+        Child::Node(node) => !node.kind.flows(),
+        Child::Value(value) => match value {
+            mlua::Value::String(_)
+            | mlua::Value::Function(_)
+            | mlua::Value::Nil
+            | mlua::Value::Boolean(false) => true,
+            mlua::Value::LightUserData(p) => {
+                matches!(crate::direct::index_of(p, arena), Some(Ok(_)))
+            }
+            _ => false,
+        },
+    })
+}
+/// `node` written into `arena` as an element of `kind`, its children
+/// (`direct_children_fit`) before it: its handle.
+fn direct_element(
+    lua: &Lua,
+    arena: &mut crate::direct::Arena,
+    kind: u8,
+    mut node: Node,
+    mut items: Vec<(i64, Child)>,
+) -> mlua::Result<mlua::LightUserData> {
+    use crate::direct::{EMBED, Made, NONE};
+    if !items.is_sorted_by_key(|(i, _)| *i) {
+        items.sort_unstable_by_key(|(i, _)| *i);
+    }
+    let kids = arena.kids.len() as u32;
+    for (_, child) in items {
+        let kid = match child {
+            Child::Node(node) => {
+                arena.embeds.push(node);
+                EMBED | (arena.embeds.len() as u32 - 1)
+            }
+            Child::Value(value) => match value {
+                mlua::Value::LightUserData(p) => match crate::direct::index_of(&p, arena) {
+                    Some(Ok(at)) => at,
+                    _ => unreachable!("checked by `direct_children_fit`"),
+                },
+                // A text, as `children` makes one: an element of its own.
+                mlua::Value::String(s) => {
+                    let text = lossy(&s, |text| template(lua, text))?;
+                    direct_text(arena, text)
+                }
+                mlua::Value::Function(f) => direct_text(arena, Text::Computed(Computed::Script(f))),
+                _ => continue,
+            },
+        };
+        arena.kids.push(kid);
+    }
+    let kids_len = arena.kids.len() as u32 - kids;
+    if arena.owner.strong_count() == 0 {
+        arena.owner = node.owner.clone();
+    }
+    let props = arena.props.len() as u32;
+    arena
+        .props
+        .extend(node.props.drain(..).map(|(prop, source)| match source {
+            Source::Lit(lit) => (prop, lit),
+            _ => unreachable!("checked by `direct_kind`"),
+        }));
+    let pseudo = arena.pseudo.len() as u32;
+    arena.pseudo.append(&mut node.pseudo);
+    let click = match node.events.take().and_then(|events| events.click) {
+        Some(handler) => {
+            arena.clicks.push(handler);
+            arena.clicks.len() as u32 - 1
+        }
+        None => NONE,
+    };
+    let text = match std::mem::replace(&mut node.kind, Kind::Div) {
+        Kind::Text(text) => {
+            arena.texts.push(text);
+            arena.texts.len() as u32 - 1
+        }
+        _ => NONE,
+    };
+    arena.nodes.push(Made {
+        kind,
+        props,
+        props_len: arena.props.len() as u32 - props,
+        pseudo,
+        pseudo_len: arena.pseudo.len() as u32 - pseudo,
+        kids,
+        kids_len,
+        click,
+        text,
+    });
+    arena.lent = std::mem::take(&mut node.props);
+    crate::direct::pushed(arena)
+        .ok_or_else(|| mlua::Error::runtime("a list's row has more than 16 million elements"))
+}
+/// A text child's element, as `children` makes its node.
+fn direct_text(arena: &mut crate::direct::Arena, text: Text) -> u32 {
+    arena.texts.push(text);
+    arena.nodes.push(crate::direct::Made {
+        kind: crate::direct::TEXT,
+        props: 0,
+        props_len: 0,
+        pseudo: 0,
+        pseudo_len: 0,
+        kids: 0,
+        kids_len: 0,
+        click: crate::direct::NONE,
+        text: arena.texts.len() as u32 - 1,
+    });
+    arena.nodes.len() as u32 - 1
+}
+
 pub(crate) fn node_ud(lua: &Lua, mut node: Node) -> mlua::Result<mlua::AnyUserData> {
     if node.owner.upgrade().is_some_and(|vm| vm.locate.get()) {
         node.source = location(lua);
@@ -3652,6 +3964,10 @@ fn expect_branch(lua: &Lua, value: mlua::Value, what: &str, of: BuildOf) -> mlua
 pub(crate) fn expect_node(value: mlua::Value, what: &str) -> mlua::Result<Rc<Node>> {
     match value {
         mlua::Value::UserData(ud) if ud.is::<NodeUd>() => Ok(ud.borrow::<NodeUd>()?.0.clone()),
+        // An element of the row being built's arena (`direct`).
+        mlua::Value::LightUserData(p) if let Some(node) = crate::direct::node_of(&p) => {
+            Ok(Rc::new(node?))
+        }
         other => Err(mlua::Error::runtime(format!(
             "{what} must be a ui node, not {}",
             other.type_name()
@@ -4414,6 +4730,10 @@ fn children(
             ))),
             mlua::Value::Table(nested) => children(lua, owner, child_items(&nested)?, out)?,
             mlua::Value::Nil | mlua::Value::Boolean(false) => {}
+            // An element of the row being built's arena (`direct`).
+            mlua::Value::LightUserData(p) if let Some(node) = crate::direct::node_of(&p) => {
+                out.push(Rc::new(node?))
+            }
             other => out.push(Rc::new(uncommon_child(owner, other)?)),
         }
     }
@@ -4557,6 +4877,8 @@ fn live_mode(mode: &str) -> mlua::Result<Option<zgx::semantics::Live>> {
 }
 /// A button's `variant`, as the styles it stands for, written into its
 /// props where the script set none (its own `bg` still wins).
+// Inlined where it was before an arena's builder called it too.
+#[inline(always)]
 fn button_look(lua: &Lua, table: &Table) -> mlua::Result<()> {
     let variant = table.get::<Option<String>>("variant")?;
     table.raw_set("variant", mlua::Value::Nil)?;
@@ -5127,6 +5449,8 @@ fn late_field(lua: &Lua, node: &mut Node, name: &str, value: mlua::Value) -> mlu
     Ok(())
 }
 /// Sets the handler `key` names, or gives `value` back if it names none.
+// Inlined where it was before an arena's builder called it too.
+#[inline(always)]
 fn set_handler(
     events: &mut Option<Box<Events>>,
     key: &str,
@@ -5363,14 +5687,16 @@ impl FromLua for StackNumber {
         Ok(Self(number))
     }
 }
-/// As `fill`, in place (a node is large to move), keeping a text's own
-/// fields in `text`.
-fn fill_from(
+/// Reads `table` into `node`: its properties, handlers and children; or,
+/// `ITEMS`, its properties and handlers, its children left in `out` for an
+/// element of a row's arena to read (`made_in`).
+fn fill_from_as<const ITEMS: bool>(
     lua: &Lua,
     node: &mut Node,
     table: &Table,
     mut text: Option<&mut TextArgs>,
     lint: crate::DesignLint,
+    out: Option<&mut Vec<(i64, Child)>>,
 ) -> mlua::Result<()> {
     let mut layout_given = false;
     let mut variants = None;
@@ -5474,6 +5800,9 @@ fn fill_from(
                     mlua::Value::String(text) => Some(TooltipContent::Text(text.to_string_lossy())),
                     mlua::Value::UserData(ud) if ud.is::<NodeUd>() => {
                         Some(TooltipContent::Node(ud.borrow::<NodeUd>()?.0.clone()))
+                    }
+                    mlua::Value::LightUserData(p) if let Some(node) = crate::direct::node_of(&p) => {
+                        Some(TooltipContent::Node(Rc::new(node?)))
                     }
                     other => {
                         return Err(mlua::Error::runtime(format!(
@@ -5972,6 +6301,49 @@ fn fill_from(
     // them: `p = 0, px = 8` pads the sides, and `border = 1,
     // border_sides = …` keeps the per-side widths `border` would reset.
     node.props.sort_by_key(|(prop, _)| specificity(*prop));
+    if ITEMS && let Some(out) = out {
+        *out = items;
+        return Ok(());
+    }
+    let mut kids = Vec::with_capacity(items.len());
+    children(lua, &node.owner, items, &mut kids)?;
+    if !kids.is_empty() && !node.kind.takes_children() {
+        return Err(mlua::Error::runtime(format!(
+            "`{}` does not take children",
+            node.tag()
+        )));
+    }
+    node.children = kids;
+    Ok(())
+}
+/// As `fill`, in place (a node is large to move), keeping a text's own
+/// fields in `text`.
+#[inline(always)]
+fn fill_from(
+    lua: &Lua,
+    node: &mut Node,
+    table: &Table,
+    text: Option<&mut TextArgs>,
+    lint: crate::DesignLint,
+) -> mlua::Result<()> {
+    fill_from_as::<false>(lua, node, table, text, lint, None)
+}
+/// What an arena element's table reads (`fill_from_as`): its children
+/// apart.
+fn fill_props(
+    lua: &Lua,
+    node: &mut Node,
+    table: &Table,
+    text: Option<&mut TextArgs>,
+    lint: crate::DesignLint,
+) -> mlua::Result<Vec<(i64, Child)>> {
+    let mut items = Vec::new();
+    fill_from_as::<true>(lua, node, table, text, lint, Some(&mut items))?;
+    Ok(items)
+}
+
+/// `node`'s children, from its table's array part.
+fn fill_children(lua: &Lua, node: &mut Node, items: Vec<(i64, Child)>) -> mlua::Result<()> {
     let mut kids = Vec::with_capacity(items.len());
     children(lua, &node.owner, items, &mut kids)?;
     if !kids.is_empty() && !node.kind.takes_children() {
@@ -6450,18 +6822,18 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(move |lua, table: Option<Table>| {
             // The script's owner and lint mode, looked up once a call.
             let (owner, lint) = owner_and_lint(lua)?;
+            if crate::direct::active() {
+                return direct_container(lua, owner, kind(), table.as_ref(), lint);
+            }
             let mut node = Node::new(owner, kind());
             if let Some(table) = &table {
                 fill_from(lua, &mut node, table, None, lint)?;
                 // A slider of the script's own (`role = "slider"`).
-                if node.a11y.as_ref().is_some_and(|a11y| {
-                    use zgx::semantics::Role;
-                    matches!(a11y.role, Some(Role::Slider | Role::SpinButton))
-                }) {
+                if is_range(&node) {
                     read_range(lua, &mut node, table)?;
                 }
             }
-            node_ud(lua, node)
+            node_ud(lua, node).map(Element::UserData)
         })
     };
     ui.set("column", container(|| Kind::Column)?)?;
@@ -6474,12 +6846,15 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         "button",
         lua.create_function(|lua, table: Option<Table>| {
             let (owner, lint) = owner_and_lint(lua)?;
+            if crate::direct::active() {
+                return direct_button(lua, owner, table.as_ref(), lint);
+            }
             let mut node = Node::new(owner, Kind::Button);
             if let Some(table) = &table {
                 button_look(lua, table)?;
                 fill_from(lua, &mut node, table, None, lint)?;
             }
-            node_ud(lua, node)
+            node_ud(lua, node).map(Element::UserData)
         })?,
     )?;
     ui.set(
@@ -6537,9 +6912,12 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         "text",
         lua.create_function(|lua, arg: mlua::Value| {
             let (owner, lint) = owner_and_lint(lua)?;
+            if crate::direct::active() {
+                return direct_text_node(lua, owner, arg, lint);
+            }
             let mlua::Value::Table(table) = arg else {
                 let text = text_of(lua, arg, "ui.text", false)?;
-                return node_ud(lua, Node::new(owner, Kind::Text(text)));
+                return node_ud(lua, Node::new(owner, Kind::Text(text))).map(Element::UserData);
             };
             // The content is element 1; the rest are styles.
             let mut args = TextArgs::default();
@@ -6547,7 +6925,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             fill_from(lua, &mut node, &table, Some(&mut args), lint)?;
             let literal = args.literal.unwrap_or(false);
             node.kind = Kind::Text(text_of(lua, args.content, "ui.text", literal)?);
-            node_ud(lua, node)
+            node_ud(lua, node).map(Element::UserData)
         })?,
     )?;
     ui.set(
