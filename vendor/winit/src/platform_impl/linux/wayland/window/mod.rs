@@ -251,6 +251,11 @@ impl Window {
     pub(crate) fn set_ime_spellcheck(&self, spellcheck: bool) {
         self.window_state.lock().unwrap().set_ime_spellcheck(spellcheck);
     }
+
+    // zgx patch: the text around the caret, for the input method.
+    pub(crate) fn set_ime_surrounding_text(&self, text: &str, cursor: usize, anchor: usize) {
+        self.window_state.lock().unwrap().set_ime_surrounding_text(text, cursor, anchor);
+    }
 }
 
 impl Window {
@@ -616,11 +621,12 @@ impl Window {
 
     #[inline]
     pub fn set_ime_cursor_area(&self, position: Position, size: Size) {
-        let window_state = self.window_state.lock().unwrap();
+        let mut window_state = self.window_state.lock().unwrap();
         if window_state.ime_allowed() {
             let scale_factor = window_state.scale_factor();
-            let position = position.to_logical(scale_factor);
-            let size = size.to_logical(scale_factor);
+            // zgx patch: fractions kept, for the area's enclosing pixels.
+            let position = position.to_logical::<f64>(scale_factor);
+            let size = size.to_logical::<f64>(scale_factor);
             window_state.set_ime_cursor_area(position, size);
         }
     }

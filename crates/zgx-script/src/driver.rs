@@ -71,6 +71,7 @@ pub fn role_name(role: Role) -> &'static str {
         Role::ListBox => "listbox",
         Role::ListBoxOption => "option",
         Role::Toolbar => "toolbar",
+        Role::MenuBar => "menubar",
         Role::Status => "status",
         Role::TabList => "tablist",
         Role::Tab => "tab",

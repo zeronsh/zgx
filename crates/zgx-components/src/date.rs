@@ -504,7 +504,7 @@ fn calendar_keys(month: &Rc<Month>, cx: &mut EventContext) {
                 (month.choose)(now);
             }
         }
-        Key::Character(s) if s == " " => {
+        Key::Space => {
             if month.options.allows(now) {
                 (month.choose)(now);
             }

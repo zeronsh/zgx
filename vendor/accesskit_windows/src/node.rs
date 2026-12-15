@@ -703,6 +703,9 @@ impl NodeWrapper<'_> {
             | Role::MenuListOption
             | Role::Tab
             | Role::TreeItem => self.node.is_selected().is_some(),
+            // zgx patch: a grid's row chosen or not is a selection item, as a
+            // Win32 list view's items are (ZGX_PATCH.md).
+            Role::Row => self.node.is_selected().is_some(),
             Role::GridCell => true,
             _ => false,
         }
@@ -728,9 +731,13 @@ impl NodeWrapper<'_> {
             .map(|p: i32| p + 1)
     }
 
+    // zgx patch: an item's own size of set first (ARIA's `aria-setsize` is
+    // the item's), then its container's: a tree's items each count their
+    // own siblings, which their tree and their parent item don't say.
     fn size_of_set(&self) -> Option<i32> {
         self.node
-            .size_of_set_from_container(&filter)
+            .size_of_set()
+            .or_else(|| self.node.size_of_set_from_container(&filter))
             .and_then(|s| s.try_into().ok())
     }
 
@@ -1598,8 +1605,16 @@ patterns! {
     ), (
         fn GetSelection(&self) -> Result<*mut SAFEARRAY> {
             self.resolve_with_context(|node, context| {
+                // zgx patch: a grid's selection is its rows chosen, which
+                // `items` (item-like children alone) leaves out.
+                let rows = matches!(node.role(), Role::Grid | Role::Table | Role::TreeGrid);
                 let selection: Vec<_> = node
-                    .items(&filter)
+                    .filtered_children(move |child| match filter(child) {
+                        FilterResult::Include if rows && child.role() == Role::Row => FilterResult::Include,
+                        FilterResult::Include if !rows && child.is_item_like() => FilterResult::Include,
+                        FilterResult::Include => FilterResult::ExcludeNode,
+                        other => other,
+                    })
                     .filter(|item| item.is_selected() == Some(true))
                     .map(|item| context.get_or_create_platform_node(item.id()).into_interface::<IRawElementProviderSimple>())
                     .filter_map(|item| item.cast::<IUnknown>().ok())

@@ -136,13 +136,16 @@ def main():
             key("End")
             end = snapshot("end", 99_999)
             assert end["offset"] == end["extent"] - end["content"][3]
-            page_target = bisect.bisect_right(prefixes(), prefixes()[99_999] - end["content"][3]) - 1
+            # Page Up from the last row: the first row showing whole, as
+            # Win32's and GTK4's lists go.
+            page_target = bisect.bisect_left(prefixes(), end["offset"])
             key("Prior")
             snapshot("page-up", page_target)
             key("Home")
             snapshot("home", 0)
             key("Next")
-            page_down_target = bisect.bisect_right(prefixes(), initial["content"][3]) - 1
+            # Page Down from the first row: the last row showing whole.
+            page_down_target = bisect.bisect_right(prefixes(), initial["content"][3]) - 2
             snapshot("page-down", page_down_target)
             key("g")
             anchor = snapshot("anchor")

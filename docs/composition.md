@@ -946,7 +946,12 @@ available through the active scope.
 Long menus automatically scroll within the available window height. Wheel input
 moves retained content and keyboard focus reveals the selected item. Width follows
 the panel's allocated content width, and reactive gaps/alignment reach the menu
-content. Menus remain vertically arranged; row-style layout is not a menubar API.
+content. Menus remain vertically arranged. A row with `.role(Role::MenuBar)` of
+menus whose triggers are `.role(Role::MenuItem)` buttons with no click handler is
+a menu bar, as Win32's and GTK's: the arrows move along it, Down opens a menu, and
+in an open menu Left, or Right on an item opening no submenu, goes to the bar's
+neighbouring menu, opened. zgx-desktop's `app_menu_bar` is one, and F10 anywhere
+in its window goes to its first menu.
 Use `submenu("More", child_open).children(...)` within a menu for a cascading
 menu. Its retained trigger fills the parent row and displays a trailing chevron.
 Fluent styles and `.id(...)` describe the child panel; `.trigger_id(...)` identifies
