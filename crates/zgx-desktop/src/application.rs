@@ -6269,6 +6269,11 @@ impl Host {
             // is over (`full_screen`).
             WindowEvent::Occluded(true) if self.in_full_screen_transition() => {}
             WindowEvent::Occluded(true) => self.occlude(),
+            // Uncovered while it already counts as uncovered: X11 says so as
+            // a window goes from partly covered to not covered at all, each
+            // step of a resize that shrinks it. Nothing it showed was lost
+            // (what comes into view is an expose, `RedrawRequested`): no frame.
+            WindowEvent::Occluded(false) if !self.native_occluded => {}
             WindowEvent::Occluded(false) => {
                 self.native_occluded = false;
                 // Shown again: what its swap chain kept is not trusted.
