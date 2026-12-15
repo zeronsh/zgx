@@ -5,6 +5,8 @@
 mod blur_kept;
 #[path = "../colour_layers.rs"]
 mod colour_layers;
+#[path = "../keep_refused.rs"]
+mod keep_refused;
 #[path = "../kept_frames.rs"]
 mod kept_frames;
 #[path = "../kept_lists.rs"]

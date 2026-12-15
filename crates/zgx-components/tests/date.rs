@@ -109,7 +109,7 @@ fn active(ui: &Ui) -> String {
     let grid = with_role(ui, Role::Grid)[0];
     let semantics = ui.semantics.borrow();
     let day = semantics.get(grid).unwrap().active_descendant.unwrap();
-    semantics.get(day).unwrap().label.clone()
+    semantics.get(day).unwrap().label.to_string()
 }
 fn focus_grid(f: &mut Fixture) {
     let grid = with_role(&f.ui, Role::Grid)[0];
