@@ -362,7 +362,10 @@ mod tests {
             // The hairline (from row 38) a level apart at most: tiny-skia
             // scales its paint by its width before its coverage, rounding
             // twice, where its coverage drawn opaque holds both at once.
-            match y < 38 {
+            // So is a pixel an edge covers in part: the host's coverage
+            // (zgx-aaa) blends a solid paint by hand, and the dither blends
+            // as tiny-skia's pipeline does.
+            match y < 38 && (s[3] == 0 || s[3] == 255) {
                 true => assert_eq!(s, d, "at ({x}, {y})"),
                 false => {
                     let (s, d) = (premultiplied(s), premultiplied(d));

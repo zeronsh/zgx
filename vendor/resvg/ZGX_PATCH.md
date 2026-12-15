@@ -38,6 +38,22 @@ transform is scaled by one plus a millionth, which keeps tiny-skia filtering
 and moves no sample by a hundredth of a pixel. `svg_patterns`: 1.04, 1.85 and
 0.35 mean to 0.91, 0.94 and 0.33 at 1x, 1.5x and 2x.
 
+`coverage.rs`: a host's own path coverage. `set_rasterizer` takes a
+function that gives a path's coverage as a fill (by its rule) or a stroke
+(dashes and all) under the transform it is drawn with, told the shape its
+element draws (`usvg::Outline`; a non-scaling stroke's is a path, as Blink
+strokes it through one); `fill_path`,
+`stroke_path` and `non_scaling_stroke` ask it first, and paint through the
+coverage it gives (a solid source-over paint blended in by hand, any other
+paint onto a layer the path's size, laid on; a clip's clear by hand, each
+pixel kept by what the coverage leaves), leaving
+the path to tiny-skia when it gives none, the paint isn't anti-aliased or
+blends otherwise. A gradient drawn dithered (`render_dithered`) takes
+its shape's coverage from it too (`draw_dithered`'s `cover`). zgx-gpu sets
+zgx-aaa's 4x multisampled fills and strokes there: Chrome rasters an SVG's
+paths on the GPU, and tiny-skia's analytic coverage is 0.24 to 0.59 mean off
+those edges where zgx-aaa's is 0.006 to 0.013 (zgx-aaa's corpus).
+
 `dither.rs`, `path.rs`, `render.rs`, `lib.rs`, `Cargo.toml`: `render_dithered`
 draws as `render` does, but a linear or radial gradient filling or stroking a
 path is drawn by `dither::draw`. tiny-skia draws the shape opaque into a
