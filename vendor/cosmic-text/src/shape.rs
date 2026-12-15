@@ -142,6 +142,11 @@ pub struct ShapeBuffer {
     /// Buffer for sets of layout glyphs.
     glyph_sets: Vec<Vec<LayoutGlyph>>,
 
+    /// zgx: the device pixels a pixel of text is drawn at
+    /// (`FontSystem::set_device_scale`; 0, unset, is 1): a line's runs are
+    /// a whole number of 64ths of a device pixel wide (`snapped_run`).
+    pub(crate) device_scale: f32,
+
     /// zgx: the language the last run's Han characters were said to be in
     /// (`FontFeatures::HAN`, from `run_scripts`), which the fallback search
     /// reads for Han's fonts: written only where a run has Han.
@@ -233,6 +238,31 @@ fn guess_script(buffer: &mut harfrust::UnicodeBuffer, run: &str) {
     }
 }
 
+/// zgx: where a run of a line that started at `start` ends, its width up
+/// to the next `grid`th of a pixel (64 a device pixel: Blink's
+/// `LayoutUnit::FromFloatCeil`, at a device scale's zoom): `x` is where
+/// its `glyphs` took it, leftward if the line runs right to left. As
+/// Blink's, they stand at the run's left, what the width gains to their
+/// right: a right-to-left run's move left by it. Once a run, on lines of
+/// more than one.
+#[cold]
+#[inline(never)]
+fn snapped_run(glyphs: &mut [LayoutGlyph], start: f32, x: f32, rtl: bool, grid: f32) -> f32 {
+    if !rtl {
+        return start + snapped_width(x - start, grid);
+    }
+    let end = start - snapped_width(start - x, grid);
+    for glyph in glyphs {
+        glyph.x -= x - end;
+    }
+    end
+}
+
+/// zgx: `width` up to the next `grid`th of a pixel.
+fn snapped_width(width: f32, grid: f32) -> f32 {
+    math::ceilf(width * grid) / grid
+}
+
 fn shape_fallback(
     scratch: &mut ShapeBuffer,
     glyphs: &mut Vec<ShapeGlyph>,
@@ -321,11 +351,19 @@ fn shape_fallback(
     let glyph_positions = glyph_buffer.glyph_positions();
 
     let mut missing = Vec::new();
-    glyphs.reserve(glyph_infos.len());
+    // zgx patch: a word's glyphs (`ShapeWord::plain`, shaped into an empty
+    // list and kept boxed) exactly, where `reserve` rounded a word of one
+    // to three glyphs up to four, and boxing it moved it again.
+    match glyphs.is_empty() {
+        true => glyphs.reserve_exact(glyph_infos.len()),
+        false => glyphs.reserve(glyph_infos.len()),
+    }
     let glyph_start = glyphs.len();
     // zgx patch: without spans every glyph has the run's attributes, looked
     // up once rather than for each glyph.
     let one = attrs_list.spans.is_empty();
+    // zgx: and their synthetic slant and weight (`override_fake_italic`).
+    let run_flags = override_fake_italic(attrs.cache_key_flags, font, &attrs);
     let mut glyph_attrs;
     for (info, pos) in glyph_infos.iter().zip(glyph_positions.iter()) {
         let start_glyph = start_run + info.cluster as usize;
@@ -363,7 +401,11 @@ fn shape_fallback(
             //TODO: color should not be related to shaping
             color_opt: attrs.color_opt,
             metadata: attrs.metadata,
-            cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, attrs),
+            cache_key_flags: if one {
+                run_flags
+            } else {
+                override_fake_italic(attrs.cache_key_flags, font, attrs)
+            },
             metrics_opt: attrs.metrics_opt.map(Into::into),
         });
     }
@@ -1125,6 +1167,9 @@ fn span_strut(font_system: &mut FontSystem, glyphs: &mut [ShapeGlyph], index: u1
     let Some(font) = face.and_then(|face| font_system.get_font(face, weight)) else {
         return;
     };
+    // Its strut, not its family's: a family's first run, before a face is
+    // kept for it, is marked for that too (`family_strut`, run after).
+    font_system.shape_buffer.family = false;
     let [ascent, descent, _] = font.line_metrics();
     for glyph in glyphs {
         glyph.ascent = ascent;
@@ -1565,11 +1610,16 @@ fn override_fake_italic(
     font: &Font,
     attrs: &Attrs,
 ) -> CacheKeyFlags {
+    let mut flags = cache_key_flags;
     if !font.italic_or_oblique && (attrs.style == Style::Italic || attrs.style == Style::Oblique) {
-        cache_key_flags | CacheKeyFlags::FAKE_ITALIC
-    } else {
-        cache_key_flags
+        flags |= CacheKeyFlags::FAKE_ITALIC;
     }
+    // zgx: and bold, as Blink asks it for a weight past 500 in a face that
+    // isn't bold (`CreateFontPlatformData`, font_cache_mac.mm).
+    if attrs.weight.0 > 500 && !font.bold {
+        flags |= CacheKeyFlags::FAKE_BOLD;
+    }
+    flags
 }
 
 /// A shaped glyph
@@ -1643,7 +1693,25 @@ impl ShapeGlyph {
     /// Get the width of the [`ShapeGlyph`] in pixels, either using the provided font size
     /// or the [`ShapeGlyph::metrics_opt`] override.
     pub fn width(&self, font_size: f32) -> f32 {
-        self.metrics_opt.map_or(font_size, |x| x.font_size) * self.x_advance
+        skia_advance(self.metrics_opt.map_or(font_size, |x| x.font_size) * self.x_advance)
+    }
+}
+
+/// zgx: an advance of `px` pixels as Chrome takes it on macOS: Blink turns
+/// Skia's advances into HarfBuzz's 16.16 positions by truncating them
+/// (`SkiaScalarToHarfBuzzPosition`, a float times 65536 cast to an int), so
+/// each is a whole 65536th of a pixel, toward zero. Glyphs then fall a hair
+/// short of where exact advances put them, and one whose place is a quarter
+/// pixel's edge (as 15 px Geist's often are) is drawn in the quarter below,
+/// as Chrome draws it. Every line placement takes its advances here
+/// (`layout_to_buffer`, zgx-text's prepared words).
+#[doc(hidden)]
+#[inline]
+pub fn skia_advance(px: f32) -> f32 {
+    if cfg!(target_os = "macos") {
+        (px * 65536.).trunc() / 65536.
+    } else {
+        px
     }
 }
 
@@ -1871,18 +1939,22 @@ impl ShapeWord {
                 let start_egc = word_range.start + egc_i;
                 let attrs_egc = attrs_list.get_span(start_egc);
                 if !attrs.compatible(&attrs_egc) {
-                    if span_rtl {
-                    runs.push(glyphs.len());
-                }
-                    shaping.run(
-                        &mut glyphs,
-                        font_system,
-                        line,
-                        attrs_list,
-                        start_run,
-                        start_egc,
-                        span_rtl,
-                    );
+                    // zgx: no empty run before a word whose first grapheme
+                    // is in a span: it shaped nothing, for a run-cache lookup.
+                    if start_run < start_egc {
+                        if span_rtl {
+                            runs.push(glyphs.len());
+                        }
+                        shaping.run(
+                            &mut glyphs,
+                            font_system,
+                            line,
+                            attrs_list,
+                            start_run,
+                            start_egc,
+                            span_rtl,
+                        );
+                    }
 
                     start_run = start_egc;
                     attrs = attrs_egc;
@@ -2671,12 +2743,15 @@ enum LayoutDirection {
 }
 
 // Visual Line Ranges
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 struct VlRange {
     span: usize,
     start: WordGlyphPos,
     end: WordGlyphPos,
     level: unicode_bidi::Level,
+    /// zgx: how wide its words are (`add_to_visual_line`'s width; 0 for an
+    /// ellipsis or a hyphen), for its slack (`VisualLine::extent`).
+    w: f32,
 }
 
 impl Default for VlRange {
@@ -2686,6 +2761,7 @@ impl Default for VlRange {
             start: Default::default(),
             end: Default::default(),
             level: unicode_bidi::Level::ltr(),
+            w: 0.,
         }
     }
 }
@@ -2704,6 +2780,24 @@ struct VisualLine {
 }
 
 impl VisualLine {
+    /// zgx: how wide its glyphs are laid: `w`, and on a line of more than
+    /// one run where they're placed in fractions of a pixel, what each run
+    /// gains taken up to a whole number of `grid`ths (`snapped_run`), its
+    /// ellipsis and hyphen aside.
+    fn extent(&self, grid: Option<f32>) -> f32 {
+        match grid {
+            Some(grid) if self.ranges.len() > 1 => self.snapped_w(grid),
+            _ => self.w,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn snapped_w(&self, grid: f32) -> f32 {
+        let runs = self.ranges.iter().filter(|r| r.span != ELLIPSIS_SPAN && r.span != HYPHEN_SPAN);
+        self.w + runs.map(|r| snapped_width(r.w, grid) - r.w).sum::<f32>()
+    }
+
     fn clear(&mut self) {
         self.ranges.clear();
         self.spaces = 0;
@@ -2834,6 +2928,54 @@ impl ShapeLine {
     /// one left-to-right span without it (ASCII, and a line `line_kind`
     /// finds nothing right to left in). Inlined into each caller: `build`'s
     /// copy for ASCII, whose `bidi` is none, keeps none of the analysis.
+    /// Moves each tab's end to the next tab stop, a stop nearer than half
+    /// the font's space skipped as Chrome 158's Blink skips it
+    /// (`Font::TabWidth`; a later Chrome's `TabStopThresholdCh` takes half
+    /// a "0"), so a tab always shows.
+    #[cold]
+    #[inline(never)]
+    fn place_tabs(font_system: &mut FontSystem, line: &str, spans: &mut [ShapeSpan], tab_width: u16) {
+        let mut x = 0.0;
+        let mut space = None;
+        for span in spans.iter_mut() {
+            for word in &mut span.words {
+                for glyph in &mut word.glyphs {
+                    if line.get(glyph.start..glyph.end) == Some("\t") {
+                        // Tabs are shaped as spaces, so they have the x_advance of a space.
+                        // Blink's tab is eight of the font's space width,
+                        // which Skia reads untracked: a tracked font's
+                        // (`trak`) shaped space is narrower.
+                        let space = *space.get_or_insert_with(|| {
+                            font_system
+                                .get_font_at(glyph.font_id, glyph.font_weight, glyph.font_optical)
+                                .filter(|font| font.sized())
+                                .map_or(glyph.x_advance, |font| {
+                                    let swash = font.as_swash();
+                                    let coords: Vec<i16> = font
+                                        .shaper_instance()
+                                        .coords()
+                                        .iter()
+                                        .map(|coord| coord.to_bits())
+                                        .collect();
+                                    swash
+                                        .glyph_metrics(&coords)
+                                        .scale(1.0)
+                                        .advance_width(swash.charmap().map(' '))
+                                })
+                        });
+                        let tab_x_advance = f32::from(tab_width) * space;
+                        let mut tab_stop = (math::floorf(x / tab_x_advance) + 1.0) * tab_x_advance;
+                        if tab_stop - x < space / 2.0 {
+                            tab_stop += tab_x_advance;
+                        }
+                        glyph.x_advance = tab_stop - x;
+                    }
+                    x += glyph.x_advance;
+                }
+            }
+        }
+    }
+
     #[inline(always)]
     fn build_spans(
         &mut self,
@@ -2934,20 +3076,8 @@ impl ShapeLine {
         // Adjust for tabs
         // zgx patch: only in a line that has one (most have none, and the
         // check sliced and compared every glyph's text).
-        let mut x = 0.0;
-        let tabs = line.as_bytes().contains(&b'\t');
-        for span in spans.iter_mut().filter(|_| tabs) {
-            for word in &mut span.words {
-                for glyph in &mut word.glyphs {
-                    if line.get(glyph.start..glyph.end) == Some("\t") {
-                        // Tabs are shaped as spaces, so they will always have the x_advance of a space.
-                        let tab_x_advance = f32::from(tab_width) * glyph.x_advance;
-                        let tab_stop = (math::floorf(x / tab_x_advance) + 1.0) * tab_x_advance;
-                        glyph.x_advance = tab_stop - x;
-                    }
-                    x += glyph.x_advance;
-                }
-            }
+        if line.as_bytes().contains(&b'\t') {
+            Self::place_tabs(font_system, line, &mut spans, tab_width);
         }
 
         self.rtl = rtl;
@@ -3316,6 +3446,7 @@ impl ShapeLine {
             start,
             end,
             level: self.spans[span_index].level,
+            w: width,
         });
         vl.w += width;
         vl.spaces += number_of_blanks;
@@ -3830,6 +3961,7 @@ impl ShapeLine {
             start: WordGlyphPos::ZERO,
             end: WordGlyphPos::new(1, 0),
             level,
+            w: 0.,
         });
         line.w += w;
         line.hyphen_at = Some(at);
@@ -3947,6 +4079,7 @@ impl ShapeLine {
             start: WordGlyphPos::ZERO,
             end: WordGlyphPos::new(1, 0),
             level,
+            w: 0.,
         }
     }
 
@@ -4610,10 +4743,20 @@ impl ShapeLine {
         // Create the LayoutLines using the ranges inside visual lines
         let align = align.unwrap_or(if self.rtl { Align::Right } else { Align::Left });
 
+        // zgx: each run of a line (a bidi run, a span) is laid where Blink's
+        // line lays it, the one before it its shaped width up to the next
+        // 64th of a pixel wide (`LayoutUnit::FromFloatCeil`, as
+        // `ShapeResult::SnappedWidth` gives an item's): where glyphs are
+        // placed in fractions of a pixel, they land in the same quarter of a
+        // pixel as Chrome's. (Hinted, every advance is whole; on a monospace
+        // grid, the grid's.) A line is as wide as its runs (`extent`).
+        let grid = (hinting != Hinting::Enabled && match_mono_width.is_none())
+            .then(|| 64. * scratch.device_scale.max(1.));
+
         let line_width = width_opt.unwrap_or_else(|| {
             let mut width: f32 = 0.0;
             for visual_line in &visual_lines {
-                width = width.max(visual_line.w);
+                width = width.max(visual_line.extent(grid));
             }
             width
         });
@@ -4635,13 +4778,14 @@ impl ShapeLine {
             let mut y = 0.;
             let mut max_ascent: f32 = 0.;
             let mut max_descent: f32 = 0.;
+            let extent = visual_line.extent(grid);
             let alignment_correction = match (align, self.rtl) {
-                (Align::Left, true) => (line_width - visual_line.w).max(0.),
+                (Align::Left, true) => (line_width - extent).max(0.),
                 (Align::Left, false) => 0.,
                 (Align::Right, true) => 0.,
-                (Align::Right, false) => (line_width - visual_line.w).max(0.),
-                (Align::Center, _) => (line_width - visual_line.w).max(0.) / 2.0,
-                (Align::End, _) => (line_width - visual_line.w).max(0.),
+                (Align::Right, false) => (line_width - extent).max(0.),
+                (Align::Center, _) => (line_width - extent).max(0.) / 2.0,
+                (Align::End, _) => (line_width - extent).max(0.),
                 (Align::Justified, _) => 0.,
             };
 
@@ -4675,7 +4819,7 @@ impl ShapeLine {
                 // Don't justify the last line in a paragraph.
                 && index != number_of_visual_lines - 1
             {
-                (line_width - visual_line.w) / visual_line.spaces as f32
+                (line_width - extent) / visual_line.spaces as f32
             } else {
                 0.
             };
@@ -4687,6 +4831,9 @@ impl ShapeLine {
             };
 
             let mut decorations: Vec<DecorationSpan> = Vec::new();
+
+            // zgx: a line of one run is as wide as its glyphs.
+            let snaps_runs = grid.filter(|_| visual_line.ranges.len() > 1);
 
             let process_range = |range: Range<usize>,
                                  x: &mut f32,
@@ -4746,14 +4893,12 @@ impl ShapeLine {
                                 _ => font_size,
                             };
 
-                            let mut x_advance = glyph_font_size.mul_add(
-                                glyph.x_advance,
-                                if word.blank {
+                            let mut x_advance = skia_advance(glyph_font_size * glyph.x_advance)
+                                + if word.blank {
                                     justification_expansion
                                 } else {
                                     0.0
-                                },
-                            );
+                                };
                             if let Some(match_em_width) = match_mono_em_width {
                                 // Round to nearest monospace width
                                 x_advance = ((x_advance / match_em_width).round()) * match_em_width;
@@ -4843,7 +4988,29 @@ impl ShapeLine {
                 }
             };
 
-            if self.rtl {
+            if let Some(grid) = snaps_runs {
+                // Each range of `order` is one run (`reorder`), placed from
+                // the line's left, or its right if it runs right to left.
+                let count = order.len();
+                for at in 0..count {
+                    let range = order[if self.rtl { count - 1 - at } else { at }].clone();
+                    let span = visual_line.ranges[range.start].span;
+                    let (start, first) = (x, glyphs.len());
+                    process_range(
+                        range,
+                        &mut x,
+                        &mut y,
+                        &mut glyphs,
+                        &mut decorations,
+                        &mut max_ascent,
+                        &mut max_descent,
+                    );
+                    // (An ellipsis and a hyphen take no slack: `extent`.)
+                    if span != ELLIPSIS_SPAN && span != HYPHEN_SPAN {
+                        x = snapped_run(&mut glyphs[first..], start, x, self.rtl, grid);
+                    }
+                }
+            } else if self.rtl {
                 for range in order.iter().rev().cloned() {
                     process_range(
                         range,
@@ -4877,7 +5044,7 @@ impl ShapeLine {
                 {
                     layout_lines.push(LayoutLine {
                         w: if align != Align::Justified {
-                            visual_line.w
+                            extent
                         } else if self.rtl {
                             start_x - x
                         } else {
@@ -4906,7 +5073,7 @@ impl ShapeLine {
 
             layout_lines.push(LayoutLine {
                 w: if align != Align::Justified {
-                    visual_line.w
+                    extent
                 } else if self.rtl {
                     start_x - x
                 } else {

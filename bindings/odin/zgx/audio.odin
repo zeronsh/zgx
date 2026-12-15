@@ -23,10 +23,13 @@ MAX_GAIN :: f32(8)
 MAX_SAMPLE :: f32(8)
 MAX_VOICES :: 4096
 
-// A number given as it is, or a Num state followed: one command a change.
+// A number given as it is, a Num state followed (one command a change),
+// or a state's tween or spring (`ui.tween(volume, 600)`): eased in Rust,
+// one command a frame while it moves and none at rest, as Luau's binding.
 Audio_Num :: union {
 	f32,
 	Num,
+	Binding,
 }
 
 // How a fade moves: in straight steps, power in straight steps (for
@@ -277,21 +280,39 @@ Raw_Play :: struct {
 	send_levels:                        [2]f32,
 }
 @(private)
-audio_num :: proc(n: Audio_Num, default: f32) -> (f32, rawptr) {
+audio_num :: proc(n: Audio_Num, default: f32, made: ^Eased) -> (f32, rawptr) {
 	switch v in n {
 	case f32:
 		return v, nil
 	case Num:
 		return default, rawptr(v)
+	case Binding:
+		// A state of its own, eased in Rust: what's given it holds it.
+		state := zgx_eased(v.tag, v.state, v.spec, say_why, nil, nil)
+		if state != nil {
+			made.states[made.count] = state
+			made.count += 1
+		}
+		return default, state
 	}
 	return default, nil
 }
+// The eased states a call was given (`audio_num`), let go of after it.
 @(private)
-raw_play :: proc(o: Play_Options) -> (r: Raw_Play) {
+Eased :: struct {
+	states: [8]rawptr,
+	count:  int,
+}
+@(private)
+let_go_eased :: proc(made: ^Eased) {
+	for state in made.states[:made.count] {zgx_state_num_release(state)}
+}
+@(private)
+raw_play :: proc(o: Play_Options, made: ^Eased) -> (r: Raw_Play) {
 	r.bus = rawptr(o.bus)
-	r.gain, r.gain_state = audio_num(o.gain, 1)
-	r.pan, r.pan_state = audio_num(o.pan, 0)
-	r.pitch, r.pitch_state = audio_num(o.pitch, 1)
+	r.gain, r.gain_state = audio_num(o.gain, 1, made)
+	r.pan, r.pan_state = audio_num(o.pan, 0, made)
+	r.pitch, r.pitch_state = audio_num(o.pitch, 1, made)
 	r.at = o.at.? or_else -1
 	r.loop_start, r.loop_end = o.loop_start, o.loop_end
 	r.fade_in, r.fade_curve, r.law = o.fade_in, o.fade_curve, o.law
@@ -309,13 +330,17 @@ Voice :: distinct rawptr
 
 // Plays `s` as `o` says: its voice.
 play_sound :: proc(s: Sound, o := Play_Options{}) -> Voice {
-	r := raw_play(o)
+	made: Eased
+	defer let_go_eased(&made)
+	r := raw_play(o, &made)
 	return Voice(zgx_audio_play(rawptr(s), &r))
 }
 // Streams the file at `path` as it decodes: music, ambience, anything long.
 // It loops whole, without a seam.
 play_music :: proc(path: string, o := Play_Options{}) -> Voice {
-	r := raw_play(o)
+	made: Eased
+	defer let_go_eased(&made)
+	r := raw_play(o, &made)
 	return Voice(zgx_audio_music(raw_data(path), uint(len(path)), &r))
 }
 release_voice :: proc(v: Voice) {zgx_voice_release(rawptr(v))}
@@ -337,7 +362,9 @@ voice_fade :: proc(v: Voice, gain: f32, seconds: f64, curve := Curve.Linear) {
 }
 @(private)
 voice_set :: proc(v: Voice, which: u32, n: Audio_Num, default: f32) {
-	value, state := audio_num(n, default)
+	made: Eased
+	defer let_go_eased(&made)
+	value, state := audio_num(n, default, &made)
 	zgx_voice_set(rawptr(v), which, value, state)
 }
 // Its gain, pan or pitch: a number, or a Num state followed (replacing
@@ -387,7 +414,9 @@ bus_at :: proc(b: Bus, seconds: f64) -> Bus {
 // Its gain: a number glided to over 10 ms, or a Num state the mixer reads
 // each block (replacing what followed before).
 bus_gain :: proc(b: Bus, gain: Audio_Num) {
-	value, state := audio_num(gain, 1)
+	made: Eased
+	defer let_go_eased(&made)
+	value, state := audio_num(gain, 1, &made)
 	zgx_bus_set(rawptr(b), 0, value, state)
 }
 bus_mute_value :: proc(b: Bus, on: bool) {zgx_bus_set(rawptr(b), 1, on ? 1 : 0, nil)}
@@ -471,9 +500,9 @@ Raw_Effect :: struct {
 	longest: f32,
 }
 @(private)
-raw_values :: proc(given: []Audio_Num, values: []f32, states: []rawptr) {
+raw_values :: proc(given: []Audio_Num, values: []f32, states: []rawptr, made: ^Eased) {
 	for n, i in given {
-		values[i], states[i] = audio_num(n, math.nan_f32())
+		values[i], states[i] = audio_num(n, math.nan_f32(), made)
 	}
 }
 
@@ -485,7 +514,9 @@ Audio_Effect :: distinct rawptr
 bus_add_effect :: proc(b: Bus, e: Effect_Spec) -> Audio_Effect {
 	r := Raw_Effect{kind = e.kind, slope = e.slope, longest = e.longest}
 	e := e
-	raw_values(e.values[:], r.values[:], r.states[:])
+	made: Eased
+	defer let_go_eased(&made)
+	raw_values(e.values[:], r.values[:], r.states[:], &made)
 	return Audio_Effect(zgx_bus_add_effect(rawptr(b), &r))
 }
 // How a bus ducks: down by `depth` dB (-60 to 0) while the side bus sounds
@@ -499,7 +530,9 @@ bus_duck :: proc(b, side: Bus, o := Duck_Options{}) -> Audio_Effect {
 	given := [4]Audio_Num{o.depth, o.threshold, o.attack, o.release}
 	values: [4]f32
 	states: [4]rawptr
-	raw_values(given[:], values[:], states[:])
+	made: Eased
+	defer let_go_eased(&made)
+	raw_values(given[:], values[:], states[:], &made)
 	return Audio_Effect(zgx_bus_duck(rawptr(b), rawptr(side), &values, &states))
 }
 release_audio_effect :: proc(e: Audio_Effect) {zgx_audio_effect_release(rawptr(e))}
@@ -512,7 +545,9 @@ audio_effect_at :: proc(e: Audio_Effect, seconds: f64) -> Audio_Effect {
 // Its parameter `name`: a number, or a Num state followed from now on.
 // False for a name it hasn't.
 audio_effect_set :: proc(e: Audio_Effect, name: string, value: Audio_Num) -> bool {
-	v, state := audio_num(value, 0)
+	made: Eased
+	defer let_go_eased(&made)
+	v, state := audio_num(value, 0, &made)
 	return zgx_audio_effect_set(rawptr(e), raw_data(name), uint(len(name)), v, state)
 }
 // Moves its parameter `name` along a curve, taking it over from a state.
@@ -623,7 +658,9 @@ bus_add_binaural :: proc(b: Bus, azimuth: Audio_Num = nil, elevation: Audio_Num 
 	given := [2]Audio_Num{azimuth, elevation}
 	values: [2]f32
 	states: [2]rawptr
-	raw_values(given[:], values[:], states[:])
+	made: Eased
+	defer let_go_eased(&made)
+	raw_values(given[:], values[:], states[:], &made)
 	return Audio_Effect(zgx_bus_add_binaural(rawptr(b), rawptr(set), &values, &states))
 }
 

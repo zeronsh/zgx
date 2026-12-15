@@ -305,6 +305,18 @@ end
 
 -- A tab's padding, for the animations that fold it away and back.
 local INSET, END = ui.theme.get("terminal.tab.inset"), ui.theme.get("terminal.tab.end")
+local GAP, TILE_GAP = ui.theme.get("terminal.tab.gap"), ui.theme.get("terminal.tab.tile_gap")
+
+-- How narrow a tab with `slots` gets, squeezed: its icons, and its name
+-- down to a letter and an ellipsis. (As on the web, a row around a
+-- truncated name needs the whole name unless it sets a minimum.)
+local function narrowest(slots: { Badge }): number
+	local icons = 0
+	for i, slot in slots do
+		icons += (if slot.more then 24 else 20) + (if i > 1 then TILE_GAP else 0)
+	end
+	return INSET + icons + GAP + 13 + END
+end
 
 local function tab_button(id: string): Node
 	local function pane(): string?
@@ -355,12 +367,16 @@ local function tab_button(id: string): Node
 			width = 0
 		end
 	end)
+	local slots = tab_slots(id)
 	return ui.row {
 		variants = tab_style {
 			kind = function()
 				return if tab_drop:get() == id then "target" else "tab"
 			end,
 		},
+		min_w = function()
+			return narrowest(slots:get())
+		end,
 		relative = true,
 		on_mount = function(el: Element)
 			element = el

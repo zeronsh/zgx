@@ -129,3 +129,59 @@ fn only_a_number_takes_a_map() {
     };
     assert!(error.contains("ui.map gives one"), "{error}");
 }
+
+/// Arithmetic on a `ui.map` value, with numbers and states: a number made
+/// in Rust, which a style follows as the states change, and its value when
+/// called.
+#[test]
+fn arithmetic_on_a_map_is_a_number_a_style_follows() {
+    let mut h = Harness::inline(
+        r#"
+local offset = ui.state("offset", 10)
+local gap = ui.state("gap", 4)
+local same = ui.map(offset, { from = { 0, 1 }, to = { 0, 1 } })
+local top = same * 0.5 - gap
+local inset = 30 - -(same / gap)
+return ui.column {
+    ui.button { id = "far", on_click = function() offset:set(90) end, "far" },
+    ui.button { id = "wide", on_click = function() gap:set(5) end, "wide" },
+    ui.text { id = "called", function() return `{top()}` end },
+    ui.column {
+        id = "page",
+        relative = true,
+        w = 200,
+        h = 200,
+        ui.column { id = "box", absolute = true, w = 4, h = 4, top = top, left = inset },
+    },
+}
+"#,
+    );
+    h.settle();
+    let at = |h: &mut Harness| {
+        let (page, box_) = (h.bounds("page"), h.bounds("box"));
+        (box_.y - page.y, box_.x - page.x)
+    };
+    assert_eq!(at(&mut h), (1., 32.5));
+    assert_eq!(h.text("called"), "1");
+    h.click("far");
+    h.settle();
+    assert_eq!(at(&mut h), (41., 52.5));
+    assert_eq!(h.text("called"), "41");
+    h.click("wide");
+    h.settle();
+    assert_eq!(at(&mut h), (40., 48.));
+}
+
+#[test]
+fn arithmetic_on_a_map_takes_numbers() {
+    let code = r#"local offset = ui.state("offset", 0)
+        local _ = ui.map(offset, { from = { 0, 1 }, to = { 0, 1 } }) + "1"
+        return ui.column {}"#;
+    let error = match zgx_script::testing::TestApp::try_new(|runtime| {
+        zgx_script::ScriptHost::inline(runtime, "app", code)
+    }) {
+        Ok(_) => panic!("a map took a string"),
+        Err(error) => error,
+    };
+    assert!(error.contains("takes numbers, states"), "{error}");
+}

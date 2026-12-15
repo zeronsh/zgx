@@ -1,0 +1,4 @@
+---
+section: changed
+---
+- **On Windows, a character the text's families lack falls back to the family Chrome picks for its script** (zgx-text): Blink's Windows table (Tahoma for Thai, Sylfaen for Georgian, David then Segoe UI for Hebrew, Times New Roman for Greek, Nirmala UI for Devanagari), each family's face matched by DirectWrite at the text's weight and style. Where that family lacks the character, the first of Blink's wide-coverage families that has it is used (Tahoma first). Before, it took the first face of cosmic-text's lists that held it. Japanese, Korean, Chinese and Hindi text tries Chrome's standard font for its language first. Latin-language text doesn't try Chrome's Times New Roman, as on macOS, so a sans face's missing character doesn't draw in a serif. Hebrew and Arabic after a Latin font then draw in their script's family, not in Times New Roman as in Chrome.

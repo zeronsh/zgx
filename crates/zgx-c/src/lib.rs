@@ -896,6 +896,12 @@ thread_local! {
     /// Where a headless save dialog answers (`zgx_headless_save_into`).
     static SAVE_INTO: std::cell::RefCell<Option<std::path::PathBuf>> =
         const { std::cell::RefCell::new(None) };
+    /// The notifications clicked (`zgx_headless_click_notification`), by
+    /// tag, not yet told; and who waits to be.
+    static NOTIFICATION_CLICKS: std::cell::RefCell<(
+        std::collections::VecDeque<String>,
+        Option<std::task::Waker>,
+    )> = std::cell::RefCell::default();
 }
 
 /// A headless interface's platform: a clipboard (text, HTML, types of the
@@ -1016,6 +1022,18 @@ impl zgx::platform::Platform for StandIn {
             }
         })
     }
+    fn next_notification_click(&self) -> zgx::platform::Pending<Option<String>> {
+        // What a test clicked (`zgx_headless_click_notification`).
+        Box::pin(std::future::poll_fn(|cx| {
+            NOTIFICATION_CLICKS.with_borrow_mut(|(clicked, waiting)| match clicked.pop_front() {
+                Some(tag) => std::task::Poll::Ready(Some(tag)),
+                None => {
+                    *waiting = Some(cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+            })
+        }))
+    }
 }
 
 /// A headless interface `width` by `height` points.
@@ -1052,7 +1070,10 @@ impl Headless {
 }
 
 /// Moves the headless interface's time on by `ms` milliseconds, each timer
-/// due by then firing at its own time, in order, and lays out.
+/// due by then firing at its own time, in order, and each timed interaction
+/// (a scroll easing into view, a scroll view springing back, a key
+/// sequence) stepping when it asks to, as a window's host steps them; lays
+/// out.
 ///
 /// # Safety
 /// `headless` is live.
@@ -1071,14 +1092,27 @@ pub unsafe extern "C" fn zgx_headless_wait(headless: *mut Headless, ms: f64) {
     while clock.elapsed() < end {
         let to = match headless.frames.wants_frame() {
             true => (clock.elapsed() + interval).min(end),
-            // Nothing does: on to the next timer, which may start something.
-            false => clock
-                .next_deadline()
-                .map_or(end, |due| (due - clock.start()).max(clock.elapsed()))
-                .min(end),
+            // Nothing does: on to the next timer or timed interaction, which
+            // may start something.
+            false => [
+                clock.next_deadline(),
+                headless.ui.next_interaction_deadline(),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+            .map_or(end, |due| (due - clock.start()).max(clock.elapsed()))
+            .min(end),
         };
         clock.advance(to, || headless.settle());
         headless.settle();
+        if headless
+            .ui
+            .advance_interactions(clock.now())
+            .unwrap_or(false)
+        {
+            headless.settle();
+        }
         if headless.frames.wants_frame() {
             headless.frame += 1;
             headless.frames.deliver(zgx::frame::Frame {
@@ -1253,6 +1287,30 @@ pub unsafe extern "C" fn zgx_headless_save_into(_headless: *mut Headless, dir: p
     // SAFETY: the caller's.
     let dir = unsafe { text(dir.at, dir.len) }.filter(|d| !d.is_empty());
     SAVE_INTO.set(dir.map(std::path::PathBuf::from));
+}
+
+/// As if the person clicked the notification tagged `tag`: its click
+/// handler (`zgx_notification_clicked`) is called as the interface next
+/// runs its tasks.
+///
+/// # Safety
+/// `headless` is live; `tag` is live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_click_notification(
+    _headless: *mut Headless,
+    tag: platform::RawStr,
+) {
+    // SAFETY: the caller's.
+    let Some(tag) = (unsafe { text(tag.at, tag.len) }) else {
+        return;
+    };
+    let waiting = NOTIFICATION_CLICKS.with_borrow_mut(|(clicked, waiting)| {
+        clicked.push_back(tag.to_owned());
+        waiting.take()
+    });
+    if let Some(waiting) = waiting {
+        waiting.wake();
+    }
 }
 
 /// A download as a page starts one (for `zgx_web_download_save` or

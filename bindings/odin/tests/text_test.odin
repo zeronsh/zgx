@@ -162,7 +162,7 @@ messages_follow_their_locale_and_arguments :: proc(t: ^testing.T) {
 	testing.expect(t, os.make_directory(dir) == nil)
 	defer os.remove(dir)
 	files := [?][2]string {
-		{"en.json", `{"inbox": {"count": "{n, plural, one {# message} other {# messages}}"}, "hi": "Hello {name}"}`},
+		{"en.json", `{"inbox": {"count": "{n, plural, one {# message} other {# messages}}"}, "hi": "Hello {name}", "seen": "{v, select, true {Seen} other {Unseen}}"}`},
 		{"fr.json", `{"inbox": {"count": "{n, plural, one {# message} other {# messages}}"}, "hi": "Bonjour {name}"}`},
 		{"ar.json", `{"hi": "مرحبا {name}"}`},
 	}
@@ -180,13 +180,21 @@ messages_follow_their_locale_and_arguments :: proc(t: ^testing.T) {
 	name := ui.state("Ada")
 	count_msg := ui.t("inbox.count", {"n", count})
 	hi := ui.t("hi", {"name", name})
+	seen := ui.state(false)
 	ui.mount(h, ui.column({
 		ui.text({count_msg}),
 		ui.text({hi, "!"}),
 		ui.input({ui.placeholder_state(ui.t("hi", {"name", "you"}))}),
+		// Booleans as Luau's: the text "true" or "false", for selects.
+		ui.text({ui.t("seen", {"v", true}), "."}),
+		ui.text({ui.t("seen", {"v", seen}), "?"}),
 	}))
 	testing.expect(t, ui.has_text(h, "1 message"))
 	testing.expect(t, ui.has_text(h, "Hello Ada!"))
+	testing.expect(t, ui.has_text(h, "Seen."))
+	testing.expect(t, ui.has_text(h, "Unseen?"))
+	ui.set(seen, true)
+	testing.expect(t, ui.has_text(h, "Seen?"))
 	// Its arguments' states followed, its plural chosen again.
 	ui.set(count, 3)
 	testing.expect(t, ui.has_text(h, "3 messages"))

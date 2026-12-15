@@ -85,6 +85,7 @@ SMOKES = [
     ("drag-windows", "python3 scripts/drag_windows_smoke.py {bin} --output {out}", False),
     ("window-frames", "python3 scripts/window_frames_smoke.py {bin}/window_probe --output {out}", False),
     ("resize-sync", "python3 scripts/resize_sync_smoke.py {bin}/window_probe --output {out}", False),
+    ("scroll-feel", "python3 scripts/linux_scroll_feel.py --zgx {bin}/scroll_feel --check --output {out}", False),
     ("user-time", "python3 scripts/user_time_smoke.py {bin}/window_probe --output {out}", False),
     ("window-icon", "python3 scripts/window_icon_smoke.py {bin}/window_probe --output {out}", False),
     ("xdnd-source", "python3 scripts/xdnd_source_smoke.py {bin} --output {out}", False),

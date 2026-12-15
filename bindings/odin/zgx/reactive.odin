@@ -297,6 +297,30 @@ owned: [dynamic]Owned
 @(private, thread_local)
 builds: int
 
+// A thread's buffer or table, kept from call to call, given the heap to
+// grow in: the allocator of the call it first grew in (a test's, an
+// arena's) may be gone by a later call's.
+@(private)
+on_heap :: proc {
+	on_heap_array,
+	on_heap_map,
+}
+@(private)
+on_heap_array :: proc(a: ^[dynamic]$T) {
+	if a.allocator.procedure == nil {a.allocator = runtime.heap_allocator()}
+}
+@(private)
+on_heap_map :: proc(m: ^map[$K]$V) {
+	raw := (^runtime.Raw_Map)(m)
+	if raw.allocator.procedure == nil {raw.allocator = runtime.heap_allocator()}
+}
+// `a` emptied for a call to fill, on the heap (`on_heap`).
+@(private)
+scratch :: proc(a: ^[dynamic]$T) {
+	on_heap(a)
+	clear(a)
+}
+
 @(private)
 own :: proc(kind: Owned_Kind, handle: rawptr) {
 	if builds == 0 {
@@ -359,8 +383,10 @@ Ref :: distinct rawptr
 
 // A ref, for elements to hold with `ref(r)`; it lives until `release_ref`.
 make_ref :: proc() -> Ref {return Ref(zgx_ref_new(current_runtime))}
-// The element holds `r` while it is mounted.
-ref_prop :: proc(r: Ref) -> Prop {return {prop = EXTRA_REF, a = u64(uintptr(r))}}
+// The element holds `r` while it is mounted; `animated`: animations of
+// `r` move it too (`ui.animate(r, …)`), as one of an id or class does,
+// costing what a named element does.
+ref_prop :: proc(r: Ref, animated := false) -> Prop {return {prop = EXTRA_REF, a = u64(uintptr(r)), c = u64(animated)}}
 ref :: proc {
 	make_ref,
 	ref_prop,
@@ -385,8 +411,10 @@ bounds :: proc {
 	headless_bounds,
 	ref_bounds,
 }
-// Focuses the element (scrolled into view); whether it took focus.
-focus_ref :: proc(r: Ref) -> bool {return zgx_ref_focus(rawptr(r))}
+// Focuses the element, scrolled into view in the scroll views and lists
+// holding it (`scroll = false`: left where it is, the web's
+// `preventScroll`); whether it took focus.
+focus_ref :: proc(r: Ref, scroll := true) -> bool {return zgx_ref_focus(rawptr(r), scroll)}
 // `focus(r)` focuses an element; `focus({...})` styles it while focused.
 focus :: proc {
 	focus_style,
@@ -410,9 +438,11 @@ Row_Align :: enum u32 {
 	Nearest,
 }
 // Scrolls what holds the element until it shows, eased unless the system
-// reduces motion; whether anything holds it.
-scroll_into_view :: proc(r: Ref, block := Row_Align.Start, across := Row_Align.Nearest) -> bool {
-	return zgx_ref_scroll_into_view(rawptr(r), u32(block), u32(across))
+// reduces motion (`animate` says otherwise: false at once, true eased);
+// whether anything holds it.
+scroll_into_view :: proc(r: Ref, block := Row_Align.Start, across := Row_Align.Nearest, animate: Maybe(bool) = nil) -> bool {
+	eased, said := animate.?
+	return zgx_ref_scroll_into_view(rawptr(r), u32(block), u32(across), -1 if !said else (1 if eased else 0))
 }
 // Scrolls the element (a list) to row `index`; whether it is a list.
 scroll_to_row :: proc(r: Ref, index: int, align := Row_Align.Nearest) -> bool {
@@ -526,6 +556,8 @@ scroll_info :: proc(r: Ref) -> (info: Scroll_Info, ok: bool) {
 // An input's text measured as if laid out `width` points wide, whatever
 // its own size: its widest line, its width unwrapped, its height wrapped
 // and a line's, without borders or padding; `revision` its text's.
+// An editor's text measured at a width: always exact (laid out, not
+// estimated), as Luau's `exact` says.
 Text_Metrics :: struct {
 	width, unwrapped_width, wrapped_height, line_height: f32,
 	revision:                                           u64,
@@ -885,6 +917,7 @@ resource :: proc(load: proc(l: Load)) -> ^Resource {
 	loads_made += 1
 	r^ = {loading = state(true), status = state(int(Load_Status.Loading)), error = state("")}
 	r.id, r.load, r.trigger, r.owner = loads_made, load, state(0), r
+	on_heap(&loading_now)
 	loading_now[r.id] = &r.loads
 	r.effect = effect(load_again, r)
 	return r
@@ -973,6 +1006,7 @@ paged :: proc(load: proc(l: Page_Load, cursor: string)) -> ^Paged {
 	loads_made += 1
 	p^ = {items = items_of(), loading = state(true), status = state(int(Load_Status.Loading)), done = state(false), error = state(""), pages = load}
 	p.id, p.trigger, p.owner = loads_made, state(0), p
+	on_heap(&loading_now)
 	loading_now[p.id] = &p.loads
 	p.effect = effect(first_page, p)
 	return p
@@ -1072,7 +1106,8 @@ writes_made: u64
 @(private)
 write_out :: proc(state: rawptr, before: Write_Before) -> Optimistic {
 	writes_made += 1
-	if state not_in writes_out {writes_out[state] = {}}
+	on_heap(&writes_out)
+	if state not_in writes_out {writes_out[state] = make([dynamic]Written, runtime.heap_allocator())}
 	append(&writes_out[state], Written{writes_made, before})
 	return {state, writes_made}
 }

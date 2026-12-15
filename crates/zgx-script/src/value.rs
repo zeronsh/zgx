@@ -1692,7 +1692,7 @@ thread_local! {
 /// A Luau string's text, invalid UTF-8 replaced (as `to_string_lossy`), in
 /// one allocation: valid text (nearly every string) is copied once, not
 /// scanned for invalid sequences into a `String` and copied again.
-fn str_of(bytes: &[u8]) -> Str {
+pub(crate) fn str_of(bytes: &[u8]) -> Str {
     match std::str::from_utf8(bytes) {
         Ok(text) => Str::from(text),
         Err(_) => String::from_utf8_lossy(bytes).into(),
@@ -1973,20 +1973,18 @@ fn count_items(n: usize) {
 /// only the rows that are new.
 const CACHED_FROM: usize = 16;
 fn large(value: &Value) -> bool {
-    // Counts down from CACHED_FROM, stopping as soon as it gets there.
+    // Counts down from CACHED_FROM, stopping as soon as it gets there. A
+    // row's fields are mostly numbers and strings: counted, not walked into.
     fn count(value: &Value, left: &mut usize) -> bool {
-        let children: &mut dyn Iterator<Item = &Value> = match value {
-            Value::List(items) => &mut items.iter(),
-            Value::Map(fields) => &mut fields.iter().map(|Field(_, v)| v),
-            _ => return false,
-        };
-        for child in children {
+        fn child(value: &Value, left: &mut usize) -> bool {
             *left -= 1;
-            if *left == 0 || count(child, left) {
-                return true;
-            }
+            *left == 0 || (matches!(value, Value::List(_) | Value::Map(_)) && count(value, left))
         }
-        false
+        match value {
+            Value::List(items) => items.iter().any(|item| child(item, left)),
+            Value::Map(fields) => fields.iter().any(|Field(_, v)| child(v, left)),
+            _ => false,
+        }
     }
     matches!(value, Value::List(_) | Value::Map(_)) && count(value, &mut CACHED_FROM.clone())
 }
@@ -3658,8 +3656,14 @@ const OFF_THE_CLOCK_FROM: usize = 256;
 /// transcript took more than the 50 ms a call has, so the script's next
 /// instruction, whatever it was, stopped with its budget spent.
 fn read(value: Value, lua: &Lua) -> mlua::Result<mlua::Value> {
-    if let Value::Text(text) = &value {
-        return script_string(lua, text).map(mlua::Value::String);
+    // A number, a boolean or nil (most states a function reads) as it is,
+    // not through the conversions a table takes.
+    match value {
+        Value::Num(n) => return Ok(mlua::Value::Number(n)),
+        Value::Bool(b) => return Ok(mlua::Value::Boolean(b)),
+        Value::Nil => return Ok(mlua::Value::Nil),
+        Value::Text(ref text) => return script_string(lua, text).map(mlua::Value::String),
+        _ => {}
     }
     if value.list().len() < OFF_THE_CLOCK_FROM {
         return value.into_lua(lua);
@@ -4301,6 +4305,33 @@ mod tests {
             .set_path(&[key("tabs"), PathKey::Index(2), key("title")], "b".into())
             .unwrap();
         assert_eq!(ptr(&same), ptr(&doc));
+    }
+
+    /// A value is large from `CACHED_FROM` items and fields, counted all the
+    /// way down: a row of plain fields, a list of rows, rows within rows.
+    #[test]
+    fn large_counts_every_item_and_field_down() {
+        let row = |n: usize| {
+            let fields: Vec<(String, Value)> = (0..n)
+                .map(|i| (format!("f{i}"), Value::from(i as f64)))
+                .collect();
+            Value::record(fields.iter().map(|(k, v)| (k.as_str(), v.clone())))
+        };
+        let list = |items: Vec<Value>| Value::List(items.into());
+        assert!(!large(&Value::from(1.)) && !large(&Value::from("text")));
+        assert!(!large(&row(CACHED_FROM - 1)));
+        assert!(large(&row(CACHED_FROM)));
+        assert!(!large(&list(vec![Value::Nil; CACHED_FROM - 1])));
+        assert!(large(&list(vec![Value::Nil; CACHED_FROM])));
+        // Three rows of four fields: 3 + 12 = 15, then one more item.
+        assert!(!large(&list(vec![row(4), row(4), row(4)])));
+        assert!(large(&list(vec![row(4), row(4), row(4), Value::Nil])));
+        // Nested: a row holding a row and a list.
+        let nested = map(&[("a", row(6)), ("b", list(vec![row(3), Value::Nil]))]);
+        // 2 + 6 + 2 + 3 = 13.
+        assert!(!large(&nested));
+        assert!(large(&map(&[("a", nested.clone()), ("b", row(2))])));
+        assert!(!large(&map(&[("a", nested), ("b", Value::Nil)])));
     }
 
     #[test]

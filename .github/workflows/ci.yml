@@ -1840,6 +1840,19 @@ jobs:
           python scripts/windows_capture_probe.py target/debug/examples/atspi_text.exe --output "$env:RUNNER_TEMP\capture-auto" --check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/windows_capture_probe.py target/debug/examples/atspi_text.exe --output "$env:RUNNER_TEMP\capture-gpu" --renderer gpu --check
+      # A mouse wheel's notches turned by SendInput scroll as WinUI 3's
+      # ScrollViewer does (scripts/windows_scroll_feel.py, measured against
+      # it): 5% of the view a line, eased out over about 250 ms. Optimized,
+      # as its frames are counted, without LTO, which only costs link time.
+      - name: Wheel scrolls as WinUI's
+        timeout-minutes: 20
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: |
+          cargo build --release -p zgx-desktop --example scroll_feel --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/windows_scroll_feel.py --zgx target/release/examples/scroll_feel.exe --check
       # zgx-script's unit tests (its file events wait on Windows' own
       # notifications) and its bundled script paths (caught a Windows
       # separator bug), in one run.
@@ -1853,8 +1866,10 @@ jobs:
       # standalone binaries since each builds a winit EventLoop.
       - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test opaque_swap_chain --test proxy_wake --test early_context --locked
       # Windows platform UI shapes (WinUI menus, focus visual, scrollbars, RTL)
-      # in a single Cargo invocation.
-      - run: "cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test overlays --test input --test lists --test layout --locked -- composition_menu::a_menu_takes_its_platforms_shape focus_visible:: overlay_scrollbars:: composition_menu::a_chosen_item_flashes_first_where_menus_do composition_menu_scroll:: composition_scrollbar:: rtl_scroll::"
+      # and what UI Automation reads of a composition (in the text through
+      # the Text Services Framework, not through IMM32), in a single Cargo
+      # invocation.
+      - run: "cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test overlays --test input --test lists --test layout --test editor --locked -- composition_menu::a_menu_takes_its_platforms_shape focus_visible:: overlay_scrollbars:: composition_menu::a_chosen_item_flashes_first_where_menus_do composition_menu_scroll:: composition_scrollbar:: rtl_scroll:: editor_accessible_selection::"
       # Paths as Windows writes them: upload, test CLI, reference docs.
       - run: "cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test state --test tooling --locked -- upload:: test_cli:: reference_docs::"
       # `zgx test` leaves nothing in the temp directory, and Ctrl-Break cleans up.
@@ -1883,28 +1898,29 @@ jobs:
             $t::powershell_runs_completes_and_recalls $t::cmd_runs_commands $t::git_bash_runs_and_pages \
             2>&1 | tee programs.txt
           grep -q "test result: ok. 3 passed" programs.txt
-      - run: cargo test -p winit --lib --locked -- occlusion_area hwnd_dpi_keeps_no_gdi_handles a_deadline_already_armed_isnt_armed_again a_wheel_with_shift_down_has_shift_without_focus a_contrast_theme_is_dark_by_its_window_colour
+      - run: cargo test -p winit --lib --locked -- occlusion_area hwnd_dpi_keeps_no_gdi_handles a_deadline_already_armed_isnt_armed_again a_wheel_and_a_press_are_read_from_their_messages a_contrast_theme_is_dark_by_its_window_colour
       # A contrast theme switched on while running: the runner's user's
       # setting, changed and put back, alone.
       - run: cargo test -p winit --lib --locked -- --ignored --exact platform_impl::windows::dark_mode::tests::a_contrast_theme_switched_on_is_dark_by_its_window
       # The vendored accesskit_windows' tests of zgx's patches (UIA's
-      # HeadingLevel, a grid cell named by its text for Narrator, FindText,
-      # a font size in points;
+      # HeadingLevel and Level, a grid cell named by its text for Narrator,
+      # FindText, a font size in points, a password's value refused;
       # vendor/accesskit_windows/ZGX_PATCH.md), alone: its other tests move
       # the foreground window. Built in the workspace's target, which shares
       # what it can of the build above.
-      - run: cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --target-dir target --locked -- heading cell_name find_text font_size
+      - run: cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --target-dir target --locked -- heading cell_name find_text font_size password
       # Direct3D 12 on WARP (no GPU on the runner): standalone process-isolated
       # binaries with empty shader cache so every shader compiles fresh, then
       # filtered area-binary tests (text_scripts, editor_selection, patched_wgpu_hal,
       # borders, transforms, rounded_clip, adapter, every_shader, box_model,
       # popup_backdrop, layer_shader, colour_layers, color_glyphs, dx12_fill, fxc_child,
-      # and DirectWrite's glyphs and Chrome's contrast: direct_write_glyphs, low_density_text).
+      # DirectWrite's glyphs and Chrome's contrast: direct_write_glyphs, low_density_text,
+      # and backdrop filters batched drawing as each does alone: blur_batch_exact).
       - run: cargo test -p zgx-gpu --test shader_cache --test canvas --test app_shaders_d3d12 --test renderers_on_threads --test warp_handover --test shared_device_loss --test shared_device_rest --test native_views --locked
         env:
           LOCALAPPDATA: ${{ runner.temp }}\zgx-cold
           ZGX_EXPECT_COLD_CACHE: "1"
-      - run: "cargo test -p zgx-gpu --lib --test rendering --test layers --test text --test platform --locked -- borders:: transforms:: rounded_clip:: adapter:: every_shader:: box_model:: popup_backdrop:: layer_shader:: colour_layers:: color_glyphs:: text_scripts:: editor_selection:: direct_write_glyphs:: low_density_text:: patched_wgpu_hal:: dx12_fill fxc_child"
+      - run: "cargo test -p zgx-gpu --lib --test rendering --test layers --test text --test platform --locked -- borders:: transforms:: rounded_clip:: adapter:: every_shader:: box_model:: popup_backdrop:: layer_shader:: colour_layers:: color_glyphs:: text_scripts:: editor_selection:: direct_write_glyphs:: low_density_text:: patched_wgpu_hal:: blur_batch_exact:: dx12_fill fxc_child"
         env:
           LOCALAPPDATA: ${{ runner.temp }}\zgx-cold
           ZGX_EXPECT_COLD_CACHE: "1"

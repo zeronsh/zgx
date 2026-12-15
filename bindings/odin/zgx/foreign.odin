@@ -270,6 +270,7 @@ foreign lib {
 	zgx_headless_paste :: proc(headless: Raw_Headless) -> bool ---
 	zgx_headless_copy :: proc(headless: Raw_Headless, text: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_headless_save_into :: proc(headless: Raw_Headless, dir: Raw_Str) ---
+	zgx_headless_click_notification :: proc(headless: Raw_Headless, tag: Raw_Str) ---
 	zgx_headless_download :: proc(f: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_headless_sockets :: proc(headless: Raw_Headless, echo: bool) ---
 	zgx_headless_key :: proc(headless: Raw_Headless, name: [^]u8, len: uint, held: u32) -> bool ---
@@ -314,10 +315,10 @@ foreign lib {
 	zgx_ref_count :: proc(ref: rawptr) -> u32 ---
 	zgx_ref_bounds :: proc(ref: rawptr, out: ^[4]f32) -> bool ---
 	zgx_ref_hold_out :: proc(ref: rawptr) -> bool ---
-	zgx_ref_focus :: proc(ref: rawptr) -> bool ---
+	zgx_ref_focus :: proc(ref: rawptr, scroll: bool) -> bool ---
 	zgx_ref_blur :: proc(ref: rawptr) ---
 	zgx_ref_select_all :: proc(ref: rawptr) -> bool ---
-	zgx_ref_scroll_into_view :: proc(ref: rawptr, block: u32, across: u32) -> bool ---
+	zgx_ref_scroll_into_view :: proc(ref: rawptr, block: u32, across: u32, animate: i32) -> bool ---
 	zgx_ref_scroll_to_row :: proc(ref: rawptr, index: u64, align: u32) -> bool ---
 	zgx_ref_lock_pointer :: proc(ref: rawptr) -> bool ---
 	zgx_ref_unlock_pointer :: proc(ref: rawptr) ---
@@ -390,6 +391,7 @@ foreign lib {
 	zgx_open_url :: proc(at: [^]u8, len: uint) -> bool ---
 	zgx_badge :: proc(at: [^]u8, len: uint) -> bool ---
 	zgx_notify :: proc(title: [^]u8, title_len: uint, body: [^]u8, body_len: uint, tag: [^]u8, tag_len: uint, done: Raw_Notified, data, user: rawptr) ---
+	zgx_notification_clicked :: proc(tag: [^]u8, tag_len: uint, f: Raw_Callback, data, user: rawptr) ---
 	zgx_open_files :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
@@ -480,6 +482,7 @@ foreign lib {
 	zgx_term_terminal :: proc(term: rawptr) -> rawptr ---
 	zgx_term_id :: proc(term: rawptr) -> u64 ---
 	zgx_term_on_event :: proc(term: rawptr, f: proc "c" (data, user: rawptr, e: ^Raw_Term_Event), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_term_tell :: proc(term: rawptr, e: ^Raw_Term_Event) ---
 	zgx_term_on_clipboard_read :: proc(term: rawptr, f: proc "c" (data, user: rawptr, request: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
 	zgx_term_clipboard_answer :: proc(request: rawptr, allow: bool) ---
 	zgx_term_text :: proc(term: rawptr, which: u32, f: Raw_Text_Fn, data, user: rawptr) ---
@@ -498,6 +501,7 @@ foreign lib {
 	zgx_web_view :: proc(web: rawptr) -> rawptr ---
 	zgx_web_id :: proc(web: rawptr) -> u64 ---
 	zgx_web_on_event :: proc(web: rawptr, f: proc "c" (data, user: rawptr, e: ^Raw_Web_Event), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_tell :: proc(web: rawptr, e: ^Raw_Web_Event) ---
 	zgx_web_text :: proc(web: rawptr, which: u32, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_web_num :: proc(web: rawptr, which: u32) -> f64 ---
 	zgx_web_pointer :: proc(web: rawptr, out: ^[2]f32) -> bool ---
@@ -614,8 +618,11 @@ foreign lib {
 	zgx_anime_table_free :: proc(table: rawptr) ---
 	zgx_anime_put :: proc(table: rawptr, key: [^]u8, key_len: uint, value: ^Raw_Anime_Value) ---
 	zgx_anime_ready :: proc() -> bool ---
+	zgx_eased :: proc(tag: u8, state: rawptr, spec: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_animate :: proc(targets: [^]u8, len: uint, params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_anime_set :: proc(targets: [^]u8, len: uint, props: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_animate_states :: proc(states: [^]Raw_Anime_State, count: uint, fields: bool, params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_anime_set_states :: proc(states: [^]Raw_Anime_State, count: uint, fields: bool, props: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_animation_do :: proc(animation: rawptr, op: u32, arg: f64) -> f64 ---
 	zgx_animation_then :: proc(animation: rawptr, f: Raw_Anime_Clip_Fn, data, user: rawptr) ---
 	zgx_animation_release :: proc(animation: rawptr) ---
@@ -632,6 +639,7 @@ foreign lib {
 	zgx_anime_timeline :: proc(params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_anime_timer :: proc(params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_timeline_add :: proc(timeline: rawptr, targets: [^]u8, len: uint, params: rawptr, at: ^Raw_Anime_Value, set: bool, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_timeline_add_states :: proc(timeline: rawptr, states: [^]Raw_Anime_State, count: uint, fields: bool, params: rawptr, at: ^Raw_Anime_Value, set: bool, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_timeline_call :: proc(timeline: rawptr, f: Raw_Anime_Clip_Fn, data, user: rawptr, at: ^Raw_Anime_Value) -> bool ---
 	zgx_timeline_label :: proc(timeline: rawptr, name: [^]u8, len: uint, at: ^Raw_Anime_Value) -> bool ---
 	zgx_timeline_sync :: proc(timeline, animation: rawptr, at: ^Raw_Anime_Value) -> bool ---

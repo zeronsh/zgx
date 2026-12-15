@@ -1095,6 +1095,43 @@ fn mail() -> Scene {
     )
 }
 
+/// Clamped and ellipsized text sized by its content, as CSS sizes it: a
+/// clamp cuts lines, never width, and an ellipsis changes no size at all (a
+/// line that doesn't wrap is as wide in no room as uncut). (A clamp's lines
+/// in a box narrower than a word break inside it, as zgx's wrapped text's
+/// do, where CSS's run out of the box: not a clamp's, so not here.)
+fn clamp_sizes() -> Scene {
+    const TITLE: &str = "Deep learning and its attention mechanisms";
+    let title = || t(TITLE, 13., 400, 18., INK);
+    // Too narrow for its line: a line that doesn't wrap is as wide as it
+    // is uncut, its ellipsis drawn but not measured.
+    let narrow = |el: El| col().w(40.).start().child(el).done();
+    let root = col()
+        .p(8., 10.)
+        .gap(10.)
+        .start()
+        .child(narrow(title().truncate().id("truncate_narrow").done()))
+        .child(
+            row()
+                .w(0.)
+                .child(title().clamp(2).id("clamp2_zero_row").done())
+                .done(),
+        )
+        .child(
+            col()
+                .w(380.)
+                .start()
+                .child(
+                    t("A short title", 13., 400, 18., INK)
+                        .clamp(2)
+                        .id("clamp2_fits")
+                        .done(),
+                )
+                .done(),
+        );
+    screen("app_clamp_sizes", (420., 260.), PAPER, root)
+}
+
 /// An issue tracker: tabs with counts, a list scrolled two rows down under
 /// its sticky header row, each row a title cut to fit, an owner's avatar, a
 /// progress bar and a status badge; over it an open menu and, at the
@@ -1293,5 +1330,13 @@ fn tracker() -> Scene {
 const TRACKER_SCROLLED: &str = "document.fonts.ready.then(() => { const e = document.getElementById('trk.list'); if (e) e.scrollTop = 72; });";
 
 pub(super) fn scenes() -> Vec<Scene> {
-    vec![chat(), settings(), dashboard(), editor(), mail(), tracker()]
+    vec![
+        chat(),
+        settings(),
+        dashboard(),
+        editor(),
+        mail(),
+        clamp_sizes(),
+        tracker(),
+    ]
 }

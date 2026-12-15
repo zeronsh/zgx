@@ -229,13 +229,13 @@ fn a_windows_scrollbars_arrow_buttons_step_it() {
     assert_eq!(ui.next_interaction_deadline(), None, "nothing scheduled");
 }
 
-/// Windows' scrollbar where scrollbars always show, as Chrome draws its
-/// classic Fluent one: a 15 track, a round thumb 9 across centred in it,
-/// below an arrow button 18 long, the view's share of the track between
-/// the buttons.
-#[cfg(windows)]
+/// Windows' and Linux's scrollbar where scrollbars always show, as Chrome
+/// draws its classic Fluent one: a 15 track, a round thumb 9 across centred
+/// in it, below an arrow button 18 long, the view's share of the track
+/// between the buttons.
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
-fn a_windows_classic_scrollbar_has_chromes_fluent_parts() {
+fn a_classic_scrollbar_has_chromes_fluent_parts() {
     let mut ui = Ui::new(300., 200.);
     mount(&mut ui);
     let bounds = ui.scene.borrow().bounds(bar(&ui));
@@ -246,6 +246,25 @@ fn a_windows_classic_scrollbar_has_chromes_fluent_parts() {
     let scene = ui.scene.borrow();
     let at = scene.bounds(*scene.children(bar(&ui)).last().unwrap());
     assert_eq!((at.x - bounds.x, at.y - bounds.y), (3., 18.));
+}
+
+/// macOS's scrollbar where scrollbars always show, as Chrome draws its
+/// legacy one: a 15 track with no buttons, a round thumb 8 across, 4 from
+/// the track's inner border (its 1 and 3 more) and 3 from the outer, the
+/// view's share of the track drawn 3 in from either end.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_macos_classic_scrollbar_has_chromes_legacy_parts() {
+    let mut ui = Ui::new(300., 200.);
+    mount(&mut ui);
+    let bounds = ui.scene.borrow().bounds(bar(&ui));
+    assert_eq!((bounds.width, bounds.height), (15., 100.));
+    // 100 of 400 of the 100: 25, less 3 at either end.
+    let (width, height, alpha) = thumb(&ui);
+    assert_eq!((width, height, alpha), (8., 19., 255));
+    let scene = ui.scene.borrow();
+    let at = scene.bounds(*scene.children(bar(&ui)).last().unwrap());
+    assert_eq!((at.x - bounds.x, at.y - bounds.y), (4., 3.));
 }
 
 /// Windows' arrow buttons held where scrollbars always show (Chrome's
