@@ -257,6 +257,27 @@ pub(super) fn scenes() -> Vec<Scene> {
     vec![
         weights("text_weights_geist", geist),
         weights("text_weights_system", system),
+        // The system font's true italic at every weight: its bold ones
+        // (600 up) have its bold instance's strokes, as Chrome's do.
+        scene(
+            "text_italic_weights_system",
+            "text",
+            (420., 214.),
+            PAPER,
+            WEIGHTS
+                .iter()
+                .enumerate()
+                .map(|(k, &weight)| {
+                    plain(
+                        10.,
+                        8. + 22. * k as f32,
+                        400.,
+                        &format!("Weight {weight}: Sphinx of black quartz, judge my vow"),
+                        system(15., weight).italic(),
+                    )
+                })
+                .collect(),
+        ),
         sizes("text_sizes_geist", geist),
         sizes("text_sizes_system", system),
         display("text_display_geist", geist),
