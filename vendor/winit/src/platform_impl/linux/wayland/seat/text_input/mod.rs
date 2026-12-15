@@ -128,20 +128,16 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                     None => return,
                 };
 
-                // zgx patch: a `done` that commits, deletes or changes the
-                // preedit's text is answered at once with the state it
-                // leaves, as GTK answers it, if it answers the last state
-                // committed: an older one's answer would move the serial past
-                // updates in flight.
-                let preedit = text_input_data
-                    .pending_preedit
-                    .as_ref()
-                    .map(|preedit| preedit.text.clone())
-                    .unwrap_or_default();
+                // zgx patch: a `done` that commits or deletes is answered at
+                // once with the state it leaves, as GTK answers it, if it
+                // answers the last state committed: an older one's answer
+                // would move the serial past updates in flight. One that only
+                // changes the preedit is not (GTK answers it too): the text
+                // is as it was, and the answer moves the serial past the
+                // input method's next preedits, sent as it types on, which
+                // wlroots then drops (`im_commit`).
                 let changed = text_input_data.pending_commit.is_some()
-                    || text_input_data.pending_delete.is_some()
-                    || preedit != text_input_data.preedit_text;
-                text_input_data.preedit_text = preedit;
+                    || text_input_data.pending_delete.is_some();
                 if changed && serial == data.commits.load(Ordering::Relaxed) {
                     if let Some(window) = windows.get(&window_id) {
                         window.lock().unwrap().answer_ime_done(
@@ -256,9 +252,6 @@ pub struct TextInputDataInner {
 
     /// zgx patch: the bytes to delete before and after the caret on `done`.
     pending_delete: Option<(usize, usize)>,
-
-    /// zgx patch: the preedit's text as the last `done` left it.
-    preedit_text: String,
 }
 
 /// The state of the preedit.

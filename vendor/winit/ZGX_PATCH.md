@@ -398,7 +398,11 @@ purpose, the text. GTK (`gtkimcontextwayland.c`, `notify_im_change`)
 commits all of it each time, and answers each `done` that commits, deletes
 or changes its preedit's text with the state that leaves, if that `done`
 answers its last commit (a `done` answering an older one would have its
-answer move the serial past the input method's updates in flight).
+answer move the serial past the input method's updates in flight). zgx
+answers those that commit or delete: a preedit leaves the text as it was,
+and its answer moves the serial past the preedits the input method sends
+as the user types on, which wlroots drops (`im_commit`; Fcitx5 typing
+"nihao" in `wayland_ime_smoke.py --burst` showed "n").
 `scripts/linux_ime_survey.py` records it under Fcitx5 for GtkEntry and
 GtkTextView. Each commit now carries the text around the caret and why it
 last changed, the content type and the caret's area (`send_ime_state`,
