@@ -1022,8 +1022,12 @@ impl Scene {
                     // Mapped from the same styles: the leaf's style as it is.
                     if *last != stamp {
                         *last = stamp;
-                        cache.absolute_content |= self.content_height_absolute(*child);
                         let mapped = map(self);
+                        // Read from the style just mapped: most children
+                        // are in flow, and pay no look-up for it.
+                        if mapped.position == t::Position::Absolute {
+                            cache.absolute_content |= self.content_height_absolute(*child);
+                        }
                         if cache.tree.style(key).expect("retained style") != &mapped {
                             cache
                                 .tree
@@ -1039,10 +1043,13 @@ impl Scene {
                     }
                     key
                 } else {
-                    cache.absolute_content |= self.content_height_absolute(*child);
+                    let mapped = map(self);
+                    if mapped.position == t::Position::Absolute {
+                        cache.absolute_content |= self.content_height_absolute(*child);
+                    }
                     let key = cache
                         .tree
-                        .new_leaf_with_context(map(self), *child)
+                        .new_leaf_with_context(mapped, *child)
                         .expect("retained leaf");
                     cache.nodes.insert(*child, (key, stamp));
                     key
@@ -1391,6 +1398,7 @@ impl Scene {
     /// Whether `id` is placed absolutely with the height of what it holds:
     /// none of its own, from an aspect ratio, or between a top and a bottom
     /// inset (`place_absolute_content`).
+    #[cold]
     #[inline(never)]
     fn content_height_absolute(&self, id: NodeId) -> bool {
         let style = &self.node(id).style;
