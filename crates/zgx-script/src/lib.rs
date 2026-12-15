@@ -43,6 +43,10 @@ mod registry;
 mod script_only;
 #[doc(hidden)]
 pub use composition::{ComposeError, Composition, Owner, Ranked, StyleValue};
+/// Whether a list's rows build their plainest elements without nodes
+/// (`true`; tests compare the two).
+#[doc(hidden)]
+pub use direct::set_enabled as set_direct_rows;
 pub use gc_paths::{GcFound, GcHolder, GcQuery};
 #[doc(hidden)]
 mod anim;
@@ -61,6 +65,7 @@ mod controls;
 mod counted;
 mod data;
 mod design;
+mod direct;
 pub mod driver;
 mod element;
 mod elements_report;

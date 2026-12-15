@@ -106,6 +106,8 @@ pub use ffi::{self, lua_CFunction, lua_State};
 #[doc(hidden)]
 pub use inventory as __inventory;
 
+#[doc(hidden)]
+pub use crate::conversion::UserDataOrLight;
 #[doc(inline)]
 pub use crate::error::{Error, Result};
 pub use crate::error::{ErrorContext, ExternalError, ExternalResult};
