@@ -690,6 +690,22 @@ impl<'a> AtomEvent<'a> {
             .map_or(self.text.len(), |(at, _)| at)
     }
 }
+/// What a long text's lines in view were placed with (`CodeHint::lines_placed`).
+#[derive(PartialEq)]
+struct LinesPlaced {
+    layout: Rc<crate::editor_lines::LinesLayout>,
+    spans: u64,
+    color: Color,
+    size: f32,
+    font: FontStyle,
+    wrap: (Option<f32>, bool),
+}
+impl PartialEq for crate::editor_lines::LinesLayout {
+    /// The same layout, not an equal one.
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
 #[derive(Default)]
 struct CodeHint {
     /// Ranges of the text marked with a colour behind them (a search's
@@ -709,6 +725,9 @@ struct CodeHint {
     lines: RefCell<Option<Rc<crate::editor_lines::LineCache>>>,
     line_layer: Cell<Option<NodeId>>,
     line_nodes: RefCell<Vec<(usize, NodeId)>>,
+    /// What the lines in `line_nodes` were last placed with: while it
+    /// holds, a line kept in view (a scroll) shows as it did.
+    lines_placed: RefCell<Option<Box<LinesPlaced>>>,
     /// Shapes beside the lines in view (`EditorHandle::set_line_marks`):
     /// layers under and over the lines' (`LineMark::over_text`), and their
     /// nodes. Made when the first mark shows.
@@ -8640,6 +8659,7 @@ impl Ui {
                     // Lines with room of their own (`set_line_insets`), out
                     // of line: a text area without places its lines as ever.
                     if lines.has_insets() {
+                        *code.lines_placed.borrow_mut() = None;
                         place_lines_in_room(
                             &mut s,
                             lines,
@@ -8652,6 +8672,24 @@ impl Ui {
                             (wrap_width, draw_wrap.get()),
                         );
                     } else {
+                        // Lines kept in view, placed with all as it is now,
+                        // show as they did: a scroll places those it shows
+                        // anew alone.
+                        let placed = LinesPlaced {
+                            layout: lines.clone(),
+                            spans: draw_hint.line_cache().spans_generation(),
+                            color,
+                            size,
+                            font: font.clone(),
+                            wrap: (wrap_width, draw_wrap.get()),
+                        };
+                        let mut last = code.lines_placed.borrow_mut();
+                        let kept = match lines.fixed_rows() && last.as_deref() == Some(&placed) {
+                            true => pool.len(),
+                            false => 0,
+                        };
+                        *last = Some(Box::new(placed));
+                        drop(last);
                         for i in shown_lines.clone() {
                             if pool.iter().any(|(line, _)| *line == i) {
                                 continue;
@@ -8669,7 +8707,7 @@ impl Ui {
                             });
                             pool.push((i, id));
                         }
-                        for (i, id) in pool.iter() {
+                        for (i, id) in &pool[kept..] {
                             let line = lines.line_text(*i);
                             let cache = draw_hint.line_cache();
                             let colored = cache.spans(lines, *i).and_then(|spans| {

@@ -175,3 +175,36 @@ fn a_page_jump_repaints_the_view_whole_and_its_lines_show_where_their_text_is() 
         assert!((place.y - expected).abs() < 0.01, "line {n} at {}", place.y);
     }
 }
+
+/// Lines kept in view as it scrolls show as they did, until what they
+/// show with changes: a highlighter given after a scroll colours those
+/// kept as well as those coming into view.
+#[test]
+fn a_highlighter_given_after_a_scroll_colours_the_lines_kept_in_view() {
+    let (mut ui, editor, at) = long_editor();
+    for _ in 0..2 {
+        wheel(&mut ui, at, 12.);
+        ui.scene.borrow_mut().flush();
+    }
+    let red = zgx::scene::Color(255, 0, 0, 255);
+    editor.set_highlighter(Some(std::rc::Rc::new(move |line: &str, _| {
+        (vec![(0..line.len().min(4), red)], 0)
+    })));
+    ui.prepare_frame();
+    ui.scene.borrow_mut().flush();
+    wheel(&mut ui, at, 12.);
+    ui.scene.borrow_mut().flush();
+    let scene = ui.scene.borrow();
+    let (mut plain, mut colored) = (0, 0);
+    let mut pending = vec![editor.node];
+    while let Some(id) = pending.pop() {
+        match scene.kind(id) {
+            NodeKind::Text { text, .. } if text.starts_with("line ") => plain += 1,
+            NodeKind::RichText { .. } => colored += 1,
+            _ => {}
+        }
+        pending.extend(scene.children(id).iter().copied());
+    }
+    assert!(colored > 10, "{colored} lines coloured");
+    assert_eq!(plain, 0, "{plain} lines kept in view show uncoloured");
+}
