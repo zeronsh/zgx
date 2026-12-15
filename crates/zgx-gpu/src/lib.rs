@@ -2320,6 +2320,37 @@ fn shadow_hole_radius(own: [f32; 4], corners: [f32; 4]) -> f32 {
         .filter(|(_, shadow)| *shadow <= 0.)
         .fold(0., |most, (own, _)| most.max(*own))
 }
+/// A text's clip where some text paints past its box (`texts_past_box`):
+/// its box reaching as far below and above as its underlines and overlines
+/// can draw (`Scene::line_reach`), as CSS's draw past it, then where its
+/// shadows
+/// paint (`shadowed`). Out of line: most scenes have neither.
+#[cold]
+#[inline(never)]
+fn past_box(
+    scene: &Scene,
+    item: &zgx::scene::PaintItem,
+    clip: Rect,
+    own: Rect,
+    own_clip: &mut Option<Rect>,
+) -> Rect {
+    let reach = scene.line_reach(item.id);
+    let own = match reach > 0. {
+        true => {
+            let reaching = Rect {
+                y: item.bounds.y - reach,
+                height: item.bounds.height + 2. * reach,
+                ..item.bounds
+            };
+            clip.intersection(reaching).unwrap_or_default()
+        }
+        false => own,
+    };
+    match scene.has_text_shadows() {
+        true => shadowed(scene, item.id, item.bounds, clip, own, own_clip),
+        false => own,
+    }
+}
 /// A shadowed text's clip: `clip` (its ancestors') over its box and where
 /// its shadows paint, each its box moved by the shadow's offset and grown by
 /// three sigmas (as the scene counts their damage). Its own clip, `own`,
@@ -7253,6 +7284,7 @@ macro_rules! text_arm {
                     $this.line_quads(
                         decoration,
                         shaped.rich.as_deref(),
+                        shaped.phase,
                         &mut shaped.quads,
                         &mut $stats,
                     )?;
@@ -12769,9 +12801,18 @@ impl GpuRenderer {
                 Some(color),
                 item.font,
             );
-            let underlines = item.font.underline.map_or_else(Vec::new, |line| {
+            let mut underlines = item.font.underline.map_or_else(Vec::new, |line| {
                 text::plain_underlines(laid.runs(Some(bounds.height)), font_size, line, self.scale)
             });
+            if !underlines.is_empty() {
+                text::skip_ink(
+                    &mut underlines,
+                    laid.runs(Some(bounds.height)),
+                    None,
+                    (&mut fonts, &mut self.swash),
+                    self.scale,
+                );
+            }
             Err((glyphs, underlines, Some(laid.key()), None))
         } else if let Some(rich) = prepared {
             let mut cache = self.text_cache.borrow_mut();
@@ -12788,13 +12829,22 @@ impl GpuRenderer {
                 Some(color),
                 item.font,
             );
-            let decorations = text::rich_decorations_in(
+            let mut decorations = text::rich_decorations_in(
                 laid.runs(Some(bounds.height)),
                 &starts,
                 rich,
                 &mut fonts,
                 self.scale,
             );
+            if !decorations.is_empty() {
+                text::skip_ink(
+                    &mut decorations,
+                    laid.runs(Some(bounds.height)),
+                    Some(rich),
+                    (&mut fonts, &mut self.swash),
+                    self.scale,
+                );
+            }
             Err((glyphs, decorations, Some(laid.key()), None))
         } else if let Some(rich) = rich {
             Ok(text::rich_buffer(
@@ -12825,28 +12875,40 @@ impl GpuRenderer {
         };
         let (glyphs, decorations, prepared, epoch) = match b {
             Err(made) => made,
-            Ok(b) => (
-                glyphs_of::<CURVES>(
-                    std::mem::take(&mut spare_glyphs),
-                    b.layout_runs(),
-                    &text::line_starts(&b),
-                    rich.as_deref(),
-                    self.scale,
-                    self.fine,
-                    phase,
-                    Some(color),
-                    item.font,
-                ),
-                match (rich, item.font.underline) {
+            Ok(b) => {
+                let mut decorations = match (rich, item.font.underline) {
                     (Some(rich), _) => text::rich_decorations(&b, rich, &mut fonts, self.scale),
                     (None, Some(line)) => {
                         text::plain_underlines(b.layout_runs(), font_size, line, self.scale)
                     }
                     (None, None) => Vec::new(),
-                },
-                None,
-                None,
-            ),
+                };
+                if !decorations.is_empty() {
+                    text::skip_ink(
+                        &mut decorations,
+                        b.layout_runs(),
+                        rich.as_deref(),
+                        (&mut fonts, &mut self.swash),
+                        self.scale,
+                    );
+                }
+                (
+                    glyphs_of::<CURVES>(
+                        std::mem::take(&mut spare_glyphs),
+                        b.layout_runs(),
+                        &text::line_starts(&b),
+                        rich.as_deref(),
+                        self.scale,
+                        self.fine,
+                        phase,
+                        Some(color),
+                        item.font,
+                    ),
+                    decorations,
+                    None,
+                    None,
+                )
+            }
         };
         let shaped = Shaped {
             decorations,
@@ -13174,8 +13236,8 @@ impl GpuRenderer {
                 {
                     let clip = item.clip.unwrap_or(viewport);
                     let own = clip.intersection(item.bounds).unwrap_or_default();
-                    match scene.has_text_shadows() {
-                        true => shadowed(scene, item.id, item.bounds, clip, own, &mut own_clip),
+                    match scene.texts_past_box() {
+                        true => past_box(scene, &item, clip, own, &mut own_clip),
                         false => own,
                     }
                 } else {
@@ -19165,20 +19227,171 @@ impl GpuRenderer {
     /// The quads of a run's underline or strikethrough, as its `LineStyle`
     /// says: pieces of the fill's own shapes, and for a wave a tile in the
     /// atlas, repeated, tinted as an icon is. Nothing a frame draws differs
-    /// for a solid line, nor any shader for all of them.
+    /// for a solid line, nor any shader for all of them. Each lies `phase`
+    /// of a device pixel on, as its text's glyphs do (`phase_glyphs`): Blink
+    /// draws a line from where its text truly starts, not from that pixel.
     fn line_quads(
         &mut self,
         d: &text::RichDecoration,
         rich: Option<&zgx::rich_text::RichText>,
+        phase: f32,
         out: &mut Vec<TextQuad>,
         stats: &mut GpuStats,
     ) -> Result<(), GpuError> {
         use zgx::rich_text::LineStyle;
+        let moved;
+        let d = match phase == 0. {
+            true => d,
+            false => {
+                // (A piece cut for ink, and the whole line its pattern is
+                // laid along.)
+                let on = phase / self.scale;
+                moved = text::RichDecoration {
+                    bounds: Rect {
+                        x: d.bounds.x + on,
+                        ..d.bounds
+                    },
+                    uncut: d.uncut.map(|[x, width]| [x + on, width]),
+                    ..*d
+                };
+                &moved
+            }
+        };
         let style = rich.map_or(LineStyle::Solid, |rich| d.line_style(rich));
+        if style == LineStyle::Solid && d.bounds.width > 0. {
+            return self.solid_line(d, out, stats);
+        }
         if style == LineStyle::Solid || d.bounds.width <= 0. {
             out.push(rich_decoration_quad(d));
             return Ok(());
         }
+        // A piece of a line cut for glyphs' ink (`text::skip_ink`): its
+        // pattern laid along the whole line, of which it keeps its stretch.
+        let first = out.len();
+        if let Some([x, width]) = d.uncut {
+            self.line_pattern(
+                &text::RichDecoration {
+                    bounds: Rect {
+                        x,
+                        width,
+                        ..d.bounds
+                    },
+                    uncut: None,
+                    ..*d
+                },
+                style,
+                out,
+                stats,
+            )?;
+            let (from, to) = (d.bounds.x, d.bounds.x + d.bounds.width);
+            let kept: Vec<TextQuad> = out
+                .drain(first..)
+                .filter_map(|mut q| {
+                    let [x, _, w, _] = q.rect;
+                    let (left, right) = (x.max(from), (x + w).min(to));
+                    if right <= left || w <= 0. {
+                        return None;
+                    }
+                    let (cut, share) = ((left - x) / w, (right - left) / w);
+                    q.uv[0] += q.uv[2] * cut;
+                    q.uv[2] *= share;
+                    q.rect[0] = left;
+                    q.rect[2] = right - left;
+                    Some(q)
+                })
+                .collect();
+            out.extend(kept);
+            return Ok(());
+        }
+        self.line_pattern(d, style, out, stats)
+    }
+    /// `line_quads` of a solid line: its whole device pixels, and a pixel
+    /// at either end it covers in part at that share, as Skia covers an
+    /// antialiased rect (Blink's `DrawRect` of a line, its rows whole
+    /// already, its ends where its text puts them). A plain text's quads
+    /// take its one colour, so an end pixel's share is sampled from a ramp
+    /// in the atlas (`COVER_CELL`), tinted as a wave's tile is. A piece cut
+    /// for glyphs' ink (`text::skip_ink`) keeps its cut ends hard, on whole
+    /// pixels, as Blink clips them out. Out of line: only a text whose
+    /// quads are made again comes here.
+    #[cold]
+    #[inline(never)]
+    fn solid_line(
+        &mut self,
+        d: &text::RichDecoration,
+        out: &mut Vec<TextQuad>,
+        stats: &mut GpuStats,
+    ) -> Result<(), GpuError> {
+        let s = self.scale;
+        let b = d.bounds;
+        let span = solid_span(
+            (b.x * s, (b.x + b.width) * s),
+            d.uncut.map(|[x, width]| (x * s, (x + width) * s)),
+        );
+        let body = |out: &mut Vec<TextQuad>| {
+            if let Some((from, to)) = span.whole {
+                out.push(rich_decoration_quad(&text::RichDecoration {
+                    bounds: Rect {
+                        x: from / s,
+                        width: (to - from) / s,
+                        ..b
+                    },
+                    ..*d
+                }));
+            }
+        };
+        if span.ends == [None, None] {
+            body(out);
+            return Ok(());
+        }
+        let key = WAVE_CELL | 2 << 40;
+        let (cx, cy) = match self.image_cells.get(&key) {
+            Some(&(x, y, _, _)) => (x, y),
+            None => {
+                let cell = self.atlas_cell(COVER_STEPS + 1, 1, |rgba| {
+                    // Texel k covers k steps, a texel of gutter either side.
+                    for (k, texel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let step = (k % (COVER_STEPS as usize + 3)).saturating_sub(1);
+                        let share = (step as f32 / COVER_STEPS as f32).min(1.);
+                        texel.fill((share * 255.).round() as u8);
+                    }
+                })?;
+                self.image_cells
+                    .insert(key, (cell.0, cell.1, COVER_STEPS + 1, 1));
+                stats.glyph_uploads += 1;
+                cell
+            }
+        };
+        let atlas = self.atlas_size as f32;
+        let color = rgba(d.color, 1.);
+        let (top, tall) = (b.y, b.height);
+        // A pixel `at` covered `step` 64ths: its texel's middle, sampled alone.
+        for (at, step) in span.ends.into_iter().flatten() {
+            let step = f32::from(step);
+            out.push(TextQuad {
+                rect: [at / s, top, 1. / s, tall],
+                color,
+                uv: [
+                    (cx as f32 + step + 0.5) / atlas,
+                    (cy as f32 + 0.5) / atlas,
+                    0.,
+                    0.,
+                ],
+                paint: [0., 2., 0., 0.],
+            });
+        }
+        body(out);
+        Ok(())
+    }
+    /// `line_quads` of a dotted, dashed, double or wavy line, whole.
+    fn line_pattern(
+        &mut self,
+        d: &text::RichDecoration,
+        style: zgx::rich_text::LineStyle,
+        out: &mut Vec<TextQuad>,
+        stats: &mut GpuStats,
+    ) -> Result<(), GpuError> {
+        use zgx::rich_text::LineStyle;
         // In device pixels, as Blink strokes it (`DrawLineAsStroke`,
         // `PaintWavyTextDecoration`): its rows and thickness whole already
         // (`text::rich_decorations`), its ends on whole pixels.
@@ -19198,12 +19411,14 @@ impl GpuRenderer {
         };
         match style {
             // The second line a device pixel past the first, as Blink's
-            // `ComputeLineData` puts it (its thickness and a pixel on).
+            // `ComputeLineData` puts it (its thickness and a pixel on), or
+            // before it for an overline.
             LineStyle::Double => {
                 out.push(rich_decoration_quad(d));
+                let step = b.height + 1. / s;
                 out.push(rich_decoration_quad(&text::RichDecoration {
                     bounds: Rect {
-                        y: b.y + b.height + 1. / s,
+                        y: b.y + if d.over { -step } else { step },
                         ..b
                     },
                     ..*d
@@ -19285,10 +19500,17 @@ impl GpuRenderer {
                 // control points half along and `reach` above and below its
                 // middle, stroked `thick` wide, its middle a half pixel down
                 // the row past the line's thickness and a pixel (an
-                // underline's `wavy_offset`), or on its row (a line-through's).
+                // underline's `wavy_offset`; an overline's as far before it),
+                // or on its row (a line-through's).
                 let period = 1. + 2. * (2. * thick + 0.5).round();
                 let reach = 0.5 + (3. * thick + 0.5).round();
-                let middle = top + 0.5 + if d.strike { 0. } else { thick + 1. };
+                let middle = top
+                    + 0.5
+                    + match (d.strike, d.over) {
+                        (true, _) => 0.,
+                        (_, true) => -(thick + 1.),
+                        _ => thick + 1.,
+                    };
                 // An odd number of rows round the middle, which is half a
                 // pixel down one, so the tile starts on a whole row.
                 let rows = 2 * ((0.29 * reach + thick / 2.).ceil() as u32 + 1) + 1;
@@ -19331,9 +19553,13 @@ impl GpuRenderer {
                 let atlas = self.atlas_size as f32;
                 let (tile, tall) = (period / s, rows as f32 / s);
                 let tile_top = (middle - rows as f32 / 2.) / s;
-                let right = b.x + b.width;
+                // Its tiles from the device pixel nearest its start, as
+                // Blink's shader repeats its tile from there: on a pixel's
+                // fraction the tile would be sampled between its texels,
+                // the wave blurred.
+                let (from, right) = ((b.x * s).round() / s, b.x + b.width);
                 for k in 0..LINE_PIECES {
-                    let left = b.x + k as f32 * tile;
+                    let left = from + k as f32 * tile;
                     if left >= right {
                         break;
                     }
@@ -19479,7 +19705,14 @@ impl GpuRenderer {
             {
                 continue;
             }
-            self.line_quads(decoration, shaped.rich.as_deref(), &mut visible, stats)?;
+            let phase = shaped.phase;
+            self.line_quads(
+                decoration,
+                shaped.rich.as_deref(),
+                phase,
+                &mut visible,
+                stats,
+            )?;
         }
         let mut kept = lines_from;
         for k in lines_from..visible.len() {
@@ -23262,8 +23495,64 @@ fn push_image_slices(
 const LINE_PIECES: usize = 4096;
 /// Where wave tiles sit among `image_cells`, whose ids count up from 1: this
 /// bit and the wave's thickness in sixteenths of a pixel (with `1 << 40`, a
-/// dotted line's round dot that thick).
+/// dotted line's round dot that thick; `2 << 40` alone, a solid line's end
+/// pixels' cover, `solid_line`).
 const WAVE_CELL: u64 = 1 << 63;
+/// The steps of a solid line's end pixel's cover (`solid_line`): a 64th of
+/// a pixel, finer than a byte of alpha shows at a line's usual colours.
+const COVER_STEPS: u32 = 64;
+/// A solid line's pixels from `left` to `right` (device pixels), as
+/// `solid_line` draws them: `uncut` the whole line's ends where glyphs' ink
+/// cut this piece of it, whose cut ends then lie on whole pixels. For the
+/// software raster, to draw a line's ends as the GPU does.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SolidSpan {
+    /// The pixels wholly covered, from and to, if any.
+    pub whole: Option<(f32, f32)>,
+    /// An end pixel covered in part, either side: the pixel, and its share
+    /// in 64ths (`line_cover`).
+    pub ends: [Option<(f32, u8)>; 2],
+}
+#[doc(hidden)]
+pub fn solid_span((left, right): (f32, f32), uncut: Option<(f32, f32)>) -> SolidSpan {
+    let (mut left, mut right) = (left, right);
+    if let Some((from, to)) = uncut {
+        if (left - from).abs() > 1e-3 {
+            left = left.round();
+        }
+        if (right - to).abs() > 1e-3 {
+            right = right.round();
+        }
+    }
+    // An end within a 64th of a pixel lies on it.
+    let whole = |v: f32| match (v - v.round()).abs() < 1. / 64. {
+        true => v.round(),
+        false => v,
+    };
+    let (left, right) = (whole(left), whole(right));
+    let step = |share: f32| (share * COVER_STEPS as f32).round() as u8;
+    let (inner, outer) = (left.ceil(), right.floor());
+    if outer < inner {
+        return SolidSpan {
+            whole: None,
+            ends: [Some((outer, step(right - left))), None],
+        };
+    }
+    SolidSpan {
+        whole: (outer > inner).then_some((inner, outer)),
+        ends: [
+            (left < inner).then(|| (inner - 1., step(inner - left))),
+            (right > outer).then(|| (outer, step(right - outer))),
+        ],
+    }
+}
+/// The alpha a solid line's end pixel covered `step` 64ths is drawn at
+/// (`SolidSpan`), as its texel in the atlas holds it.
+#[doc(hidden)]
+pub fn line_cover(step: u8) -> f32 {
+    ((f32::from(step) / COVER_STEPS as f32).min(1.) * 255.).round() / 255.
+}
 /// Points along one period of Blink's wave (`WavyCenterlinePath`), `period`
 /// long and down `reach` and up again at its control points: from its middle
 /// down, then up, back to its middle.
@@ -26299,14 +26588,15 @@ fn merge_damage(damage: &[Rect], viewport: Rect, scale: f32) -> Vec<Rect> {
 }
 
 /// `plain_glyph_places`: each glyph's key and pen position, the
-/// underlines' boxes, and the prepared text's key (for `trim_text`).
+/// underlines (each a piece cut for ink keeping its whole line's ends,
+/// `uncut`), and the prepared text's key (for `trim_text`).
 #[doc(hidden)]
-pub type PlainGlyphs = (Vec<(CacheKey, f32, f32)>, Vec<Rect>, u64);
+pub type PlainGlyphs = (Vec<(CacheKey, f32, f32)>, Vec<text::RichDecoration>, u64);
 /// Plain text's glyphs as a renderer at `scale` places them: each one's key
 /// and its pen position in device pixels from the text's origin (its box's,
 /// snapped to a device pixel; on macOS its glyphs `phase` of one past that,
 /// `text_origin`), laid out by `cache` as layout measured it;
-/// then its underlines' boxes (`FontStyle::underline`), in points from
+/// then its underlines (`FontStyle::underline`), in points from
 /// there. For the software raster, to draw the glyphs the GPU draws where
 /// it does. `None` for text the prepared cache doesn't lay out
 /// (`handles_plain`).
@@ -26340,10 +26630,17 @@ pub fn plain_glyph_places(
         )
     });
     let underlines = font.underline.map_or_else(Vec::new, |line| {
-        text::plain_underlines(laid.runs(Some(height)), font_size, line, scale)
-            .into_iter()
-            .map(|d| d.bounds)
-            .collect()
+        let mut lines = text::plain_underlines(laid.runs(Some(height)), font_size, line, scale);
+        // Cut where the GPU cuts them (`text::skip_ink`).
+        let swash = &mut SwashCache::new();
+        text::skip_ink(
+            &mut lines,
+            laid.runs(Some(height)),
+            None,
+            (fonts, swash),
+            scale,
+        );
+        lines
     });
     Some((
         glyphs.into_iter().map(|g| (g.key, g.x, g.y)).collect(),
@@ -26401,8 +26698,13 @@ pub fn rich_glyph_places(
                 &plain,
             )
         });
-        let decorations =
+        let mut decorations =
             text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts, scale);
+        if !decorations.is_empty() {
+            let swash = &mut SwashCache::new();
+            let runs = laid.runs(Some(height));
+            text::skip_ink(&mut decorations, runs, Some(rich), (fonts, swash), scale);
+        }
         return (places(glyphs), decorations, Some(laid.key()));
     }
     let buffer = text::rich_buffer(fonts, rich, Some(wrap), Some(height));
@@ -26419,7 +26721,12 @@ pub fn rich_glyph_places(
             &plain,
         )
     });
-    let decorations = text::rich_decorations(&buffer, rich, fonts, scale);
+    let mut decorations = text::rich_decorations(&buffer, rich, fonts, scale);
+    if !decorations.is_empty() {
+        let swash = &mut SwashCache::new();
+        let runs = buffer.layout_runs();
+        text::skip_ink(&mut decorations, runs, Some(rich), (fonts, swash), scale);
+    }
     (places(glyphs), decorations, None)
 }
 /// After a frame that laid text out from `fonts` and `cache` without a
