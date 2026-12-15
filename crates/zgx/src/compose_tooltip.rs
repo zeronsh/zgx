@@ -111,9 +111,9 @@ type Showing = (u64, Rc<dyn Fn()>, bool);
 thread_local! {
     /// Tooltips showing, and when the last one closed: within a second of
     /// one, the next opens at once.
-    static TOOLTIPS: Cell<(usize, Option<Instant>)> = const { Cell::new((0, None)) };
+    static TOOLTIPS: Cell<(usize, Option<Moment>)> = const { Cell::new((0, None)) };
     /// When the last tooltip opened (`TooltipTiming::reshow_from_open`).
-    static OPENED: Cell<Option<Instant>> = const { Cell::new(None) };
+    static OPENED: Cell<Option<Moment>> = const { Cell::new(None) };
     /// The tooltip showing (one at most): its number, and what closes it.
     static SHOWING: RefCell<Option<Showing>> = const { RefCell::new(None) };
     static NEXT: Cell<u64> = const { Cell::new(0) };
@@ -136,22 +136,63 @@ fn on_key(event: &InputEvent) {
     }
 }
 
+/// An instant, and the clock it is of ([`crate::clock::clock`]): a virtual
+/// clock's instants (a headless interface's) say nothing on another's.
+type Moment = (Instant, Option<Instant>);
+
+fn moment() -> Moment {
+    (crate::clock::now(), crate::clock::clock())
+}
+
+/// Whether `at`, on this thread's clock now, was less than `within` ago.
+fn within(at: Option<Moment>, within: Duration) -> bool {
+    at.is_some_and(|(at, clock)| clock == crate::clock::clock() && crate::clock::since(at) < within)
+}
+
 /// Tooltip `open`'s showing ends (`shown` says whether it was showing).
 fn hide(open: &crate::reactive::Signal<bool>, shown: &Cell<bool>) {
     if !shown.replace(false) {
         return;
     }
+    closed(Some(moment()));
+    open.set(false);
+}
+
+/// One fewer tooltip showing, the last closing at `at`; with none left,
+/// keys are no longer heard.
+fn closed(at: Option<Moment>) {
     let left = TOOLTIPS.with(|t| {
-        let (count, _) = t.get();
+        let (count, last) = t.get();
         let left = count.saturating_sub(1);
-        t.set((left, Some(crate::clock::now())));
+        t.set((left, at.or(last)));
         left
     });
     if left == 0 {
         let keys = KEYS.with(|k| k.borrow_mut().take());
         drop(keys);
     }
-    open.set(false);
+}
+
+/// A tooltip's anchor, held as long as it is: should it go while its tooltip
+/// shows (its interface closed, as a headless test's ends with one open),
+/// the tooltip is no longer counted showing, nor held as the one showing.
+/// Else every tooltip after it on the thread would be taken for a reshow.
+struct Anchored {
+    shown: Rc<Cell<bool>>,
+    number: u64,
+}
+impl Drop for Anchored {
+    fn drop(&mut self) {
+        let showing = SHOWING.with(|s| {
+            s.borrow_mut()
+                .take_if(|(number, _, _)| *number == self.number)
+        });
+        drop(showing);
+        if self.shown.replace(false) {
+            // Not a close the person saw: no reshow follows from it.
+            closed(None);
+        }
+    }
 }
 
 /// When tooltips show (`set_tooltip_timing`): after resting `delay` on a
@@ -406,7 +447,7 @@ fn wrap(anchor: View, tip: Tooltip) -> View {
                     let first = TOOLTIPS.with(|t| {
                         let (count, last) = t.get();
                         t.set((count + 1, last));
-                        OPENED.with(|o| o.set(Some(crate::clock::now())));
+                        OPENED.with(|o| o.set(Some(moment())));
                         count == 0
                     });
                     if first && let Some(ui) = ui.get().and_then(WeakUi::upgrade) {
@@ -447,11 +488,17 @@ fn wrap(anchor: View, tip: Tooltip) -> View {
         let anchor = {
             let (leave, over_anchor, ui) = (leave.clone(), over_anchor.clone(), ui.clone());
             let ui_focus = ui.clone();
+            let anchored = Anchored {
+                shown: shown.clone(),
+                number,
+            };
             anchor
                 .on_mount(move |handle| {
                     let _ = ui.set(handle.weak_ui());
                 })
                 .on_event(move |cx| {
+                    // Held by the anchor's listener: dropped as it goes.
+                    let _ = &anchored;
                     if cx.phase == EventPhase::Capture {
                         return;
                     }
@@ -461,15 +508,10 @@ fn wrap(anchor: View, tip: Tooltip) -> View {
                             // Back while it shows, or another just showed: a
                             // reshow, at once or after its own wait.
                             let reshow = match timing.reshow_from_open {
-                                true => OPENED.with(Cell::get).is_some_and(|at| {
-                                    crate::clock::since(at) < timing.reshow_within
-                                }),
+                                true => within(OPENED.with(Cell::get), timing.reshow_within),
                                 false => TOOLTIPS.with(|t| {
                                     let (count, last) = t.get();
-                                    count > 0
-                                        || last.is_some_and(|at| {
-                                            crate::clock::since(at) < timing.reshow_within
-                                        })
+                                    count > 0 || within(last, timing.reshow_within)
                                 }),
                             };
                             let now = shown.get() || (reshow && timing.reshow_delay.is_zero());

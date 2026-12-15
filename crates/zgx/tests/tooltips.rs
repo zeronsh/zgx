@@ -231,6 +231,59 @@ fn two_tooltips() -> (Ui, Rc<RefCell<LocalExecutor>>, VirtualClock) {
 }
 
 /// Move `clock` on `by`, running each task and frame as its sleep falls due.
+/// What one interface's tooltips leave on the thread says nothing to the
+/// next's: one left showing as its interface closes (a test ending with one
+/// open), or one closed on another clock (a headless interface's, seconds
+/// ahead of the next one's start), makes no later tooltip a reshow.
+#[test]
+fn a_tooltip_waits_its_rest_after_another_interfaces_whatever_they_left() {
+    let timing = zgx::compose::TooltipTiming::default();
+    let tipped = |label: &'static str| {
+        column()
+            .p(60.)
+            .gap(20.)
+            .child(div().size(60., 24.).tooltip(label))
+            .child(div().size(60., 24.))
+    };
+    {
+        let mut ui = Ui::new(300., 200.);
+        ui.mount(tipped("Left open"));
+        ui.prepare_frame();
+        hover(&mut ui, 70., 70.);
+        assert!(showing(&ui, "Left open"));
+    }
+    {
+        let clock = VirtualClock::new();
+        let executor = Rc::new(RefCell::new(LocalExecutor::new()));
+        let mut ui = Ui::new(300., 200.);
+        ui.mount(provide(
+            TaskRunner::from_executor(executor.clone()),
+            tipped("Closed ahead"),
+        ));
+        ui.prepare_frame();
+        wait(&mut ui, &executor, &clock, Duration::from_secs(10));
+        hover(&mut ui, 70., 70.);
+        wait(&mut ui, &executor, &clock, timing.delay + STEP);
+        assert!(showing(&ui, "Closed ahead"));
+        hover(&mut ui, 70., 110.);
+        wait(&mut ui, &executor, &clock, FADE_OUT);
+        assert!(!showing(&ui, "Closed ahead"));
+    }
+    let clock = VirtualClock::new();
+    let executor = Rc::new(RefCell::new(LocalExecutor::new()));
+    let mut ui = Ui::new(300., 200.);
+    ui.mount(provide(
+        TaskRunner::from_executor(executor.clone()),
+        tipped("Next"),
+    ));
+    ui.prepare_frame();
+    hover(&mut ui, 70., 70.);
+    wait(&mut ui, &executor, &clock, timing.reshow_delay + STEP);
+    assert!(!showing(&ui, "Next"), "not a reshow");
+    wait(&mut ui, &executor, &clock, timing.delay);
+    assert!(showing(&ui, "Next"), "after its rest");
+}
+
 fn wait(ui: &mut Ui, executor: &RefCell<LocalExecutor>, clock: &VirtualClock, by: Duration) {
     let mut settle = || {
         while executor.borrow_mut().tick() > 0 {}
