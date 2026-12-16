@@ -65,9 +65,16 @@ fn inside(v:Out)->bool{return all(v.position.xy>=v.fade.xy)&&all(v.position.xy<v
  }else{total=1.;}
  var color=sum/total;
  if v.border.x>.5{
-  let m=floor(v.shape.xy+(v.position.xy-v.rect.xy)*v.shape.zw);
+  // Filtered between its texels, held at its edges, clear past them.
+  let m=v.shape.xy+(v.position.xy-v.rect.xy)*v.shape.zw;
   let dims=vec2<f32>(textureDimensions(mask));
-  if all(m>=vec2(0.))&&all(m<dims){color*=textureLoad(mask,vec2<i32>(m),0).a;}else{color=vec4(0.);}
+  if all(m>=vec2(0.))&&all(m<dims){
+   let t=m-.5;let f=fract(t);let last=vec2<i32>(dims)-1;
+   let a=clamp(vec2<i32>(floor(t)),vec2(0),last);let b=clamp(vec2<i32>(floor(t))+1,vec2(0),last);
+   let top=mix(textureLoad(mask,a,0).a,textureLoad(mask,vec2(b.x,a.y),0).a,f.x);
+   let bottom=mix(textureLoad(mask,vec2(a.x,b.y),0).a,textureLoad(mask,b,0).a,f.x);
+   color*=mix(top,bottom,f.y);
+  }else{color=vec4(0.);}
  }
  // A drop shadow: its alpha in `border.yzw`'s colour.
  if v.border.y>=0.{color=vec4(v.border.yzw*color.a,color.a);}
