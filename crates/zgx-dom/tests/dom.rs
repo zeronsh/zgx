@@ -110,6 +110,58 @@ fn styles_become_shared_classes_and_css() {
     assert_eq!(row_style.get_property_value("padding-top").unwrap(), "4px");
 }
 
+/// A gradient mask and its layout become CSS's `mask-*` (drawn once
+/// unless it tiles, as zgx draws it), read by luminance with `mask_mode`.
+#[wasm_bindgen_test]
+fn gradient_masks_become_css_masks() {
+    use zgx::canvas::GradientStop;
+    use zgx::decoration::{Gradient, ImageRepeat};
+    use zgx::scene::{MaskMode, MaskSize};
+    let runtime = Runtime::new();
+    let host = host();
+    let stops = [(0., Color(0, 0, 0, 255)), (1., Color(255, 255, 255, 255))]
+        .map(|(offset, color)| GradientStop { offset, color });
+    let faded = |v: zgx::compose::View| {
+        v.w(40.).h(20.).mask_gradient(Gradient::Linear {
+            angle: 0.,
+            stops: stops.into(),
+        })
+    };
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row().child(faded(column())).child(
+            faded(column())
+                .mask_mode(MaskMode::Luminance)
+                .mask_size(MaskSize::Fraction(0.5, 1.))
+                .mask_position(1., 0.)
+                .mask_repeat(ImageRepeat::RepeatX),
+        ),
+    );
+    let view = first(&host);
+    let style = |at: u32| {
+        let node = view.children().item(at).unwrap();
+        let style = web_sys::window()
+            .unwrap()
+            .get_computed_style(&node)
+            .unwrap()
+            .unwrap();
+        move |name: &str| style.get_property_value(name).unwrap()
+    };
+    let (plain, laid) = (style(0), style(1));
+    assert_eq!(
+        plain("mask-image"),
+        "linear-gradient(90deg, rgb(0, 0, 0) 0%, rgb(255, 255, 255) 100%)"
+    );
+    assert_eq!(plain("mask-repeat"), "no-repeat");
+    // A gradient's source is its alpha.
+    assert_eq!(plain("mask-mode"), "match-source");
+    assert_eq!(laid("mask-mode"), "luminance");
+    assert_eq!(laid("mask-size"), "50% 100%");
+    assert_eq!(laid("mask-position"), "100% 0%");
+    assert_eq!(laid("mask-repeat"), "repeat-x");
+}
+
 #[wasm_bindgen_test]
 fn clicks_reach_handlers_through_the_root() {
     let runtime = Runtime::new();
