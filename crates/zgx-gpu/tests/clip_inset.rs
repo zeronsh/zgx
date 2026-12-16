@@ -177,3 +177,39 @@ fn insets_round_with_their_box_and_clip_layers_without_repainting_them() {
         assert_eq!(pixel(&p, 80, 100), CLEAR);
     }
 }
+
+/// An inset edge between device pixels cuts as Chrome's `clip-path` does,
+/// antialiased: the pixel it halves shows half the red, not all or none
+/// (the nearest pixel's edge). One on a pixel's edge cuts there.
+#[test]
+fn an_inset_edge_between_pixels_cuts_antialiased() {
+    let _gpu_fixture = gpu_fixture();
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        scene.set_pixel_scale(1.);
+        let id = card(&mut scene, 0.);
+        scene.set_clip_inset(id, Some(ClipInset::px(20.5, 0., 0., 10.5)));
+        let (_, p) = render(&mut gpu, &mut scene);
+        let half = |at: [u8; 4]| (96..=160).contains(&at[0]) && at[1] == 0;
+        assert!(
+            half(pixel(&p, 60, 100)),
+            "left edge {:?} direct {direct}",
+            pixel(&p, 60, 100)
+        );
+        assert!(
+            half(pixel(&p, 100, 70)),
+            "top edge {:?} direct {direct}",
+            pixel(&p, 100, 70)
+        );
+        assert_eq!(pixel(&p, 59, 100), CLEAR);
+        assert_eq!(pixel(&p, 61, 100), RED);
+        assert_eq!(pixel(&p, 100, 69), CLEAR);
+        assert_eq!(pixel(&p, 100, 71), RED);
+        // On whole pixels: a hard edge.
+        scene.set_clip_inset(id, Some(ClipInset::px(20., 0., 0., 10.)));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 59, 100), CLEAR);
+        assert_eq!(pixel(&p, 60, 100), RED);
+        assert_eq!(pixel(&p, 100, 70), RED);
+    }
+}
