@@ -505,3 +505,62 @@ fn a_colour_filter_over_a_blended_node_makes_a_group() {
     scene.flush();
     assert!(!scene.is_layer(group), "an isolated child bounds the blend");
 }
+
+/// A backdrop blur or a layer shader reading the backdrop reads what the
+/// group holds under it, as CSS's backdrop root: a translucent or
+/// colour-filtered node above it groups, though nothing overlaps; set
+/// first or later. The reader gone, a filtered node's group goes.
+#[test]
+fn a_backdrop_read_under_a_translucent_or_filtered_node_groups() {
+    let blurred = Effects {
+        blur_radius: 6.,
+        ..Effects::default()
+    };
+    let (mut scene, group, [_, b]) = pair(100.);
+    scene.set_effects(b, blurred);
+    scene.set_effects(group, faded(0.8));
+    scene.flush();
+    assert!(scene.is_grouped(group), "a backdrop blur inside groups it");
+
+    let (mut scene, group, [_, b]) = pair(100.);
+    scene.set_effects(group, faded(0.8));
+    scene.flush();
+    assert!(!scene.is_layer(group));
+    scene.set_effects(b, blurred);
+    scene.flush();
+    assert!(scene.is_grouped(group), "a backdrop blur added groups it");
+
+    let reading = zgx::decoration::FillShader::new(
+        "fn layer(input: LayerInput) -> vec4<f32> {
+    return mix(zgx_backdrop(input.p), input.color, 0.5);
+}",
+        None,
+    );
+    assert!(reading.reads_backdrop());
+    let (mut scene, group, [a, _]) = pair(100.);
+    scene.set_effects(group, faded(0.8));
+    scene.flush();
+    scene.set_layer_shader(a, Some(reading));
+    scene.flush();
+    assert!(scene.is_grouped(group), "a backdrop read added groups it");
+
+    let (mut scene, group, [_, b]) = pair(100.);
+    scene.set_effects(
+        group,
+        Effects {
+            brightness: 0.8,
+            ..Effects::default()
+        },
+    );
+    scene.flush();
+    assert!(!scene.is_layer(group), "a filter alone: per part, no layer");
+    scene.set_effects(b, blurred);
+    scene.flush();
+    assert!(
+        scene.is_grouped(group),
+        "a filter over a backdrop blur groups"
+    );
+    scene.set_effects(b, Effects::default());
+    scene.flush();
+    assert!(!scene.is_layer(group), "no backdrop read inside: no group");
+}
