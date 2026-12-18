@@ -10,7 +10,7 @@
 # (zgx-c's tests check), whose release carries the archives.
 [package]
 name = "zgx"
-version = "0.3.0"
+version = "0.4.0-rc.3"
 
 [foreign.zgx]
 dev = "foreign"
