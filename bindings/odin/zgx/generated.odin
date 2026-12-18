@@ -188,6 +188,7 @@ Style :: enum u16 {
 	Border_Image_Repeat = 179,
 	Bg_Attachment = 180,
 	Isolation = 181,
+	Backdrop_Filter = 182,
 }
 
 // A word a style takes (`ui.items(.Center)`), by its place.
