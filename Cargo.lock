@@ -6344,7 +6344,7 @@ dependencies = [
 
 [[package]]
 name = "zgx"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "fixed_decimal",
  "foldhash 0.2.0",
@@ -6375,7 +6375,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-3d"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "bytemuck",
  "serde_json",
@@ -6431,7 +6431,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-audio"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "cpal",
  "lewton",
@@ -6442,7 +6442,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-c"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "polling",
  "rustls",
@@ -6468,7 +6468,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-components"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "zgx",
  "zgx-desktop",
@@ -6501,7 +6501,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-demo"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "softbuffer",
  "winit",
@@ -6513,7 +6513,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-desktop"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -6575,7 +6575,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-dom"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "image",
  "js-sys",
@@ -6592,14 +6592,14 @@ dependencies = [
 
 [[package]]
 name = "zgx-fingerprint"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "zgx",
 ]
 
 [[package]]
 name = "zgx-fx"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "image",
  "zgx",
@@ -6609,11 +6609,11 @@ dependencies = [
 
 [[package]]
 name = "zgx-ghostty-sys"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 
 [[package]]
 name = "zgx-gpu"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "ash",
  "bincode",
@@ -6669,7 +6669,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-ladybird-sys"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 
 [[package]]
 name = "zgx-mlua"
@@ -6698,7 +6698,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-module"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "zgx-module-macros",
 ]
@@ -6719,7 +6719,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-module-macros"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6742,7 +6742,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-run"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "png 0.18.1",
  "polling",
@@ -6758,7 +6758,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-script"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "base64 0.22.1",
  "crc32fast",
@@ -6823,7 +6823,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-terminal"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -6843,7 +6843,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-text"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "fontconfig-parser",
  "hypher",
@@ -6878,7 +6878,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-video"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 dependencies = [
  "block2 0.6.2",
  "gif",
