@@ -10218,8 +10218,16 @@ impl Scene {
                 || cold.languages.contains_key(&id)
                 || cold.drop_shadows.contains_key(&id)
                 || cold.authored_borders.contains_key(&id)
-        }) || self.has_own_text_shadows(id);
+        }) || self.has_own_text_shadows(id)
+            || self.holds_drawing(id);
         self.set_special(id, COLD, cold);
+    }
+    /// Whether replaced box `id` holds its own drawing (`set_drawing`),
+    /// which keeps its `COLD` bit for `measure_drawn_box`.
+    fn holds_drawing(&self, id: NodeId) -> bool {
+        self.children_raw(self.tree_node(id))
+            .iter()
+            .any(|child| self.tree_node(*child).boxed & DRAWING != 0)
     }
     /// Paint and hit `id` by `z` among its siblings, higher over lower, equal
     /// in document order (0: as written). Only among its siblings: it doesn't
@@ -27974,6 +27982,44 @@ mod measure_work_tests {
                 "resized, advanced {advanced}"
             );
         }
+    }
+    /// A replaced box's drawing keeps filling it after something else of the
+    /// box's own comes and goes (a `z`, per-corner radii, a language), each
+    /// of which works out the box's `COLD` bit again.
+    #[test]
+    fn a_replaced_boxs_drawing_fills_it_after_its_cold_bit_is_worked_out_again() {
+        let mut scene = Scene::new(400., 300.);
+        let icon = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Overlay),
+            Style {
+                width: Some(14.),
+                height: Some(14.),
+                ..Default::default()
+            },
+        );
+        scene.set_replaced(icon, true);
+        let drawing = scene.append(
+            icon,
+            NodeKind::Container(Layout::Overlay),
+            Style {
+                absolute: true,
+                ..Default::default()
+            },
+        );
+        scene.set_drawing(drawing);
+        scene.flush();
+        let size = |scene: &Scene| (scene.bounds(drawing).width, scene.bounds(drawing).height);
+        assert_eq!(size(&scene), (14., 14.));
+        scene.set_z(icon, 1);
+        scene.set_z(icon, 0);
+        scene.set_language(icon, Some("en".into()));
+        scene.set_language(icon, None);
+        let mut style = scene.style(icon);
+        style.width = Some(20.);
+        scene.set_style(icon, style);
+        scene.flush();
+        assert_eq!(size(&scene), (20., 14.));
     }
     /// An app's absolute badge inside a replaced box (an image) is placed as
     /// ever: by its content's size, at its insets, from its containing block,
