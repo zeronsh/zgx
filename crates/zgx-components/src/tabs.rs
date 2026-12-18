@@ -648,17 +648,27 @@ pub fn tabs_with(
                 }
             })
             .child(list);
-        // Too many to show: a menu of them all at the strip's end.
+        // Too many to show: a menu of them all at the strip's end, made again
+        // as they come, go or are renamed.
         let overflowing = {
             let (strip, content) = (strip_bounds.clone(), content_bounds.clone());
-            move || content.get().width > strip.get().width + 0.5
-        };
-        let (menu_items, menu_selected, menu_reveal) =
-            (items.clone(), selected.clone(), reveal.clone());
-        let all_tabs = switch(overflowing, move |over, _| {
-            if !over {
-                return div();
+            let items = items.clone();
+            move || {
+                (content.get().width > strip.get().width + 0.5).then(|| {
+                    items.with(|items| -> Vec<(String, String)> {
+                        items
+                            .iter()
+                            .map(|tab| (tab.id.clone(), tab.label.clone()))
+                            .collect()
+                    })
+                })
             }
+        };
+        let (menu_selected, menu_reveal) = (selected.clone(), reveal.clone());
+        let all_tabs = switch(overflowing, move |tabs, _| {
+            let Some(tabs) = tabs else {
+                return div();
+            };
             let mut list = menu(
                 "All tabs",
                 overflow_open.clone(),
@@ -670,15 +680,15 @@ pub fn tabs_with(
                     .bg(Color(0, 0, 0, 0))
                     .child(text("⌄").text_color(tok::TEXT_SECONDARY)),
             );
-            for tab in menu_items.with(|l| l.clone()) {
+            for (id, label) in tabs {
                 let (checked, chosen, reveal) = (
                     menu_selected.clone(),
                     menu_selected.clone(),
                     menu_reveal.clone(),
                 );
-                let (id, id2) = (tab.id.clone(), tab.id.clone());
+                let id2 = id.clone();
                 list = list.child(
-                    menu_item(tab.label)
+                    menu_item(label)
                         .menu_radio()
                         .menu_checked_when(move || checked.with(|s| *s == id))
                         .on_click(move || {

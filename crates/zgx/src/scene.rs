@@ -13023,7 +13023,8 @@ impl Scene {
         };
         matches!(node.kind, NodeKind::Container(_) | NodeKind::Panel { .. })
             && node.parent.is_some()
-            && node.style.layout_options.is_none()
+            && (node.style.layout_options.as_deref())
+                .is_none_or(|options| node.style.absolute && Self::only_placed(options))
             // (Placed again from its parent: its edges come from where it was
             // given, not where they fell.)
             && !node.style.snap
@@ -13032,6 +13033,17 @@ impl Scene {
             && (node.style.flex_shrink == 0.
                 || node.style.absolute
                 || (measured.size.0 >= width && measured.size.1 >= height))
+    }
+    /// Whether an absolute box's layout options leave its size to its width
+    /// and height: its insets, visibility and clipping place, hide or cut
+    /// it. Any other (a grid, wrapping, least and most sizes, padding or
+    /// margins in percent) may read its content or its parent.
+    fn only_placed(options: &crate::layout::LayoutOptions) -> bool {
+        let mut rest = *options;
+        rest.inset = Default::default();
+        rest.inset_inline = Default::default();
+        (rest.visible, rest.clip_x, rest.clip_y) = (None, None, None);
+        rest.is_empty()
     }
     /// Whether `id`, a boundary just laid out alone under `constraints` at
     /// `size`, is a row or column's shrinkable item its content's least size
@@ -19654,11 +19666,18 @@ impl Scene {
                 continue;
             }
             // Other changes inside the clip also land where the copy moves
-            // them; the strip the copy cannot fill is exposed.
+            // them; the strip the copy cannot fill is exposed. Past
+            // `DAMAGE_RECTS` they are on the grid, not in the list.
+            let gridded = match &self.damage_grid {
+                Some(grid) => grid.rects(self.viewport),
+                None => Vec::new(),
+            };
             let inside: Vec<Rect> = self
                 .damage
                 .iter()
-                .filter_map(|rect| Rect::from(*rect).intersection(scroll.clip))
+                .map(|rect| Rect::from(*rect))
+                .chain(gridded)
+                .filter_map(|rect| rect.intersection(scroll.clip))
                 .collect();
             for rect in inside {
                 let shifted = rect.translated(Transform {

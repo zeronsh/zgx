@@ -48,6 +48,8 @@ mod passes;
 #[cfg(d3d11)]
 mod view_host;
 mod warm;
+#[cfg(windows)]
+mod windows_gpu;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use zgx_text::{core_text_glyph, read_faces_whole};
@@ -5263,8 +5265,14 @@ fn quad_rect(quad: &Quad) -> Rect {
 }
 /// The GPU an interface draws on: the integrated one of a machine with two,
 /// which keeps a laptop's discrete GPU asleep. On Linux, where the display
-/// server says which GPU it composites with, that one (display_gpu.rs).
-const POWER: wgpu::PowerPreference = wgpu::PowerPreference::LowPower;
+/// server says which GPU it composites with, that one (display_gpu.rs); on
+/// Windows, the other where only it drives a display (windows_gpu.rs).
+#[cfg(not(windows))]
+fn power_preference() -> wgpu::PowerPreference {
+    wgpu::PowerPreference::LowPower
+}
+#[cfg(windows)]
+use windows_gpu::power_preference;
 /// `WGPU_FORCE_FALLBACK_ADAPTER=1` (wgpu's own name): the software adapter
 /// even where there is a GPU (WARP on Windows, for both Direct3D 12 and
 /// 11), as a machine without one draws: to run CI's software lines, or
@@ -5330,7 +5338,7 @@ fn only_software(adapters: impl IntoIterator<Item = (u32, u32, u32)>) -> bool {
 fn no_hardware_adapter() -> bool {
     false
 }
-/// The adapter DXGI ranks first for `POWER`, a GPU before software, with a
+/// The adapter DXGI ranks first for `power_preference`, a GPU before software, with a
 /// device opened on it alone (none when Direct3D 12 isn't the instance's
 /// backend). wgpu's
 /// `request_adapter` opens a Direct3D 12 device on every adapter to rank them,
@@ -5347,7 +5355,7 @@ fn preferred_dx12_adapter(instance: &wgpu::Instance) -> Option<wgpu::Adapter> {
     // SAFETY: the hal instance is only read (DXGI's adapters listed, one
     // exposed), never destroyed or changed.
     let hal = unsafe { instance.as_hal::<wgpu::hal::api::Dx12>() }?;
-    let exposed = hal.expose_preferred_adapter(POWER)?;
+    let exposed = hal.expose_preferred_adapter(power_preference())?;
     // SAFETY: the adapter was exposed from this instance's own hal instance.
     Some(unsafe { instance.create_adapter_from_hal(exposed) })
 }
@@ -5852,7 +5860,7 @@ impl GpuContext {
                 Some(adapter) => Ok(adapter),
                 None => {
                     pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                        power_preference: POWER,
+                        power_preference: power_preference(),
                         compatible_surface: surface.as_ref(),
                         force_fallback_adapter: fallback && !noop,
                     }))
@@ -8946,17 +8954,24 @@ impl GpuRenderer {
         // unconfigured. The target no longer holds an old buffer (above).
         #[cfg(windows)]
         if let Some(present) = &mut self.layer_present
-            && let Some(chain) = &mut present.chain
+            && let Some(chain) = present.chain.take()
         {
             chain.release(present.buffers.drain(..).map(|(buffer, _)| buffer));
             present.shown = None;
             present.history.clear();
-            let resized = chain
-                .resize(width, height)
-                .and_then(|()| chain.buffers(&self.device, width, height));
-            match resized {
-                Ok(buffers) => present.buffers = buffers.into_iter().map(|b| (b, None)).collect(),
-                // The next frame tries again (`begin_layer_frame`).
+            match chain.resized(width, height) {
+                Ok(chain) => {
+                    let chain = present.chain.insert(chain);
+                    match chain.buffers(&self.device, width, height) {
+                        Ok(buffers) => {
+                            present.buffers = buffers.into_iter().map(|b| (b, None)).collect();
+                        }
+                        // The next frame tries again (`begin_layer_frame`).
+                        Err(error) => eprintln!("zgx: {error}"),
+                    }
+                }
+                // Nor made again: the next frame fails as a lost device's
+                // (`begin_layer_frame`), and the host makes a new renderer.
                 Err(error) => eprintln!("zgx: {error}"),
             }
         }
@@ -20303,6 +20318,18 @@ impl GpuRenderer {
     pub fn present(&mut self) -> Result<(), GpuError> {
         self.present_with_status().map(|_| ())
     }
+    /// Whether the window still can't be seen, asked of its swap chain
+    /// without drawing: after `PresentationStatus::Occluded`, when to draw
+    /// again. None where there is none of the renderer's own to ask.
+    pub fn presentation_occluded(&self) -> Option<bool> {
+        #[cfg(windows)]
+        {
+            let present = self.layer_present.as_ref()?;
+            present.chain.as_ref()?.occluded()
+        }
+        #[cfg(not(windows))]
+        None
+    }
     /// Present without discarding whether native acquisition skipped this frame.
     pub fn present_with_status(&mut self) -> Result<PresentationStatus, GpuError> {
         self.present_with_notify(|| {})
@@ -21035,6 +21062,9 @@ impl GpuRenderer {
     /// last frame queued to copy from the shown buffer (none when `whole`).
     #[cfg(windows)]
     fn begin_layer_frame(&mut self, whole: bool) -> Result<(), GpuError> {
+        // No swap chain: it refused its new size and couldn't be made again
+        // (its device lost, most likely). A new renderer makes one.
+        let gone = || GpuError::device_lost("the window's swap chain is gone");
         let (width, height) = (self.width, self.height);
         let Some(present) = self.layer_present.as_ref() else {
             return Ok(());
@@ -21065,13 +21095,14 @@ impl GpuRenderer {
             self.view = self.target.create_view(&Default::default());
             self.target_copy_bind = None;
             let present = self.layer_present.as_mut().expect("presenting");
-            let chain = present.chain.as_mut().expect("a swap chain");
+            let mut chain = present.chain.take().ok_or_else(gone)?;
             chain.release(present.buffers.drain(..).map(|(buffer, _)| buffer));
             present.shown = None;
             present.history.clear();
             if chain.buffers_made() {
-                chain.resize(width, height)?;
+                chain = chain.resized(width, height)?;
             }
+            let chain = present.chain.insert(chain);
             present.buffers = chain
                 .buffers(&self.device, width, height)?
                 .into_iter()
@@ -21079,7 +21110,7 @@ impl GpuRenderer {
                 .collect();
         }
         let present = self.layer_present.as_mut().expect("presenting");
-        let chain = present.chain.as_ref().expect("a swap chain");
+        let chain = present.chain.as_ref().ok_or_else(gone)?;
         let started = std::time::Instant::now();
         let ready = chain.wait(1000);
         let index = chain.current();

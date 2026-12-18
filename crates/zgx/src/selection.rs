@@ -2985,7 +2985,7 @@ fn next_boundary(text: &str, offset: usize, word: bool) -> Option<usize> {
     use unicode_segmentation::UnicodeSegmentation;
     let rest = &text[offset..];
     if word {
-        rest.unicode_word_indices()
+        crate::words::words(rest)
             .next()
             .map(|(i, w)| offset + i + w.len())
     } else {
@@ -2998,7 +2998,7 @@ fn previous_boundary(text: &str, offset: usize, word: bool) -> Option<usize> {
     use unicode_segmentation::UnicodeSegmentation;
     let before = &text[..offset];
     if word {
-        before.unicode_word_indices().map(|(i, _)| i).next_back()
+        crate::words::words(before).map(|(i, _)| i).next_back()
     } else {
         before.grapheme_indices(true).map(|(i, _)| i).next_back()
     }

@@ -157,9 +157,10 @@ impl Router {
                 .iter()
                 .rev()
                 .find(|placement| {
-                    placement.visible().is_some_and(|r| {
-                        x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height
-                    })
+                    placement.seen()
+                        && placement.visible().is_some_and(|r| {
+                            x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height
+                        })
                 })
                 .map_or(PointerRoute::Ui, |placement| {
                     PointerRoute::Native(placement.node)

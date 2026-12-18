@@ -4477,6 +4477,8 @@ pub(crate) struct A11y {
     /// A `description` given as a state or function.
     pub description_of: Option<Source>,
     pub hidden: bool,
+    /// `aria_hidden` given as a state or function.
+    pub hidden_when: Option<Source>,
     /// `aria_modal = true`: while it shows, nothing else is read.
     pub modal: bool,
     pub focus_group: Option<zgx::input::FocusGroup>,
@@ -6016,9 +6018,14 @@ fn fill_from(
                         Some(source(lua, Ty::Str, "description", value)?);
                 }
             },
-            "aria_hidden" => {
-                node.a11y.get_or_insert_default().hidden = lua.unpack(value)?;
-            }
+            "aria_hidden" => match source(lua, Ty::Bool, "aria_hidden", value)? {
+                Source::Lit(Lit::Bool(hidden)) => {
+                    node.a11y.get_or_insert_default().hidden = hidden;
+                }
+                followed => {
+                    node.a11y.get_or_insert_default().hidden_when = Some(followed);
+                }
+            },
             "aria_modal" => {
                 node.a11y.get_or_insert_default().modal = lua.unpack(value)?;
             }
@@ -7762,7 +7769,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 let handle = stop.handle();
                 retain(&env, Box::new(stop));
                 lua.create_function(move |_, ()| {
-                    handle.set(false);
+                    handle.stop();
                     Ok(())
                 })
             })?,
@@ -8240,10 +8247,16 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 fps: opts.get::<Option<f64>>("fps")?.or(fps),
             },
         };
-        if let Curve::Tween { ms, .. } | Curve::Loop { ms, .. } = curve
-            && !(ms.is_finite() && ms > 0.)
-        {
-            return Err(mlua::Error::runtime("duration must be positive"));
+        // A tween of no time (Reduce motion's `duration = 0`) follows its
+        // state at once; a loop needs a length to repeat.
+        match curve {
+            Curve::Tween { ms, .. } if !(ms.is_finite() && ms >= 0.) => {
+                return Err(mlua::Error::runtime("duration must be zero or more"));
+            }
+            Curve::Loop { ms, .. } if !(ms.is_finite() && ms > 0.) => {
+                return Err(mlua::Error::runtime("duration must be positive"));
+            }
+            _ => {}
         }
         let from: Option<Value> = opts.get("from")?;
         let to: Option<Value> = opts.get("to")?;

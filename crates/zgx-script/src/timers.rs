@@ -12,7 +12,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     future::{Future, poll_fn},
-    pin::Pin,
+    pin::{Pin, pin},
     rc::Rc,
     task::{Poll, Waker},
     time::Duration,
@@ -119,22 +119,28 @@ impl Timers {
         repeat: bool,
         mut fire: impl FnMut() -> bool + 'static,
     ) -> Stop {
-        let alive = Rc::new(Cell::new(true));
+        let alive = Rc::new(Running {
+            on: Cell::new(true),
+            asleep: Cell::new(None),
+        });
         let running = alive.clone();
         let clocks = self.clocks.clone();
         self.spawn(async move {
             let test = clocks.test.borrow().clone();
             loop {
-                match &test {
-                    Some(test) => test.sleep(period).await,
-                    // A window's next-frame timer is a millisecond's; a virtual
-                    // clock's frame hasn't ended, so `ui.after(0)` runs now.
-                    None if zgx::clock::is_virtual() => zgx::timer::sleep(period).await,
-                    None => zgx::timer::sleep(period.max(Duration::from_millis(1))).await,
-                }
+                let sleep = async {
+                    match &test {
+                        Some(test) => test.sleep(period).await,
+                        // A window's next-frame timer is a millisecond's; a virtual
+                        // clock's frame hasn't ended, so `ui.after(0)` runs now.
+                        None if zgx::clock::is_virtual() => zgx::timer::sleep(period).await,
+                        None => zgx::timer::sleep(period.max(Duration::from_millis(1))).await,
+                    }
+                };
+                running.until_stopped(pin!(sleep)).await;
                 if !running.get() || !fire() || !repeat {
                     // (What keeps its `Stop` may let it go: `Stop::done`.)
-                    running.set(false);
+                    running.on.set(false);
                     return;
                 }
             }
@@ -142,10 +148,43 @@ impl Timers {
         Stop(alive)
     }
 }
+/// What a timer and its `Stop` share.
+pub(crate) struct Running {
+    on: Cell<bool>,
+    /// Wakes the timer from its sleep.
+    asleep: Cell<Option<Waker>>,
+}
+impl Running {
+    /// Whether it still runs: not stopped, nor ended.
+    pub fn get(&self) -> bool {
+        self.on.get()
+    }
+    /// Stops it, waking it to go now: asleep until its time came, it kept
+    /// what `fire` holds (a script's function and all it captured) for as
+    /// long as it had been asked to wait.
+    pub fn stop(&self) {
+        if self.on.replace(false)
+            && let Some(asleep) = self.asleep.take()
+        {
+            asleep.wake();
+        }
+    }
+    /// `sleep`, or until it is stopped.
+    async fn until_stopped(&self, mut sleep: Pin<&mut impl Future<Output = ()>>) {
+        poll_fn(|cx| {
+            if !self.get() {
+                return Poll::Ready(());
+            }
+            self.asleep.set(Some(cx.waker().clone()));
+            sleep.as_mut().poll(cx)
+        })
+        .await
+    }
+}
 /// Stops its timer when dropped (or `stop`ped).
-pub(crate) struct Stop(Rc<Cell<bool>>);
+pub(crate) struct Stop(Rc<Running>);
 impl Stop {
-    pub fn handle(&self) -> Rc<Cell<bool>> {
+    pub fn handle(&self) -> Rc<Running> {
         self.0.clone()
     }
     /// Its timer has ended, or been stopped: nothing here to keep.
@@ -162,7 +201,7 @@ impl Stop {
 }
 impl Drop for Stop {
     fn drop(&mut self) {
-        self.0.set(false);
+        self.0.stop();
     }
 }
 
@@ -231,7 +270,40 @@ mod ended {
     use std::any::Any;
 
     fn stop(alive: bool) -> Box<dyn Any> {
-        Box::new(Stop(Rc::new(Cell::new(alive))))
+        Box::new(Stop(Rc::new(Running {
+            on: Cell::new(alive),
+            asleep: Cell::new(None),
+        })))
+    }
+
+    /// Stopped long before its time, a timer goes at once, and what it
+    /// would have called with it.
+    #[test]
+    fn a_timer_stopped_lets_go_of_what_it_holds() {
+        struct Woken(std::sync::atomic::AtomicBool);
+        impl std::task::Wake for Woken {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let timers = Timers::default();
+        timers.use_test_clock();
+        let held = Rc::new(());
+        let kept = held.clone();
+        let stop = timers.start(Duration::from_secs(3600), true, move || {
+            Rc::strong_count(&kept) > 0
+        });
+        // (No view runs its timers: run here.)
+        let mut timer = timers.pending.take().remove(0);
+        let woken = std::sync::Arc::new(Woken(Default::default()));
+        let waker = Waker::from(woken.clone());
+        let mut cx = std::task::Context::from_waker(&waker);
+        assert!(timer.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(Rc::strong_count(&held), 2);
+        drop(stop);
+        assert!(woken.0.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(timer.as_mut().poll(&mut cx).is_ready());
+        assert_eq!(Rc::strong_count(&held), 1);
     }
 
     #[test]

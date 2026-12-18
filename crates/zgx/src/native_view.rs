@@ -342,6 +342,13 @@ impl NativePlacement {
             None => (self.frame.width > 0. && self.frame.height > 0.).then_some(self.frame),
         }
     }
+    /// Whether it shows at all: under half a step of an 8-bit channel it is
+    /// only kept in the window (a page that goes on drawing behind an app's
+    /// own). What paints over one like that stays on the base plane, where a
+    /// frame is one surface and not two, and it takes no input.
+    pub fn seen(&self) -> bool {
+        self.opacity >= 0.5 / 255.
+    }
 }
 /// An overlay node with a backdrop blur: the platform blurs what lies under
 /// it (native views included) inside its rounded box, and the overlay plane
@@ -513,7 +520,7 @@ impl NativePointer {
         let split = natives.split();
         // The front-most page whose visible box holds the point.
         let under = split.natives().iter().rev().find_map(|placement| {
-            let visible = placement.visible()?;
+            let visible = placement.visible().filter(|_| placement.seen())?;
             let inside = x >= visible.x
                 && y >= visible.y
                 && x < visible.x + visible.width
@@ -843,7 +850,7 @@ impl Walk<'_> {
                     opacity,
                     order: self.split.natives.len(),
                 };
-                if let Some(visible) = placement.visible() {
+                if let Some(visible) = placement.visible().filter(|_| placement.seen()) {
                     self.native_rects.push(visible);
                 }
                 self.split.native_nodes.insert(item.id);
@@ -1173,11 +1180,15 @@ impl PlaneSplit {
             self.adjust(item, plane);
         }
     }
+    /// Whether the native view of `id` shows (`NativePlacement::seen`).
+    fn seen(&self, id: NodeId) -> bool {
+        self.native(id).is_none_or(NativePlacement::seen)
+    }
     /// Where pointer input at window point `(x, y)` goes: to a native view
     /// when zgx would target it there (see `InputDispatcher`'s hit testing:
     /// the front-most hit with a listener in its ancestry, the native node
-    /// counting as one), unless overlay paint is drawn there first. Disabled
-    /// or out-of-modal native views route to zgx (which ignores the input).
+    /// counting as one), unless overlay paint is drawn there first. Disabled,
+    /// unseen or out-of-modal native views route to zgx (which ignores the input).
     /// Never panics while zgx state is borrowed; then answers `Ui`.
     pub fn route(&self, scene: &Scene, input: &InputDispatcher, x: f32, y: f32) -> PointerRoute {
         if self.natives.is_empty() {
@@ -1213,7 +1224,7 @@ impl PlaneSplit {
             while let Some(id) = node {
                 if self.native_nodes.contains(&id) {
                     return match input.try_is_enabled(scene, id) {
-                        Some(true) => PointerRoute::Native(id),
+                        Some(true) if self.seen(id) => PointerRoute::Native(id),
                         _ => PointerRoute::Ui,
                     };
                 }
@@ -1275,7 +1286,10 @@ impl PlaneSplit {
             while let Some(id) = node {
                 if self.native_nodes.contains(&id) {
                     return match input.try_is_enabled(scene, id) {
-                        Some(true) => (PointerRoute::Native(id), RouteWhy::Native(id)),
+                        Some(true) if self.seen(id) => {
+                            (PointerRoute::Native(id), RouteWhy::Native(id))
+                        }
+                        Some(true) => (PointerRoute::Ui, RouteWhy::NotShown(id)),
                         None => (PointerRoute::Ui, RouteWhy::Busy),
                         Some(false) => (PointerRoute::Ui, input.why_not_enabled(scene, id)),
                     };

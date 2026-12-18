@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 use zgx::{
-    compose::{Context, NodeHandle, View, component, div, text, text_signal, virtual_list},
+    compose::{Context, NodeHandle, View, component, div, text_signal, virtual_list},
     input::{EventPhase, InputEvent, Key, PointerButton},
     reactive::{Effect, Signal, WeakRuntime},
     scene::{Color, Direction},
@@ -514,9 +514,15 @@ pub fn tree(
                 let (id_chosen, id_styled) = (id.clone(), id.clone());
                 let (label_row, chevron_row, expanded_row) =
                     (row.clone(), row.clone(), row.clone());
+                // Read as it changes: a row is kept by its id, an item
+                // renamed in place (`children` gives it another label) too.
+                let label = {
+                    let given = current.item.label.clone();
+                    move || row().map_or_else(|| given.clone(), |r| r.item.label)
+                };
                 let mut view = zgx::compose::row()
                     .role(Role::TreeItem)
-                    .accessible_label(current.item.label.clone())
+                    .accessible_label_when(label.clone())
                     .selected_when(move || chosen.with(|s| s.as_deref() == Some(&*id_chosen)))
                     .h(ROW)
                     .pr(8.)
@@ -577,7 +583,7 @@ pub fn tree(
                         }
                     }),
                 )
-                .child(text(current.item.label.clone()).truncate().apply(|t| {
+                .child(text_signal(label).truncate().apply(|t| {
                     if loading {
                         t.text_color(tok::TEXT_TERTIARY)
                     } else {

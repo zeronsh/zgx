@@ -100,6 +100,24 @@ fn reordered_rows_slide_from_where_they_were() {
     assert_eq!(h.ui.scene.borrow().transform(node).y, 0.);
 }
 
+/// A long list's rows far past the window go straight to their places;
+/// those in and near it slide.
+#[test]
+fn rows_far_out_of_the_window_do_not_slide() {
+    let rows: String = (0..400)
+        .map(|i| format!(r#"{{ id = "r{i}", h = 20 }},"#))
+        .collect();
+    let rows = format!(r#"{{ id = "b", h = 20 }}, {rows}"#);
+    let mut h = Harness::inline(&list(&rows, LINEAR, "column", "h = 100,"));
+    let far = h.find("r399").unwrap();
+    h.change("drop_b");
+    close(h.y("r0"), 20., "a row in view starts where it was");
+    close(h.y("r399"), 399. * 20., "one far below is in its place");
+    assert_eq!(h.ui.scene.borrow().transform(far).y, 0.);
+    h.run_ms(120.);
+    close(h.y("r0"), 0., "and slides to its place");
+}
+
 #[test]
 fn rows_of_any_height_slide_to_their_places() {
     let rows = r#"{ id = "a", h = 10 }, { id = "b", h = 30 }, { id = "c", h = 25 }"#;
