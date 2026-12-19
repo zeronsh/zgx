@@ -129,6 +129,51 @@ fn a_layer_that_lets_nothing_through_still_covers_what_is_under() {
     }
 }
 
+/// `display = "contents"` lays out no box of its own, so it has none to hit:
+/// what it holds lets the pointer through, and so does it.
+#[test]
+fn a_display_contents_node_takes_nothing_its_layer_lets_through() {
+    let code = format!(
+        r#"ui.div {{ display = "contents", {} }}"#,
+        layer(r#"ui.div { w_full = true, h_full = true }"#)
+    );
+    let mut h = over(&code);
+    assert_eq!(h.error(), None);
+    assert!(reaches(&mut h, "under"));
+}
+
+/// A component whose root another script adds beside is held in place
+/// (`display = "contents"`): with that script loaded, a layer the pointer
+/// passes through still lets it through.
+#[test]
+fn a_layer_another_script_adds_beside_still_lets_the_pointer_through() {
+    let app = format!(
+        r##"local Layer = ui.component(function()
+            return ui.div {{ id = "layer", {FILL}, pointer_events = "none",
+                ui.div {{ w_full = true, h_full = true }} }}
+        end)
+        return ui.overlay {{ w = 200, h = 100, on_key = function() return false end,
+            ui.button {{ id = "under", w = 200, h = 100, on_click = function() end, "under" }},
+            Layer {{}},
+        }}"##
+    );
+    let mut h = Harness::new(move |runtime| {
+        let host = zgx_script::ScriptHost::inline(runtime, "app", &app);
+        host.set_scripts(vec![zgx_script::Script::code(
+            "beside",
+            r##"ui.contribute { target = "#layer", after = ui.div { id = "added", w = 1, h = 1 } }"##,
+        )]);
+        host
+    });
+    h.frames(2);
+    assert_eq!(h.error(), None);
+    assert!(
+        h.find("added").is_some(),
+        "the script added beside the layer"
+    );
+    assert!(reaches(&mut h, "under"));
+}
+
 /// A contents node listening itself keeps what it was asked to hear.
 #[test]
 fn a_contents_node_with_a_handler_takes_it() {
