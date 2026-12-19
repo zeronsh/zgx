@@ -491,3 +491,34 @@ an_owner_filters_what_a_list_shows :: proc(t: ^testing.T) {
 	four, _ = ui.bounds(h, "word 4")
 	testing.expect(t, one[1] < four[1])
 }
+
+resolved_clicks: int
+@(private = "file")
+resolved_click :: proc "c" (data, user: rawptr) {(cast(^int)user)^ += int(uintptr(data))}
+@(private = "file")
+resolve_kind :: proc "c" (kind: cstring) -> rawptr {
+	return rawptr(resolved_click) if kind == "native_Callback" else nil
+}
+@(private = "file")
+resolved_build :: proc() -> ui.Node {
+	return ui.button({
+		ui.Prop{prop = ui.EXTRA_ON_CLICK, tag = ui.TAG_FN, a = ui.FN_RESOLVED, b = 3, c = u64(uintptr(&resolved_clicks))},
+		"Resolved",
+	})
+}
+
+// A host's view, made for its runtime, whose handler is a function the
+// resolver gives by kind: called with the property's b and c.
+@(test)
+a_hosts_view_calls_the_resolvers_function :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	testing.expect(t, ui.zgx_fn_resolver(resolve_kind))
+	testing.expect(t, !ui.zgx_fn_resolver(resolve_kind))
+	testing.expect_value(t, ui.raw_runtime(), ui.zgx_headless_runtime(ui.Raw_Headless(h)))
+	resolved_clicks = 0
+	ui.zgx_headless_mount(ui.Raw_Headless(h), ui.view_for(ui.raw_runtime(), resolved_build))
+	testing.expect(t, ui.click(h, "Resolved"))
+	testing.expect(t, ui.click(h, "Resolved"))
+	testing.expect_value(t, resolved_clicks, 6)
+}

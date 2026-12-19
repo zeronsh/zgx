@@ -17,6 +17,7 @@ use crate::{
 };
 #[doc(hidden)]
 pub mod areas;
+mod fn_kinds;
 /// A mesh's own triangles, made as a script's are (zgx-c's scenes).
 #[cfg(feature = "scene3d")]
 #[doc(hidden)]
@@ -24,6 +25,7 @@ pub use crate::scene3d::{Triangles, triangles};
 /// `ui.number`'s formatting and `ui.shortcut_text`'s keys, for C and Odin.
 #[doc(hidden)]
 pub use crate::{data::format_number, lower::shortcut_label as shortcut_text};
+pub use fn_kinds::{KINDS, RESOLVED, Resolve, resolve_with};
 use std::{ffi::c_void, mem::ManuallyDrop, rc::Rc};
 use zgx::{
     compose::{View, prelude::*},
@@ -348,41 +350,22 @@ pub type KeyedRowFn = unsafe extern "C" fn(
 /// A handler.
 pub type Callback = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void);
 
-/// What gives the function a [`tag::FN`] property's `a` names when that is
-/// [`bridged_fn`]'s word: the function of the kind it's read as (`F`'s
-/// [`TypeId`](std::any::TypeId)) that calls another's, the property's `b`
-/// and `c` saying whose (a wasm plugin's, `zgx-c`'s `plugins`).
-static BRIDGE: std::sync::OnceLock<fn(std::any::TypeId) -> usize> = std::sync::OnceLock::new();
-static BRIDGED: u8 = 0;
-
-/// The word a [`tag::FN`] property's `a` is when its function is called
-/// through [`bridge`]'s.
-pub fn bridged_fn() -> u64 {
-    &BRIDGED as *const u8 as u64
-}
-
-/// Sets what gives a bridged property's functions (once; later calls keep
-/// the first).
-pub fn bridge(f: fn(std::any::TypeId) -> usize) {
-    let _ = BRIDGE.set(f);
-}
-
 /// The function a [`tag::FN`] property's `a` names, read as kind `F`.
 ///
 /// # Safety
-/// `a` is a function of kind `F`, or [`bridged_fn`]'s word.
+/// `a` is a function of kind `F`, or [`RESOLVED`].
 pub unsafe fn prop_fn<F: Copy + 'static>(a: u64) -> F {
-    let at = if a == bridged_fn() {
-        BRIDGE.get().map_or(0, |b| b(std::any::TypeId::of::<F>()))
+    let at = if a == RESOLVED {
+        fn_kinds::resolved(std::any::TypeId::of::<F>())
     } else {
         a as usize
     };
     assert!(
         at != 0,
-        "no bridge for a function of kind {}",
+        "no function of kind {} for a resolved property",
         std::any::type_name::<F>()
     );
-    // SAFETY: a function of kind `F`, as the caller says or the bridge gives.
+    // SAFETY: a function of kind `F`, as the caller says or the resolver gives.
     unsafe { std::mem::transmute_copy::<usize, F>(&at) }
 }
 

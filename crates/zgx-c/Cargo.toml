@@ -48,10 +48,6 @@ scene3d = ["dep:zgx-3d", "zgx-script/scene3d", "zgx-script/gltf"]
 # and a player. Off by default: it links zgx-video. The prebuilt library
 # has it.
 video = ["dep:zgx-video", "dep:serde_json"]
-# Plugins (`zgx_plugin_*`, `src/plugins`): wasm modules written with zgx's
-# Odin bindings, run by Wasmtime with all of zgx and the system (WASI) to
-# call. Off by default: it links Wasmtime and its compiler.
-plugins = ["dep:wasmtime", "dep:wasmtime-wasi"]
 
 [dependencies]
 zgx = { path = "../zgx", default-features = false }
@@ -72,8 +68,6 @@ zgx-3d = { path = "../zgx-3d", features = ["gltf"], optional = true }
 # Videos (`src/embed/video.rs`), with `video`; its props are JSON.
 zgx-video = { path = "../zgx-video", default-features = false, optional = true }
 serde_json = { version = "1", optional = true }
-wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "std"], optional = true }
-wasmtime-wasi = { version = "51", default-features = false, features = ["p1"], optional = true }
 # Terminal sessions of the app's own, with no view (`zgx_session_*`).
 zgx-terminal = { path = "../zgx-terminal" }
 # Text measured with no window (`zgx_headless_*`, for tests).
