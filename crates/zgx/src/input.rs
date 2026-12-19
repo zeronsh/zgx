@@ -3246,10 +3246,11 @@ impl InputDispatcher {
     }
     /// Whether a hit on `hit` is on no box: a contents node (`switch`, a
     /// script's `ui.show`) fills the box of what it holds but has none of its
-    /// own, as CSS's `display: contents`, so only what it holds can take the
-    /// pointer, unless it listens itself.
+    /// own, and nor does a `display: contents` one (a script's, or what holds
+    /// a component in place for what scripts add beside it), so only what it
+    /// holds can take the pointer, unless it listens itself.
     pub(crate) fn boxless(&self, scene: &Scene, hit: NodeId) -> bool {
-        scene.is_contents(hit) && !self.has_listeners(hit)
+        (scene.is_contents(hit) || scene.is_display_contents(hit)) && !self.has_listeners(hit)
     }
     /// The cursor over `x, y`, from what a press there would reach: past what
     /// the pointer passes through, unless that says a cursor of its own (a
