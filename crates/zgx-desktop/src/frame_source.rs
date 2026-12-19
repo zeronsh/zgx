@@ -27,7 +27,7 @@ const PLAUSIBLE_SPACING_NS: std::ops::RangeInclusive<u64> = 2_000_000..=100_000_
 /// Record one observed output-time spacing into `spacings` if it represents
 /// consecutive refreshes rather than a pause or sleep gap. Returns whether the
 /// sample was recorded.
-#[cfg(test)]
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn record_spacing(
     spacings: &mut [u64; PERIOD_SAMPLES],
     cursor: &mut usize,
@@ -39,6 +39,44 @@ pub(crate) fn record_spacing(
     spacings[*cursor % PERIOD_SAMPLES] = spacing_ns;
     *cursor = cursor.wrapping_add(1);
     true
+}
+/// A display link's measurement history, protected by the registry lock.
+/// Times are nanoseconds on the host clock; the grid's last phase is separate.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct RefreshSamples {
+    started: Option<u64>,
+    previous: Option<u64>,
+    spacings: [u64; PERIOD_SAMPLES],
+    cursor: usize,
+}
+#[cfg(any(target_os = "macos", test))]
+impl RefreshSamples {
+    /// Only an actual link transition breaks consecutive samples; another
+    /// subscriber joining or leaving a running link does not.
+    fn set_running(&mut self, running: bool, now: u64) -> bool {
+        if running == self.started.is_some() {
+            return false;
+        }
+        self.started = running.then_some(now);
+        // A pause, however short, is not a consecutive refresh. Keep real
+        // spacings and the separate grid phase while the link is stopped.
+        self.previous = None;
+        true
+    }
+    /// Reject old callbacks before their phase or frame can reach a window.
+    fn sample(&mut self, now: u64, output: u64, nominal: Duration) -> Option<Duration> {
+        // CVDisplayLinkStop may leave a callback in flight. Its output can
+        // still be in the future after restart; inNow identifies the old run.
+        if now < self.started? || self.previous.is_some_and(|previous| output <= previous) {
+            return None;
+        }
+        if let Some(previous) = self.previous {
+            record_spacing(&mut self.spacings, &mut self.cursor, output - previous);
+        }
+        self.previous = Some(output);
+        Some(refresh_period(nominal, &self.spacings))
+    }
 }
 /// Full refresh rate to request from `CADisplayLink` when demanding full-rate
 /// frames. Prefers the screen's hardware maximum (`NSScreen.maximumFramesPerSecond`)
@@ -289,6 +327,7 @@ mod display_link {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
+    #[cfg_attr(test, derive(Default))]
     struct SmpteTime {
         subframes: i16,
         subframe_divisor: i16,
@@ -302,6 +341,7 @@ mod display_link {
     }
     #[repr(C)]
     #[derive(Clone, Copy)]
+    #[cfg_attr(test, derive(Default))]
     struct CvTimeStamp {
         version: u32,
         video_time_scale: i32,
@@ -312,6 +352,36 @@ mod display_link {
         smpte_time: SmpteTime,
         flags: u64,
         reserved: u64,
+    }
+    impl CvTimeStamp {
+        fn valid_host_time(&self) -> Option<u64> {
+            // CVBase.h: kCVTimeStampHostTimeValid = (1L << 1).
+            (self.flags & (1 << 1) != 0).then_some(self.host_time)
+        }
+    }
+    #[cfg(test)]
+    mod timestamp_tests {
+        use super::*;
+
+        #[test]
+        fn host_time_requires_its_validity_flag() {
+            for flags in [0, 1, 8, 1 | 8] {
+                let stamp = CvTimeStamp {
+                    host_time: 123,
+                    flags,
+                    ..Default::default()
+                };
+                assert_eq!(stamp.valid_host_time(), None);
+                assert_eq!(
+                    CvTimeStamp {
+                        flags: flags | 2,
+                        ..stamp
+                    }
+                    .valid_host_time(),
+                    Some(123)
+                );
+            }
+        }
     }
     // CoreVideo's CVTimeStamp is 80 bytes (CVSMPTETime 24).
     const _: () = assert!(size_of::<CvTimeStamp>() == 80 && size_of::<SmpteTime>() == 24);
@@ -403,13 +473,9 @@ mod display_link {
     struct Entry {
         /// Immortal: see the module comment.
         link: usize,
-        running: bool,
         subscribers: Vec<Arc<Subscriber>>,
         grid: Arc<Grid>,
-        /// The latest spacings between consecutive output times (ns), a ring
-        /// `refresh_period` reads, and where the next goes.
-        spacings: [AtomicU64; super::PERIOD_SAMPLES],
-        spaced: AtomicU64,
+        samples: RefreshSamples,
     }
     #[derive(Default)]
     struct Registry {
@@ -425,7 +491,7 @@ mod display_link {
 
     extern "C" fn output(
         _link: *mut CvDisplayLink,
-        _now: *const CvTimeStamp,
+        now: *const CvTimeStamp,
         output: *const CvTimeStamp,
         _flags_in: u64,
         _flags_out: *mut u64,
@@ -433,6 +499,13 @@ mod display_link {
     ) -> i32 {
         // SAFETY: CoreVideo passes a valid timestamp for this callback.
         let output = unsafe { *output };
+        // SAFETY: CoreVideo also supplies this callback's current timestamp.
+        let now = unsafe { *now };
+        let (Some(callback_now), Some(output_host)) =
+            (now.valid_host_time(), output.valid_host_time())
+        else {
+            return 0;
+        };
         let display = context as usize as u32;
         let period = output.video_refresh_period.max(1) as f64;
         let scale = output.video_time_scale.max(1) as f64;
@@ -440,40 +513,28 @@ mod display_link {
         let index = (output.video_time as f64 / period).round().max(0.) as u64;
         // SAFETY: reads the monotonic host clock.
         let host_now = unsafe { mach_absolute_time() };
-        let ahead = nanos(output.host_time as i128 - host_now as i128).clamp(0, 1_000_000_000);
-        let guard = registry();
-        let Some(entry) = guard.as_ref().and_then(|r| r.displays.get(&display)) else {
+        let ahead = nanos(output_host as i128 - host_now as i128).clamp(0, 1_000_000_000);
+        let mut guard = registry();
+        let Some(entry) = guard.as_mut().and_then(|r| r.displays.get_mut(&display)) else {
             return 0;
         };
         // The output time: exactly on the display's refresh grid (the
         // callback's `now`, when it runs, wanders by up to 2 ms). Its spacing
         // from the last is the display's period, whatever mode it reports.
-        let previous = entry
-            .grid
-            .refreshed
-            .swap(output.host_time, Ordering::AcqRel);
-        if previous != 0 && output.host_time > previous {
-            let spacing = nanos(output.host_time as i128 - previous as i128)
-                .clamp(0, u64::MAX as i128) as u64;
-            // Ignore stop/start gaps (`VSYNC_RESYNC` or display sleep): writing
-            // >100 ms gaps into the 8-slot ring evicts real refresh spacings and
-            // forces `refresh_period` back to the mode's nominal 60 Hz period.
-            if super::PLAUSIBLE_SPACING_NS.contains(&spacing) {
-                let at =
-                    entry.spaced.fetch_add(1, Ordering::Relaxed) as usize % super::PERIOD_SAMPLES;
-                entry.spacings[at].store(spacing, Ordering::Relaxed);
-            }
-        }
-        let spacings = std::array::from_fn(|at| entry.spacings[at].load(Ordering::Relaxed));
-        let interval = super::refresh_period(nominal, &spacings);
+        let Some(interval) = entry.samples.sample(
+            nanos(callback_now as i128) as u64,
+            nanos(output_host as i128) as u64,
+            nominal,
+        ) else {
+            return 0;
+        };
+        entry.grid.refreshed.store(output_host, Ordering::Release);
         // Refreshes counted on the measured grid where the nominal period
         // is another: video time in nominal periods would repeat an index
         // (two refreshes to one), and the frame clock resolves each once.
         let off = (interval.as_secs_f64() / nominal.as_secs_f64() - 1.).abs() > 0.01;
         let index = match off {
-            true => {
-                (nanos(output.host_time as i128) as f64 / interval.as_nanos() as f64).round() as u64
-            }
+            true => (nanos(output_host as i128) as f64 / interval.as_nanos() as f64).round() as u64,
             false => index,
         };
         let frame = Frame {
@@ -522,10 +583,12 @@ mod display_link {
                 .subscribers
                 .iter()
                 .any(|s| s.active.load(Ordering::Acquire) && !s.view_clock.load(Ordering::Acquire));
-            (wanted != entry.running).then(|| {
-                entry.running = wanted;
-                (entry.link, wanted)
-            })
+            // SAFETY: reads the monotonic host clock before starting the link.
+            let now = nanos(unsafe { mach_absolute_time() } as i128) as u64;
+            entry
+                .samples
+                .set_running(wanted, now)
+                .then_some((entry.link, wanted))
         };
         if let Some((link, start)) = change {
             let link = link as *mut CvDisplayLink;
@@ -564,11 +627,9 @@ mod display_link {
         // deliberately (never started, so it never calls back).
         registry.displays.entry(display).or_insert(Entry {
             link: link as usize,
-            running: false,
             subscribers: Vec::new(),
             grid: Arc::default(),
-            spacings: Default::default(),
-            spaced: AtomicU64::new(0),
+            samples: RefreshSamples::default(),
         });
         true
     }
@@ -1421,6 +1482,99 @@ mod compositor_clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FAST_NS: u64 = 8_333_333;
+    const SLOW_NS: u64 = 16_666_667;
+
+    fn measured_refresh() -> (RefreshSamples, u64) {
+        let mut samples = RefreshSamples::default();
+        let mut at = 1_000_000_000;
+        samples.set_running(true, at);
+        for _ in 0..=PERIOD_SAMPLES {
+            at += FAST_NS;
+            samples.sample(at - 1_000, at, Duration::from_nanos(SLOW_NS));
+        }
+        (samples, at)
+    }
+
+    #[test]
+    fn refresh_samples_keep_real_period_across_short_restarts() {
+        let (mut samples, mut at) = measured_refresh();
+        for _ in 0..PERIOD_SAMPLES * 2 {
+            samples.set_running(false, at + 1);
+            at += 25_000_000;
+            samples.set_running(true, at);
+            at += FAST_NS;
+            assert_eq!(
+                samples.sample(at - 1_000, at, Duration::from_nanos(SLOW_NS)),
+                Some(Duration::from_nanos(FAST_NS)),
+                "a short pause is not a refresh"
+            );
+        }
+    }
+
+    #[test]
+    fn refresh_samples_reject_stopped_stale_and_reordered_callbacks() {
+        let (mut samples, at) = measured_refresh();
+        let nominal = Duration::from_nanos(SLOW_NS);
+        samples.set_running(false, at + 1);
+        assert_eq!(samples.sample(at + 2, at + FAST_NS, nominal), None);
+        let restart = at + 3;
+        samples.set_running(true, restart);
+        // An old callback may describe an output still in the future after
+        // restart. Its original inNow, not output or execution time, is old.
+        assert_eq!(samples.sample(at + 2, at + FAST_NS, nominal), None);
+        let first = restart + FAST_NS;
+        assert_eq!(
+            samples.sample(first - 1_000, first, nominal),
+            Some(Duration::from_nanos(FAST_NS))
+        );
+        assert_eq!(samples.sample(first, first, nominal), None);
+        assert_eq!(samples.sample(first + 1, first - 1, nominal), None);
+        let second = first + FAST_NS;
+        assert_eq!(
+            samples.sample(second - 1_000, second, nominal),
+            Some(Duration::from_nanos(FAST_NS))
+        );
+    }
+
+    #[test]
+    fn refresh_samples_follow_actual_rate_changes_and_keep_displays_independent() {
+        let (mut first, mut at) = measured_refresh();
+        let (second, _) = measured_refresh();
+        for rate in [SLOW_NS, FAST_NS] {
+            for _ in 0..PERIOD_SAMPLES {
+                at += rate;
+                first.sample(at - 1_000, at, Duration::from_nanos(SLOW_NS));
+            }
+            assert_eq!(
+                refresh_period(Duration::ZERO, &first.spacings),
+                Duration::from_nanos(rate)
+            );
+            assert_eq!(
+                refresh_period(Duration::ZERO, &second.spacings),
+                Duration::from_nanos(FAST_NS)
+            );
+        }
+    }
+
+    #[test]
+    fn refresh_samples_keep_continuity_when_subscribers_share_a_running_link() {
+        let mut samples = RefreshSamples::default();
+        let mut at = 1_000_000_000;
+        samples.set_running(true, at);
+        let nominal = Duration::from_nanos(SLOW_NS);
+        for i in 0..4 {
+            assert!(!samples.set_running(true, at));
+            at += FAST_NS;
+            let expected = if i < 3 {
+                nominal
+            } else {
+                Duration::from_nanos(FAST_NS)
+            };
+            assert_eq!(samples.sample(at - 1_000, at, nominal), Some(expected));
+        }
+    }
 
     const REFRESH: Duration = Duration::from_nanos(16_666_667);
     fn ms(ms: f64) -> Duration {
