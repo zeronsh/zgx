@@ -114,6 +114,17 @@ typedef struct {
 uint32_t zgx_abi(void);
 zgx_view *zgx_view_build(const zgx_tree *tree);
 void zgx_view_free(zgx_view *view);
+/* A FN property whose a is ZGX_FN_RESOLVED is called through the function
+ * resolve gives for its kind (asked once a kind; null for none), its b and c
+ * that function's data and user: for a host whose functions aren't native
+ * pointers (a wasm module's, a VM's). A kind is named by its module and
+ * type in zgx-script's native trees ("native_Callback", "components_RowFn":
+ * zgx_script::native::KINDS lists them). Set once: false for null, or if
+ * one was set before (which stays). ZGX_FN_RESOLVED is no function's
+ * address, nor a wasm module's function index. */
+#define ZGX_FN_RESOLVED UINT64_MAX
+typedef const void *(*zgx_fn_resolve)(const char *kind);
+bool zgx_fn_resolver(zgx_fn_resolve resolve);
 
 const void *zgx_state_int_new(const zgx_runtime *runtime, int64_t value);
 int64_t zgx_state_int_get(const void *state);

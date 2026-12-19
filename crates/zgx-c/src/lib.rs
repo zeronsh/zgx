@@ -41,8 +41,6 @@ pub mod events;
 pub mod media;
 pub mod overlays;
 pub mod platform;
-#[cfg(feature = "plugins")]
-pub mod plugins;
 pub mod reactive;
 pub mod text;
 pub mod windows;
@@ -107,6 +105,14 @@ pub unsafe fn take_view(view: *mut View) -> View {
 pub unsafe extern "C" fn zgx_view_free(view: *mut View) {
     // SAFETY: the caller's.
     drop(unsafe { take_view(view) });
+}
+
+/// Sets what gives a property's function by kind as zgx calls it, for a
+/// `FN` property whose `a` is `ZGX_FN_RESOLVED`: false for null, or if one
+/// was set before (which stays).
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_fn_resolver(resolve: Option<zgx_script::native::Resolve>) -> bool {
+    resolve.is_some_and(zgx_script::native::resolve_with)
 }
 
 // States: one set of functions per type, each a direct call on the

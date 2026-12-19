@@ -1317,7 +1317,6 @@ contribute :: proc {
 	contribute_plain,
 	contribute_with,
 	contribute_wrap,
-	contribute_plugin,
 }
 
 @(private)
@@ -1491,23 +1490,30 @@ setup :: proc "c" (data: rawptr, app: Raw_App) {
 // Opens a window and runs until the app quits (as its last window closes,
 // unless `app.keep_running`), `build` making its interface (once: what
 // changes, changes through states). 0 when it ran; 1 when it couldn't
-// start; `RUN_BAD_APPLICATION_ID`. Built for wasm, the module is a plugin
-// instead (`plugin`): the app loading it shows `build`'s interface where it
-// puts it, `window` its own.
+// start; `RUN_BAD_APPLICATION_ID`.
 run :: proc(window: Window, build: proc() -> Node, app: App_Options = {}) -> int {
 	assert(zgx_abi() == ABI, "zgx: the library and these bindings are of different versions")
-	if app.application_id != "" {persist_storage(app_id = app.application_id)}
-	when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 {
-		plugin(build)
-		return 0
-	}
 	handler_context = context
 	running := Running{build}
+	if app.application_id != "" {persist_storage(app_id = app.application_id)}
 	raw := raw_app(window, app)
 	ran := int(zgx_app_run_with(&raw, setup, &running))
 	release_builder()
 	return ran
 }
+
+// The view `build` makes for runtime `rt`, given from outside these
+// bindings: a host that runs this code (a wasm module's, say) asking it for
+// a view to show.
+view_for :: proc(rt: Raw_Runtime, build: proc() -> Node) -> Raw_View {
+	handler_context = context
+	current_runtime = rt
+	return take(build())
+}
+
+// The runtime the interface runs in (`run`'s, `headless`'s, `view_for`'s),
+// for C functions that take one: nil outside.
+raw_runtime :: proc() -> Raw_Runtime {return current_runtime}
 
 // Headless: an interface with no window, for tests.
 
@@ -1689,8 +1695,8 @@ destroy :: proc(h: Headless) {
 	release_builder()
 }
 
-// Where what outlives a call is kept: the heap natively, a wasm module's own
-// memory in a plugin (which has no other heap).
+// Where what outlives a call is kept: the heap natively, the module's own
+// memory in wasm (which has no other heap).
 @(private)
 kept_allocator :: #force_inline proc() -> runtime.Allocator {
 	when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 {

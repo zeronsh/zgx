@@ -180,6 +180,10 @@ Raw_Setup :: #type proc "c" (data: rawptr, app: Raw_App)
 Raw_Text_Out :: distinct rawptr
 Raw_Items_Out :: distinct rawptr
 Raw_Build :: #type proc "c" (data: rawptr, user: rawptr) -> Raw_View
+// What gives a property's function by kind (`zgx_fn_resolver`): a `TAG_FN`
+// property whose `a` is `FN_RESOLVED`.
+Raw_Fn_Resolve :: #type proc "c" (kind: cstring) -> rawptr
+FN_RESOLVED :: max(u64)
 Raw_Free :: #type proc "c" (data: rawptr, user: rawptr)
 Raw_Filter_Text :: #type proc "c" (data: rawptr, user: rawptr, text: [^]u8, len: uint, out: Raw_Text_Out)
 Raw_Filter_Bool :: #type proc "c" (data: rawptr, user: rawptr, value: bool) -> bool
@@ -193,6 +197,7 @@ foreign lib {
 	zgx_abi :: proc() -> u32 ---
 	zgx_view_build :: proc(tree: ^Raw_Tree) -> Raw_View ---
 	zgx_view_free :: proc(view: Raw_View) ---
+	zgx_fn_resolver :: proc(resolve: Raw_Fn_Resolve) -> bool ---
 
 	zgx_state_int_new :: proc(runtime: Raw_Runtime, value: i64) -> rawptr ---
 	zgx_state_int_get :: proc(state: rawptr) -> i64 ---
@@ -244,10 +249,6 @@ foreign lib {
 
 	zgx_owner_new :: proc(runtime: Raw_Runtime, name: [^]u8, len: uint) -> u64 ---
 	zgx_contribute :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, place: u32, priority: i32, build: Raw_Build, data, user: rawptr, free: Raw_Free) -> i32 ---
-	// Plugins (plugins.odin).
-	zgx_plugin_load :: proc(runtime: Raw_Runtime, wasm: [^]u8, len: uint) -> Plugin ---
-	zgx_plugin_view :: proc(plugin: Plugin) -> Raw_View ---
-	zgx_plugin_free :: proc(plugin: Plugin) ---
 	zgx_filter_text :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Text, data, user: rawptr, free: Raw_Free) -> i32 ---
 	zgx_filter_bool :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Bool, data, user: rawptr, free: Raw_Free) -> i32 ---
 	zgx_filter_number :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Number, data, user: rawptr, free: Raw_Free) -> i32 ---
