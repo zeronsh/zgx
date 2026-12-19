@@ -12,8 +12,8 @@ scrolling on screen").
     python3 scripts/macos_scroll_probe.py target/release --rounds 3
 
 Apps: `appkit` (an NSTableView in an NSScrollView, the gesture posted to its
-own process), `zgx` (zgx's live-scroll path as it ships: tiles),
-`zgx-drawables` (live scrolls through drawables, `ZGX_SCROLL_DRAWABLES=1`).
+own process), `zgx` (zgx's live-scroll path as it ships: drawables),
+`zgx-tiles` (live scrolls through tiles, `ZGX_SCROLL_DRAWABLES=0`).
 Tapes: `steady` and `fling` (wheel gestures), `anim-scroll` and `anim-move`
 (steady animations, no input; `--tapes anim-scroll,anim-move`);
 `--env APP=K=V` adds a variable to an app's runs (`--env
@@ -173,7 +173,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("bins", type=Path, help="directory with zgx-run and zgx (target/release)")
     parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--apps", default="appkit,zgx,zgx-drawables")
+    parser.add_argument("--apps", default="appkit,zgx,zgx-tiles")
     parser.add_argument("--tapes", default="steady,fling")
     parser.add_argument("--env", action="append", default=[], help="APP=NAME=VALUE")
     parser.add_argument("--bins-for", action="append", default=[], help="APP=DIR: that app from another build")
@@ -187,7 +187,7 @@ def main() -> int:
     probe, ref = build(out)
     apps = args.apps.split(",")
     envs: dict[str, dict] = {app: {} for app in apps}
-    envs.setdefault("zgx-drawables", {})["ZGX_SCROLL_DRAWABLES"] = "1"
+    envs.setdefault("zgx-tiles", {})["ZGX_SCROLL_DRAWABLES"] = "0"
     for item in args.env:
         app, assignment = item.split("=", 1)
         name, value = assignment.split("=", 1)

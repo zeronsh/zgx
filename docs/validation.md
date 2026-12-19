@@ -1672,8 +1672,9 @@ a half and three quarters of the height, and from those it counts:
 The runner alternates the apps over rounds and prints medians, with each
 run's CPU for the app and for the window server (`ps`, in % of a core). A
 run whose window another app covers (an overlay ordered front) is tried
-again 30 s later. The apps are `appkit`, `zgx` (as it ships), and
-`zgx-drawables` (live scrolls through drawables, `ZGX_SCROLL_DRAWABLES=1`).
+again 30 s later. The apps are
+`appkit`, `zgx`, and `zgx-tiles` (live scrolls through tiles,
+`ZGX_SCROLL_DRAWABLES=0`).
 
 The probe takes the front, so it refuses to run unless the input has been idle
 for 20 minutes, and it fails a run if someone touches the machine during it.
@@ -1698,8 +1699,9 @@ refresh and a half later. The present log (`ZGX_PRESENT_LOG=1`) shows why:
 a drawable is handed over about 1.5 ms after its refresh starts, but shown
 three refreshes after it. Two frames stand queued ahead of it in the
 window server; the frame itself is short. Tiles, like AppKit, show a frame
-sooner but miss more refreshes. Since then live scrolls take tiles by
-default: input to present is what a user feels.
+sooner but miss more refreshes, and each missed refresh is a frame
+skipped on screen, so live scrolls take drawables by default
+(`ZGX_SCROLL_DRAWABLES=0` selects tiles).
 
 Tiles missed those refreshes on the window server's latch, not by being
 late. Lined up with the present log (`ZGX_PRESENT_LOG=1`), zgx handed each
