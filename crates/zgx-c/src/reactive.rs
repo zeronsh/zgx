@@ -154,6 +154,24 @@ pub unsafe extern "C" fn zgx_ref_count(r: *const c_void) -> u32 {
     unsafe { node_ref(r) }.count() as u32
 }
 
+/// The selector naming the elements that hold the ref while anime runs
+/// (`.zgx-ref-` and its address in hex), written to `out` (`cap` bytes);
+/// its length, whatever `cap` is. Bindings ask for it rather than write it,
+/// as only zgx knows where the ref is.
+///
+/// # Safety
+/// `out` has room for `cap` bytes (or is null and `cap` 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_selector(r: *const c_void, out: *mut u8, cap: usize) -> usize {
+    let s = format!(".zgx-ref-{:x}", r as u64);
+    let n = s.len().min(cap);
+    if n > 0 {
+        // SAFETY: the caller's.
+        unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), out, n) };
+    }
+    s.len()
+}
+
 /// Where its first node is laid out in the window: `x`, `y`, width and
 /// height into `out`, followed as nodes mount and go. False while none is
 /// mounted.

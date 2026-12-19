@@ -374,16 +374,16 @@ switch_view :: proc {
 	switch_view_bool,
 }
 switch_view_int :: proc(value: Int, case_of: proc(value: int) -> Node, keep_focus := false, hold: Focus_Hold = nil, data: rawptr = nil) -> Node {
-	return switch_on({prop = in_containers(EXTRA_SWITCH_VALUE), tag = TAG_STATE_INT, a = u64(uintptr(value))}, call_case, rawptr(case_of), keep_focus, hold, data)
+	return switch_on({prop = in_containers(EXTRA_SWITCH_VALUE), tag = TAG_STATE_INT, a = u64(uintptr(value))}, rawptr(call_case), rawptr(case_of), keep_focus, hold, data)
 }
 switch_view_str :: proc(value: Str, case_of: proc(value: string) -> Node, keep_focus := false, hold: Focus_Hold = nil, data: rawptr = nil) -> Node {
-	return switch_on({prop = in_containers(EXTRA_SWITCH_VALUE), tag = TAG_STATE_STR, a = u64(uintptr(value))}, call_case_str, rawptr(case_of), keep_focus, hold, data)
+	return switch_on({prop = in_containers(EXTRA_SWITCH_VALUE), tag = TAG_STATE_STR, a = u64(uintptr(value))}, rawptr(call_case_str), rawptr(case_of), keep_focus, hold, data)
 }
 switch_view_bool :: proc(value: Bool, case_of: proc(value: bool) -> Node, keep_focus := false, hold: Focus_Hold = nil, data: rawptr = nil) -> Node {
-	return switch_on({prop = in_containers(EXTRA_SWITCH_VALUE), tag = TAG_STATE_BOOL, a = u64(uintptr(value))}, call_case_bool, rawptr(case_of), keep_focus, hold, data)
+	return switch_on({prop = in_containers(EXTRA_SWITCH_VALUE), tag = TAG_STATE_BOOL, a = u64(uintptr(value))}, rawptr(call_case_bool), rawptr(case_of), keep_focus, hold, data)
 }
 @(private)
-switch_on :: proc(value: Raw_Prop, call: proc "c" (data, user: rawptr, value: u64, out: ^Raw_Tree), case_of: rawptr, keep_focus: bool, hold: Focus_Hold, data: rawptr) -> Node {
+switch_on :: proc(value: Raw_Prop, call: rawptr, case_of: rawptr, keep_focus: bool, hold: Focus_Hold, data: rawptr) -> Node {
 	own := [3]Raw_Prop {
 		value,
 		{prop = in_containers(EXTRA_SWITCH_CASE), tag = TAG_FN, a = u64(uintptr(rawptr(call))), b = u64(uintptr(case_of)), c = u64(uintptr(data))},
@@ -504,10 +504,10 @@ Case_Str :: struct {
 	text: string,
 }
 @(private)
-call_case_str :: proc "c" (data: rawptr, user: rawptr, value: u64, out: ^Raw_Tree) {
+call_case_str :: proc "c" (data: rawptr, user: rawptr, value: ^Raw_Str, out: ^Raw_Tree) {
 	context = handler_context
 	context.user_ptr = user if user != nil else context.user_ptr
-	lent := (cast(^Raw_Str)uintptr(value))^
+	lent := value^
 	c := Case_Str{cast(proc(value: string) -> Node)data, string(lent.at[:lent.len])}
 	row_tree(proc(r: Row) -> Node {c := cast(^Case_Str)r.data; return c.f(c.text)}, {data = &c}, out)
 }

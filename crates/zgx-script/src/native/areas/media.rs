@@ -317,11 +317,11 @@ pub unsafe fn handle<T>(a: u64) -> Option<Arc<T>> {
         Arc::from_raw(raw)
     })
 }
-fn fn_of<F: Copy>(p: &RawProp) -> Option<Called<F>> {
+fn fn_of<F: Copy + 'static>(p: &RawProp) -> Option<Called<F>> {
     (p.tag == tag::FN && p.a != 0).then(|| {
         // SAFETY: a function of this type, the caller's (`F` a function
         // pointer, the size of `usize`).
-        let f: F = unsafe { std::mem::transmute_copy::<usize, F>(&(p.a as usize)) };
+        let f: F = unsafe { crate::native::prop_fn::<F>(p.a) };
         called(f, p)
     })
 }
@@ -1004,7 +1004,7 @@ pub(super) unsafe fn apply(view: View, own: &[RawProp]) -> View {
 #[inline(never)]
 unsafe fn first_effect(p: &RawProp) {
     // SAFETY: the caller's.
-    let f: FxFn = unsafe { std::mem::transmute::<usize, FxFn>(p.a as usize) };
+    let f: FxFn = unsafe { crate::native::prop_fn::<FxFn>(p.a) };
     // SAFETY: the caller's; a handle it gives is ours to let go of.
     let made = unsafe { f(p.b as usize as *mut c_void, p.c as usize as *mut c_void) };
     if let (false, Some((_, release))) = (made.is_null(), FX_HOOK.get()) {

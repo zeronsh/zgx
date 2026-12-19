@@ -23,15 +23,18 @@ ZGX_LIB :: #config(ZGX_LIB, "foreign:zgx/" + PLATFORM + ("/shared/" when ZGX_SHA
 // C++, an optimized one only with video (zgx-c's `video` runs Luau
 // compositions); one that calls none never names it. Linux's never does:
 // it holds its C++ runtime.
-ZGX_CXX :: #config(ZGX_CXX, #exists("foreign:zgx/" + PLATFORM + "/static/links-c++"))
+ZGX_CXX :: #config(ZGX_CXX, false) when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 else #config(ZGX_CXX, #exists("foreign:zgx/" + PLATFORM + "/static/links-c++"))
 // Linked in its place when it isn't: a library already named.
 CXX_LIB :: "system:c++" when ZGX_CXX && ODIN_OS == .Darwin else "system:stdc++" when ZGX_CXX else "system:c"
 
-when !#exists(ZGX_LIB) {
+when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 {
+	foreign import lib "zgx"
+} else when !#exists(ZGX_LIB) {
 	#panic("zgx: no " + ZGX_LIB + "; put a release's files in a folder and pass -collection:foreign=<folder> (bindings/odin/README.md)")
 }
 
-when ZGX_SHARED {
+when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 {
+} else when ZGX_SHARED {
 	foreign import lib {ZGX_LIB}
 } else when ODIN_OS == .Darwin {
 	// What the Rust library links (`--print native-static-libs`). Dead
@@ -156,11 +159,11 @@ Raw_Recipe :: struct {
 	props_len:  uint,
 	options:    [4]u16,
 }
-#assert(size_of(Raw_Layer) == 28)
-#assert(size_of(Raw_Recipe) == 40)
-#assert(size_of(Raw_Node) == 20)
-#assert(size_of(Raw_Prop) == 32)
-#assert(size_of(Raw_Tree) == 48)
+when size_of(rawptr) == 8 {#assert(size_of(Raw_Layer) == 28)}
+when size_of(rawptr) == 8 {#assert(size_of(Raw_Recipe) == 40)}
+when size_of(rawptr) == 8 {#assert(size_of(Raw_Node) == 20)}
+when size_of(rawptr) == 8 {#assert(size_of(Raw_Prop) == 32)}
+when size_of(rawptr) == 8 {#assert(size_of(Raw_Tree) == 48)}
 
 Raw_View :: distinct rawptr
 Raw_Runtime :: distinct rawptr
@@ -314,6 +317,7 @@ foreign lib {
 	zgx_ref_new :: proc(runtime: Raw_Runtime) -> rawptr ---
 	zgx_ref_release :: proc(ref: rawptr) ---
 	zgx_ref_count :: proc(ref: rawptr) -> u32 ---
+	zgx_ref_selector :: proc(ref: rawptr, out: [^]u8, cap: uint) -> uint ---
 	zgx_ref_bounds :: proc(ref: rawptr, out: ^[4]f32) -> bool ---
 	zgx_ref_hold_out :: proc(ref: rawptr) -> bool ---
 	zgx_ref_focus :: proc(ref: rawptr, scroll: bool) -> bool ---

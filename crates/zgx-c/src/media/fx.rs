@@ -225,7 +225,7 @@ unsafe fn wrap(view: View, p: &RawProp) -> View {
         return view;
     }
     // SAFETY: an `FxFn`, the caller's.
-    let f: FxFn = unsafe { std::mem::transmute::<usize, FxFn>(p.a as usize) };
+    let f: FxFn = unsafe { zgx_script::native::prop_fn::<FxFn>(p.a) };
     let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
     let mut last: Option<Fx> = None;
     view.fx_with(move || {

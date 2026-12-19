@@ -151,8 +151,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
         .iter()
         .find(|p| p.prop == extra::BUILD_FN && p.tag == tag::FN && p.a != 0)?;
     // SAFETY: a function of this type, the caller's.
-    let f: crate::native::RowFn =
-        unsafe { std::mem::transmute::<usize, crate::native::RowFn>(p.a as usize) };
+    let f: crate::native::RowFn = unsafe { crate::native::prop_fn::<crate::native::RowFn>(p.a) };
     let (f, data, user) = called(f, p);
     let view = component(move |cx| {
         given_in(cx, || {
@@ -224,8 +223,8 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             }
             extra::ON_CLEANUP if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: Callback = unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
-                let cleanup = Cleanup(called(f, p));
+                let f: Callback = unsafe { crate::native::prop_fn::<Callback>(p.a) };
+                let cleanup = Cleanup(called(f, p), p.a);
                 view = view.on_mount(move |handle| handle.retain(cleanup));
             }
             _ => {}
@@ -235,16 +234,13 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
 }
 
 /// Calls its function as it drops: with its node (unless a build of its
-/// tree taking its place calls it instead, `native::carried`).
-struct Cleanup((Callback, *mut c_void, *mut c_void));
+/// tree taking its place calls it instead, `native::carried`, which knows
+/// it by its property's words: `a` as given, not the function read from it).
+struct Cleanup((Callback, *mut c_void, *mut c_void), u64);
 impl Drop for Cleanup {
     fn drop(&mut self) {
         let (f, data, user) = self.0;
-        if crate::native::carried((
-            f as usize as u64,
-            data as usize as u64,
-            user as usize as u64,
-        )) {
+        if crate::native::carried((self.1, data as usize as u64, user as usize as u64)) {
             return;
         }
         // SAFETY: the caller's, live while the node is.

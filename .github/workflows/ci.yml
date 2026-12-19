@@ -291,6 +291,7 @@ jobs:
       - name: Luau format
         run: stylua --check .
       - run: cargo clippy --workspace --all-targets --features zgx-desktop/webkitgtk,zgx-desktop/ladybird,zgx-desktop/audio,zgx-run/audio-all --locked -- -D warnings
+      - run: cargo clippy -p zgx-c --all-targets --features plugins,video,scene3d --locked -- -D warnings
       # Feature gating stays honest: the crates build without their defaults,
       # on the oldest Rust they claim (`rust-version`): a check this job
       # makes anyway, so the minimum costs only the toolchain's download.
@@ -971,6 +972,28 @@ jobs:
       # test runs leave out.
       - name: zgx-c
         run: cargo test -p zgx-c --locked
+      # Plugins: the example apps and zgx's Odin tests, built for wasm
+      # (wasi_wasm64p32) and run through the plugin edge; and the edge is
+      # what the headers say (tests/plugin_generated.rs). The Odin whose
+      # test runner builds for wasi (its terminal package, from dev-2026-12).
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/odin-dev-2026-12
+          key: ${{ env.ZGX_CACHE_KIND }}odin-dev-2026-12-linux-amd64
+      - name: zgx-c plugins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          dir="$HOME/.local/odin-dev-2026-12"
+          if [ ! -x "$dir/odin" ]; then
+            scripts/fetch_release.sh odin-lang/Odin dev-2026-12 odin-linux-amd64-dev-2026-12.tar.gz "$dir.tar.gz"
+            echo "ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01  $dir.tar.gz" | sha256sum --check --strict -
+            mkdir -p "$dir"
+            tar xzf "$dir.tar.gz" -C "$dir" --strip-components=1
+            rm "$dir.tar.gz"
+          fi
+          ODIN="$dir/odin" cargo test -p zgx-c --features plugins,video,scene3d --locked --test plugins --test plugin_generated
       # zgx-script's tests of native trees: the `native` feature, which
       # zgx-c turns on and the workspace's test runs leave off.
       - name: zgx-script, native trees

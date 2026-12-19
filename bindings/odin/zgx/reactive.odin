@@ -257,7 +257,7 @@ use_computed :: proc {
 // A `T`, zeroed, that the build owns: freed as what it built goes. What a
 // row's effects and handlers are given, in place of a closure's captures.
 use_new :: proc($T: typeid) -> ^T {
-	p := new(T, runtime.heap_allocator())
+	p := new(T, kept_allocator())
 	own(.Memory, p)
 	return p
 }
@@ -307,12 +307,12 @@ on_heap :: proc {
 }
 @(private)
 on_heap_array :: proc(a: ^[dynamic]$T) {
-	if a.allocator.procedure == nil {a.allocator = runtime.heap_allocator()}
+	if a.allocator.procedure == nil {a.allocator = kept_allocator()}
 }
 @(private)
 on_heap_map :: proc(m: ^map[$K]$V) {
 	raw := (^runtime.Raw_Map)(m)
-	if raw.allocator.procedure == nil {raw.allocator = runtime.heap_allocator()}
+	if raw.allocator.procedure == nil {raw.allocator = kept_allocator()}
 }
 // `a` emptied for a call to fill, on the heap (`on_heap`).
 @(private)
@@ -327,7 +327,7 @@ own :: proc(kind: Owned_Kind, handle: rawptr) {
 		return
 	}
 	if owned.allocator.procedure == nil {
-		owned = make([dynamic]Owned, runtime.heap_allocator())
+		owned = make([dynamic]Owned, kept_allocator())
 	}
 	append(&owned, Owned{kind, handle})
 }
@@ -337,7 +337,7 @@ own :: proc(kind: Owned_Kind, handle: rawptr) {
 // node's are the last written).
 @(private)
 hold_owned :: proc(mark: int) {
-	heap := runtime.heap_allocator()
+	heap := kept_allocator()
 	held := new([]Owned, heap)
 	held^ = make([]Owned, len(owned) - mark, heap)
 	copy(held^, owned[mark:])
@@ -350,7 +350,7 @@ hold_owned :: proc(mark: int) {
 }
 @(private)
 release_owned :: proc(data: rawptr) {
-	heap := runtime.heap_allocator()
+	heap := kept_allocator()
 	held := (^[]Owned)(data)
 	// The last made first: an effect stops before the states it reads go.
 	#reverse for o in held^ {
@@ -1107,7 +1107,7 @@ writes_made: u64
 write_out :: proc(state: rawptr, before: Write_Before) -> Optimistic {
 	writes_made += 1
 	on_heap(&writes_out)
-	if state not_in writes_out {writes_out[state] = make([dynamic]Written, runtime.heap_allocator())}
+	if state not_in writes_out {writes_out[state] = make([dynamic]Written, kept_allocator())}
 	append(&writes_out[state], Written{writes_made, before})
 	return {state, writes_made}
 }

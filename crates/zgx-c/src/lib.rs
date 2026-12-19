@@ -41,6 +41,8 @@ pub mod events;
 pub mod media;
 pub mod overlays;
 pub mod platform;
+#[cfg(feature = "plugins")]
+pub mod plugins;
 pub mod reactive;
 pub mod text;
 pub mod windows;

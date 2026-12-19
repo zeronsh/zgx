@@ -1,6 +1,7 @@
 // Notes: a live list with a text box under it. Enter adds what was typed
 // and clears the box; a thread of its own, standing in for a remote peer,
-// posts a note every few seconds (`ui.post`), which shows as it arrives.
+// posts a note every few seconds (`ui.post`), which shows as it arrives
+// (where there are threads: not in a plugin, wasm having none).
 //
 //	bindings/odin/build.sh
 //	odin run bindings/odin/examples/notes \
@@ -85,6 +86,10 @@ feed :: proc() {
 }
 
 main :: proc() {
+	when !thread.IS_SUPPORTED {
+		ui.run({title = "Notes", width = 420, height = 560}, app)
+		return
+	}
 	sync.atomic_store(&feeding, true)
 	peer := thread.create_and_start(feed)
 	ui.run({title = "Notes", width = 420, height = 560}, app)

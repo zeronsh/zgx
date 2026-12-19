@@ -441,7 +441,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
             }
             extra::THEME if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: ThemeFn = unsafe { std::mem::transmute::<usize, ThemeFn>(p.a as usize) };
+                let f: ThemeFn = unsafe { crate::native::prop_fn::<ThemeFn>(p.a) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 view = theme_scope_with(
                     // SAFETY: the caller's: a live `ThemeOverride`, or null.
@@ -491,7 +491,7 @@ fn number(p: &RawProp) -> Option<f32> {
 fn row_fn(p: &RawProp) -> Option<Called<RowFn>> {
     (p.tag == tag::FN && p.a != 0).then(|| {
         // SAFETY: a function of this type, the caller's.
-        let f: RowFn = unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) };
+        let f: RowFn = unsafe { crate::native::prop_fn::<RowFn>(p.a) };
         called(f, p)
     })
 }
@@ -675,6 +675,7 @@ unsafe fn show_of(own: &[RawProp]) -> View {
 /// As [`crate::native::build`]'s.
 unsafe fn switch_of(own: &[RawProp]) -> View {
     let (mut value, mut case, mut keep) = (None, None, None);
+    let mut case_a = 0;
     for p in own {
         match p.prop {
             // SAFETY (each): the caller's.
@@ -687,7 +688,10 @@ unsafe fn switch_of(own: &[RawProp]) -> View {
             extra::SWITCH_VALUE if p.tag == tag::STATE_BOOL => {
                 value = Some(Chooser::Bool(unsafe { held::<bool>(p.a) }))
             }
-            extra::SWITCH_CASE => case = row_fn(p),
+            extra::SWITCH_CASE => {
+                case = row_fn(p);
+                case_a = p.a;
+            }
             extra::SWITCH_KEEP_FOCUS if p.a != 0 => {
                 // SAFETY: the caller's: a live hold (zgx-c's).
                 keep = Some(unsafe { &*(p.a as usize as *const FocusHold) }.clone());
@@ -710,18 +714,40 @@ unsafe fn switch_of(own: &[RawProp]) -> View {
             let build = move |v: bool, cx: &mut Context| unsafe { row_view(cx, case, v as u64) };
             switch_by(keep, move || value.get(), build)
         }
-        Chooser::Text(value) => switch_by(
-            keep,
-            move || value.get(),
-            move |v: String, cx| {
-                let text = crate::native::RawStr::of(&v);
-                // SAFETY: as above; `text` lent for the call, `v` outliving it.
-                unsafe { row_view(cx, case, &text as *const _ as u64) }
-            },
-        ),
+        Chooser::Text(value) => {
+            let (_, data, user) = case;
+            // SAFETY: the case's function, read as the kind a text's is.
+            let f = unsafe { crate::native::prop_fn::<CaseTextFn>(case_a) };
+            switch_by(
+                keep,
+                move || value.get(),
+                move |v: String, cx| {
+                    let text = crate::native::RawStr::of(&v);
+                    super::reactive::given(cx, || {
+                        let mut out = RawTree::EMPTY;
+                        // SAFETY: as above; `text` lent for the call, `v`
+                        // outliving it.
+                        unsafe {
+                            f(data, user, &text, &mut out);
+                            build_row(&out)
+                        }
+                    })
+                },
+            )
+        }
     }
     .contents()
 }
+
+/// `SWITCH_CASE`'s function where the switch chooses by text: told the
+/// text chosen (lent for the call) where a number's case is told its
+/// number, as Odin's `call_case_str` reads it.
+pub type CaseTextFn = unsafe extern "C" fn(
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+    text: *const crate::native::RawStr,
+    out: *mut RawTree,
+);
 
 /// What a switch chooses by.
 enum Chooser {
@@ -807,13 +833,12 @@ unsafe fn each_through(own: &[RawProp], filtering: Option<crate::points::Filteri
             (extra::EACH_ROW, _) => row = row_fn(p),
             (extra::EACH_KEYS, tag::FN) if p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: KeysFn = unsafe { std::mem::transmute::<usize, KeysFn>(p.a as usize) };
+                let f: KeysFn = unsafe { crate::native::prop_fn::<KeysFn>(p.a) };
                 keys = Some(called(f, p));
             }
             (extra::EACH_KEYED_ROW, tag::FN) if p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: KeyedRowFn =
-                    unsafe { std::mem::transmute::<usize, KeyedRowFn>(p.a as usize) };
+                let f: KeyedRowFn = unsafe { crate::native::prop_fn::<KeyedRowFn>(p.a) };
                 keyed_row = Some(called(f, p));
             }
             _ => {}
@@ -955,26 +980,24 @@ unsafe fn sized_list_of(own: &[RawProp]) -> View {
             (core::LIST_FOLLOW, tag::BOOL) => follow = p.word != 0,
             // SAFETY (each function): one of this type, the caller's.
             (core::LIST_KEYS, tag::FN) if p.a != 0 => {
-                let f: KeysFn = unsafe { std::mem::transmute::<usize, KeysFn>(p.a as usize) };
+                let f: KeysFn = unsafe { crate::native::prop_fn::<KeysFn>(p.a) };
                 keys = Some(called(f, p));
             }
             (core::LIST_KEYED_ROW, tag::FN) if p.a != 0 => {
-                let f: KeyedRowFn =
-                    unsafe { std::mem::transmute::<usize, KeyedRowFn>(p.a as usize) };
+                let f: KeyedRowFn = unsafe { crate::native::prop_fn::<KeyedRowFn>(p.a) };
                 keyed_row = Some(called(f, p));
             }
             (extra::LIST_HEIGHTS, tag::FN) if p.a != 0 => {
-                let f: HeightsFn = unsafe { std::mem::transmute::<usize, HeightsFn>(p.a as usize) };
+                let f: HeightsFn = unsafe { crate::native::prop_fn::<HeightsFn>(p.a) };
                 heights = Some(called(f, p));
             }
             (extra::LIST_STICKY, tag::FN) if p.a != 0 => {
-                let f: StickyFn = unsafe { std::mem::transmute::<usize, StickyFn>(p.a as usize) };
+                let f: StickyFn = unsafe { crate::native::prop_fn::<StickyFn>(p.a) };
                 sticky = Some(called(f, p));
             }
             (extra::LIST_STICKY_TOP, tag::NUM) => inset = f64::from_bits(p.a) as f32,
             (extra::LIST_ESTIMATE, tag::FN) if p.a != 0 => {
-                let f: EstimateFn =
-                    unsafe { std::mem::transmute::<usize, EstimateFn>(p.a as usize) };
+                let f: EstimateFn = unsafe { crate::native::prop_fn::<EstimateFn>(p.a) };
                 estimate = Some(called(f, p));
             }
             (prop, _) if list_option(prop) => options.push(*p),
