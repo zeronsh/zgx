@@ -523,6 +523,9 @@ fn the_header_and_the_bindings_declare_every_function() {
         header_text += &read(&format!("include/zgx_{}.h", area.name));
         odin_text += &read(&format!("../../bindings/odin/zgx/{}.odin", area.name));
     }
+    // Plugins, a feature of its own: its loading, not the edge it writes.
+    lib += &read("src/plugins/mod.rs");
+    header_text += &read("include/zgx_plugins.h");
     let mut exported = names(&lib, "extern \"C\" fn ", "(");
     // The states' four each, the macro's.
     exported.extend(names(&lib, ": ", ","));

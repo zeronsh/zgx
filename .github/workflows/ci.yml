@@ -923,6 +923,10 @@ jobs:
         with:
           path: ~/.local/odin-dev-2026-11a
           key: ${{ env.ZGX_CACHE_KIND }}odin-dev-2026-11a-linux-amd64
+      # wasm-ld, which Odin links wasm with (the plugins below): the CI image
+      # has it (lld); a hosted runner doesn't.
+      - name: wasm-ld
+        run: command -v wasm-ld || sh .github/apt-install.sh lld
       - name: Odin bindings
         env:
           GH_TOKEN: ${{ github.token }}
@@ -994,6 +998,10 @@ jobs:
             rm "$dir.tar.gz"
           fi
           ODIN="$dir/odin" cargo test -p zgx-c --features plugins,video,scene3d --locked --test plugins --test plugin_generated
+          # An Odin app loading the counter, built for wasm, as a plugin,
+          # with the library the Odin bindings step unpacked.
+          ODIN="$dir/odin" bindings/odin/tests/plugin_host/run.sh target/odin-plugin-host \
+            -collection:lib=bindings/odin -collection:foreign=target/odin-foreign
       # zgx-script's tests of native trees: the `native` feature, which
       # zgx-c turns on and the workspace's test runs leave off.
       - name: zgx-script, native trees
