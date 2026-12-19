@@ -207,7 +207,7 @@ unsafe fn scene3d(own: &[RawProp]) -> Option<View> {
             }
             (extra::SCENE_TARGET, tag::FN) if p.a != 0 => {
                 // SAFETY: the caller's: a function of this type.
-                let f: extra::SceneVecFn = unsafe { std::mem::transmute(p.a as usize) };
+                let f: extra::SceneVecFn = unsafe { crate::native::prop_fn(p.a) };
                 let (data, user) = called(p);
                 target = Some(Box::new(move || {
                     let mut out = [0.; 3];
@@ -218,12 +218,12 @@ unsafe fn scene3d(own: &[RawProp]) -> Option<View> {
             }
             (extra::SCENE_ON_CLICK, tag::FN) if p.a != 0 => {
                 // SAFETY: the caller's: a function of this type.
-                let f: extra::SceneHitFn = unsafe { std::mem::transmute(p.a as usize) };
+                let f: extra::SceneHitFn = unsafe { crate::native::prop_fn(p.a) };
                 click = Some((f, called(p)));
             }
             (extra::SCENE_ON_HOVER, tag::FN) if p.a != 0 => {
                 // SAFETY: the caller's: a function of this type.
-                let f: extra::SceneHoverFn = unsafe { std::mem::transmute(p.a as usize) };
+                let f: extra::SceneHoverFn = unsafe { crate::native::prop_fn(p.a) };
                 hover = Some((f, called(p)));
             }
             _ => {}
@@ -275,7 +275,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     for p in own {
         if p.prop == extra::SOUND && p.tag == tag::FN && p.a != 0 {
             // SAFETY: the caller's: a function of this type, as wide as `usize`.
-            let f: crate::native::Callback = unsafe { std::mem::transmute(p.a as usize) };
+            let f: crate::native::Callback = unsafe { crate::native::prop_fn(p.a) };
             let (data, user) = (
                 p.b as usize as *mut std::ffi::c_void,
                 p.c as usize as *mut _,

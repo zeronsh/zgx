@@ -2,7 +2,6 @@
 // segmented, stepper, disclosure, select, combobox, tabs.
 package zgx_test
 
-import "base:runtime"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -218,7 +217,7 @@ Changes :: struct {
 a_controlled_control_tells_its_change_and_shows_the_apps_value :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
-	c := Changes{saved = ui.state(false), asked = make([dynamic]bool, runtime.heap_allocator())}
+	c := Changes{saved = ui.state(false), asked = make([dynamic]bool, context.allocator)}
 	defer delete(c.asked)
 	fruit := ui.state("apple")
 	ui.mount(h, ui.column({

@@ -32,7 +32,8 @@ void zgx_shortcut_text(const uint8_t *keys, size_t len, zgx_text_fn f, void *dat
 bool zgx_i18n_load(const zgx_runtime *runtime, const uint8_t *dir, size_t dir_len, const uint8_t *source, size_t source_len, zgx_text_fn why, void *data, void *user);
 /* A message's argument: its name, and a number (ZGX_TAG_NUM, `a` its
  * double's bits), text (ZGX_TAG_STR, `a` its bytes, `b` how many) or a
- * state read as it formats (ZGX_TAG_STATE_INT, _NUM, _STR, `a` it). */
+ * state read as it formats (ZGX_TAG_STATE_INT, _NUM, _STR, or _BOOL as
+ * "true" or "false"; `a` it). */
 typedef struct zgx_message_arg {
     zgx_str name;
     uint8_t tag;

@@ -448,31 +448,25 @@ unsafe fn read(own: &[RawProp]) -> Read {
             extra::TABS_ITEMS if p.a != 0 => r.list = Some(unsafe { held::<Vec<u64>>(p.a) }),
             extra::TABS_LABEL if p.tag == tag::FN && p.a != 0 => {
                 r.tab_label = Some(called(
-                    unsafe { std::mem::transmute::<usize, TabLabelFn>(p.a as usize) },
+                    unsafe { crate::native::prop_fn::<TabLabelFn>(p.a) },
                     p,
                 ));
             }
             extra::TABS_PANEL if p.tag == tag::FN && p.a != 0 => {
-                r.panel = Some(called(
-                    unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) },
-                    p,
-                ));
+                r.panel = Some(called(unsafe { crate::native::prop_fn::<RowFn>(p.a) }, p));
             }
             extra::TABS_ON_CLOSE if p.tag == tag::FN && p.a != 0 => {
                 r.on_close = Some(called(
-                    unsafe { std::mem::transmute::<usize, super::events::PayloadFn>(p.a as usize) },
+                    unsafe { crate::native::prop_fn::<super::events::PayloadFn>(p.a) },
                     p,
                 ));
             }
             extra::TABS_ON_MOVE if p.tag == tag::FN && p.a != 0 => {
-                r.on_move = Some(called(
-                    unsafe { std::mem::transmute::<usize, MovedFn>(p.a as usize) },
-                    p,
-                ));
+                r.on_move = Some(called(unsafe { crate::native::prop_fn::<MovedFn>(p.a) }, p));
             }
             extra::TABS_ON_TEAR_OFF if p.tag == tag::FN && p.a != 0 => {
                 r.on_tear_off = Some(called(
-                    unsafe { std::mem::transmute::<usize, super::events::PayloadFn>(p.a as usize) },
+                    unsafe { crate::native::prop_fn::<super::events::PayloadFn>(p.a) },
                     p,
                 ));
             }
@@ -491,13 +485,13 @@ unsafe fn read(own: &[RawProp]) -> Read {
             }
             extra::SELECT_OPTIONS if p.tag == tag::FN && p.a != 0 => {
                 r.select_options = Some(called(
-                    unsafe { std::mem::transmute::<usize, SelectFn>(p.a as usize) },
+                    unsafe { crate::native::prop_fn::<SelectFn>(p.a) },
                     p,
                 ));
             }
             extra::ON_CHANGE if p.tag == tag::FN && p.a != 0 => {
                 r.on_change = Some(called(
-                    unsafe { std::mem::transmute::<usize, ChangedFn>(p.a as usize) },
+                    unsafe { crate::native::prop_fn::<ChangedFn>(p.a) },
                     p,
                 ));
             }
@@ -510,7 +504,7 @@ unsafe fn read(own: &[RawProp]) -> Read {
             extra::COMBO_EMPTY if p.tag == tag::STR => r.empty = Some(unsafe { str_of(p) }.into()),
             extra::COMBO_ITEMS if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f = unsafe { std::mem::transmute::<usize, ItemsFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<ItemsFn>(p.a) };
                 r.items = Some(called(f, p));
             }
             extra::OPTION_LABEL if p.tag == tag::STR => {
@@ -525,7 +519,7 @@ unsafe fn read(own: &[RawProp]) -> Read {
             }
             extra::CONTENT if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: RowFn = unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) };
+                let f: RowFn = unsafe { crate::native::prop_fn::<RowFn>(p.a) };
                 r.content = Some(called(f, p));
                 r.contents.push(called(f, p));
             }
@@ -1288,7 +1282,7 @@ unsafe fn accessible(mut view: View, own: &[RawProp]) -> View {
                 numeric = Some(unsafe { held::<f64>(p.a) });
             }
             extra::ADJUST if p.tag == tag::FN && p.a != 0 => {
-                let f = unsafe { std::mem::transmute::<usize, ChangedFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<ChangedFn>(p.a) };
                 adjust = Some(called(f, p));
             }
             extra::ADJUST_KEYS => keys = p.tag == tag::BOOL && p.word != 0,

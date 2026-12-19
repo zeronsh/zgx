@@ -455,10 +455,10 @@ Raw_Window_Options :: struct {
 	flags, titlebar, glass, tabbing:             u32,
 	visible:                                     rawptr,
 }
-#assert(size_of(Raw_Window_Options) == 184)
-#assert(size_of(Raw_Menu_Entry) == 96)
-#assert(size_of(Raw_Display) == 64)
-#assert(size_of(Raw_Window_Info) == 32)
+when size_of(rawptr) == 8 {#assert(size_of(Raw_Window_Options) == 184)}
+when size_of(rawptr) == 8 {#assert(size_of(Raw_Menu_Entry) == 96)}
+when size_of(rawptr) == 8 {#assert(size_of(Raw_Display) == 64)}
+when size_of(rawptr) == 8 {#assert(size_of(Raw_Window_Info) == 32)}
 
 @(private)
 raw_window :: proc(w: Window) -> (r: Raw_Window_Options) {
@@ -539,11 +539,11 @@ call_window_free :: proc "c" (data, _: rawptr) {
 	context = handler_context
 	pack := cast(^Window_Pack)data
 	if pack.free != nil {pack.free(pack.data)}
-	free(pack, runtime.heap_allocator())
+	free(pack, kept_allocator())
 }
 @(private)
 window_pack :: proc(build: proc(data: rawptr, w: Window_Id) -> Node, data: rawptr, free: proc(data: rawptr)) -> ^Window_Pack {
-	pack := new(Window_Pack, runtime.heap_allocator())
+	pack := new(Window_Pack, kept_allocator())
 	pack^ = {build = build, free = free, data = data}
 	return pack
 }
@@ -659,10 +659,10 @@ call_item_closed :: proc "c" (data, _: rawptr, key: u64) {
 @(private)
 call_item_free :: proc "c" (data, _: rawptr) {
 	context = handler_context
-	free(cast(^Item_Pack)data, runtime.heap_allocator())
+	free(cast(^Item_Pack)data, kept_allocator())
 }
 windows :: proc(items: Item_Windows) -> Declared_Window {
-	pack := new(Item_Pack, runtime.heap_allocator())
+	pack := new(Item_Pack, kept_allocator())
 	pack.items = items
 	raw := Raw_Item_Windows{rawptr(items.count), call_item_keys, call_item_options, call_item_build, call_item_closed, pack, nil, call_item_free}
 	return Declared_Window(zgx_windows_follow(&raw))

@@ -543,16 +543,14 @@ impl Run {
                     tag::STATE_NUM => Part::Num(unsafe { held(p.a) }),
                     tag::STATE_STR => Part::Text(unsafe { held(p.a) }),
                     // SAFETY: a function of this type, the caller's.
-                    tag::FN if p.a != 0 => Part::Given(called(
-                        unsafe { std::mem::transmute::<usize, StyleFn>(p.a as usize) },
-                        p,
-                    )),
+                    tag::FN if p.a != 0 => {
+                        Part::Given(called(unsafe { crate::native::prop_fn::<StyleFn>(p.a) }, p))
+                    }
                     _ => continue,
                 }),
                 crate::native::extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
                     // SAFETY: a function of this type, the caller's.
-                    let f: Callback =
-                        unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
+                    let f: Callback = unsafe { crate::native::prop_fn::<Callback>(p.a) };
                     run.click = Some(called(f, p));
                 }
                 // SAFETY: the caller's.
@@ -561,7 +559,7 @@ impl Run {
                 }
                 super::overlays::extra::CONTEXT_MENU if p.tag == tag::FN && p.a != 0 => {
                     // SAFETY: a function of this type, the caller's.
-                    let f: RowFn = unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) };
+                    let f: RowFn = unsafe { crate::native::prop_fn::<RowFn>(p.a) };
                     run.menu = Some(called(f, p));
                 }
                 extra::STRIKE => run.strike = on(p),
@@ -822,15 +820,13 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
             extra::SELECTABLE => view = view.selectable(on(p)),
             extra::ON_SELECTION_COPY if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: SelectionCopyFn =
-                    unsafe { std::mem::transmute::<usize, SelectionCopyFn>(p.a as usize) };
+                let f: SelectionCopyFn = unsafe { crate::native::prop_fn::<SelectionCopyFn>(p.a) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 view = selection_copy(view, f, data, user);
             }
             extra::ON_LINK_OPEN if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: LinkOpenFn =
-                    unsafe { std::mem::transmute::<usize, LinkOpenFn>(p.a as usize) };
+                let f: LinkOpenFn = unsafe { crate::native::prop_fn::<LinkOpenFn>(p.a) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 view = link_guarded(view, f, data, user);
             }
@@ -850,7 +846,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
             // A virtual list's alone (a list with no offset is a column).
             extra::ROW_TEXT if p.tag == tag::FN && p.a != 0 && super::is_list(&view, kind) => {
                 // SAFETY: a function of this type, the caller's.
-                let f: RowTextFn = unsafe { std::mem::transmute::<usize, RowTextFn>(p.a as usize) };
+                let f: RowTextFn = unsafe { crate::native::prop_fn::<RowTextFn>(p.a) };
                 let (f, data, user) = called(f, p);
                 view = view.row_text(move |index| {
                     let mut len = 0;

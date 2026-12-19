@@ -25,6 +25,9 @@ double zgx_now(void);
 const void *zgx_ref_new(const zgx_runtime *runtime);
 void zgx_ref_release(const void *ref);
 uint32_t zgx_ref_count(const void *ref);
+/* The selector naming the ref's elements while anime runs, into `out`
+ * (`cap` bytes); its length. */
+size_t zgx_ref_selector(const void *ref, uint8_t *out, size_t cap);
 bool zgx_ref_bounds(const void *ref, float *out);
 bool zgx_ref_hold_out(const void *ref);
 /* Focus scrolled into view (`scroll` false: left where it is). */

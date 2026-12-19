@@ -75,7 +75,7 @@ building: Builder
 builder :: #force_inline proc() -> ^Builder {
 	b := &building
 	if b.nodes.allocator.procedure == nil {
-		heap := runtime.heap_allocator()
+		heap := kept_allocator()
 		b.nodes = make([dynamic]Raw_Node, heap)
 		b.props = make([dynamic]Raw_Prop, heap)
 		b.kids = make([dynamic]u32, heap)
@@ -272,7 +272,7 @@ reactive_text_data :: proc(f: proc(data: ^$T) -> string, data: ^T) -> Prop {
 text_lent: [dynamic]u8
 @(private)
 lend_text :: proc(s: string, temp: runtime.Arena_Temp, out: ^Raw_Prop) {
-	if text_lent.allocator.procedure == nil {text_lent = make([dynamic]u8, runtime.heap_allocator())}
+	if text_lent.allocator.procedure == nil {text_lent = make([dynamic]u8, kept_allocator())}
 	clear(&text_lent)
 	append(&text_lent, s)
 	runtime.default_temp_allocator_temp_end(temp)
@@ -1174,13 +1174,13 @@ call_post_free :: proc "c" (data, _: rawptr) {
 	context = handler_context if handler_context.allocator.procedure != nil else runtime.default_context()
 	pack := cast(^Post_Pack)data
 	if pack.free != nil {pack.free(pack.data)}
-	free(pack, runtime.heap_allocator())
+	free(pack, kept_allocator())
 }
 post_plain :: proc(f: proc()) {zgx_post(call_plain, rawptr(f), nil, nil)}
 post_typed :: proc(f: proc(data: ^$T), data: ^T) {zgx_post(call_with, rawptr(f), data, nil)}
 // `free` is called with `data` once, after `f` or in its place.
 post_freed :: proc(f: proc(data: ^$T), data: ^T, free: proc(data: ^T)) {
-	pack := new(Post_Pack, runtime.heap_allocator())
+	pack := new(Post_Pack, kept_allocator())
 	pack^ = {cast(proc(_: rawptr))f, cast(proc(_: rawptr))free, data}
 	zgx_post(call_post, pack, nil, call_post_free)
 }
@@ -1271,7 +1271,7 @@ call_free_pack :: proc "c" (data, _: rawptr) {
 	context = handler_context
 	pack := cast(^Pack)data
 	if pack.free != nil {pack.free(pack.data)}
-	free(pack, runtime.heap_allocator())
+	free(pack, kept_allocator())
 }
 
 // What `build` makes, put `place` each element `target` names, among other
@@ -1292,7 +1292,7 @@ contribute_with :: proc(
 	free: proc(data: ^T) = nil,
 	priority := 0,
 ) -> Compose_Error {
-	pack := new(Pack, runtime.heap_allocator())
+	pack := new(Pack, kept_allocator())
 	pack^ = {cast(proc(_: rawptr) -> Node)build, cast(proc(_: rawptr))free, data}
 	return Compose_Error(
 		zgx_contribute(current_runtime, u64(o), raw_data(target), uint(len(target)), u32(place), i32(priority), call_build_with, pack, nil, call_free_pack),
@@ -1490,12 +1490,18 @@ setup :: proc "c" (data: rawptr, app: Raw_App) {
 // Opens a window and runs until the app quits (as its last window closes,
 // unless `app.keep_running`), `build` making its interface (once: what
 // changes, changes through states). 0 when it ran; 1 when it couldn't
-// start; `RUN_BAD_APPLICATION_ID`.
+// start; `RUN_BAD_APPLICATION_ID`. Built for wasm, the module is a plugin
+// instead (`plugin`): the app loading it shows `build`'s interface where it
+// puts it, `window` its own.
 run :: proc(window: Window, build: proc() -> Node, app: App_Options = {}) -> int {
 	assert(zgx_abi() == ABI, "zgx: the library and these bindings are of different versions")
+	if app.application_id != "" {persist_storage(app_id = app.application_id)}
+	when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 {
+		plugin(build)
+		return 0
+	}
 	handler_context = context
 	running := Running{build}
-	if app.application_id != "" {persist_storage(app_id = app.application_id)}
 	raw := raw_app(window, app)
 	ran := int(zgx_app_run_with(&raw, setup, &running))
 	release_builder()
@@ -1680,4 +1686,15 @@ destroy :: proc(h: Headless) {
 	zgx_headless_free(Raw_Headless(h))
 	current_runtime = nil
 	release_builder()
+}
+
+// Where what outlives a call is kept: the heap natively, a wasm module's own
+// memory in a plugin (which has no other heap).
+@(private)
+kept_allocator :: #force_inline proc() -> runtime.Allocator {
+	when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 {
+		return runtime.default_wasm_allocator()
+	} else {
+		return runtime.heap_allocator()
+	}
 }

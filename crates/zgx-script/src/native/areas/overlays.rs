@@ -289,7 +289,7 @@ unsafe fn read(own: &[RawProp]) -> Read {
             }
             extra::BUILD if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: RowFn = unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) };
+                let f: RowFn = unsafe { crate::native::prop_fn::<RowFn>(p.a) };
                 r.build = Some(called(f, p));
             }
             extra::OPEN_OVER if p.tag == tag::STATE_STR && p.a != 0 => {
@@ -325,7 +325,7 @@ unsafe fn read(own: &[RawProp]) -> Read {
             extra::LAZY => r.eager = !on,
             extra::ON_CLOSE if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: Callback = unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
+                let f: Callback = unsafe { crate::native::prop_fn::<Callback>(p.a) };
                 r.on_close = Some((f, p.b as usize, p.c as usize));
             }
             extra::KEEP_OPEN => r.keep_open = on,
@@ -524,7 +524,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             }
             extra::CONTEXT_MENU if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: RowFn = unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) };
+                let f: RowFn = unsafe { crate::native::prop_fn::<RowFn>(p.a) };
                 let (f, data, user) = called(f, p);
                 view = view.context_menu(move |_| {
                     let mut out = RawTree::EMPTY;
@@ -537,8 +537,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             }
             extra::CONTEXT_MENU_SPAN if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: SpanMenuFn =
-                    unsafe { std::mem::transmute::<usize, SpanMenuFn>(p.a as usize) };
+                let f: SpanMenuFn = unsafe { crate::native::prop_fn::<SpanMenuFn>(p.a) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 view = view.context_menu_with_span(move |e, span| {
                     let at = [e.x, e.y, e.local_x, e.local_y];

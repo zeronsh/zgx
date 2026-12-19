@@ -334,10 +334,10 @@ unsafe fn read(own: &[RawProp]) -> Read {
     ///
     /// # Safety
     /// A function of type `F` in `a`.
-    unsafe fn f<F: Copy>(p: &RawProp) -> Option<Called<F>> {
+    unsafe fn f<F: Copy + 'static>(p: &RawProp) -> Option<Called<F>> {
         (p.tag == tag::FN && p.a != 0).then(|| {
             // SAFETY: the caller's: a function pointer, as wide as `usize`.
-            let f = unsafe { std::mem::transmute_copy::<usize, F>(&(p.a as usize)) };
+            let f = unsafe { crate::native::prop_fn::<F>(p.a) };
             (f, p.b as usize as *mut c_void, p.c as usize as *mut c_void)
         })
     }
@@ -650,7 +650,7 @@ mod library {
         let (label, on_open) = (r.label, r.on_open);
         let activate = r.on_activate.map(|(a, data, user)| {
             // SAFETY: a `SubmitFn` given for a tree.
-            let f = unsafe { std::mem::transmute::<usize, SubmitFn>(a as usize) };
+            let f = unsafe { crate::native::prop_fn::<SubmitFn>(a) };
             (f, data, user)
         });
         Some(component(move |cx| {
@@ -724,7 +724,7 @@ mod library {
         let (cell, on_edit) = (r.cell, r.on_edit);
         let on_activate = r.on_activate.map(|(a, data, user)| {
             // SAFETY: a `RowFn` given for a grid.
-            let f = unsafe { std::mem::transmute::<usize, RowFn>(a as usize) };
+            let f = unsafe { crate::native::prop_fn::<RowFn>(a) };
             (f, data, user)
         });
         let on_columns = r.on_columns;

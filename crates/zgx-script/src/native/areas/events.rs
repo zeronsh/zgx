@@ -466,7 +466,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 && p.a != 0 =>
             {
                 // SAFETY: a function of this type, the caller's.
-                let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
+                let f: EventFn = unsafe { crate::native::prop_fn::<EventFn>(p.a) };
                 handlers.0[(prop - extra::ON_KEY) as usize] = Some(Handler(
                     f,
                     p.b as usize as *mut c_void,
@@ -476,7 +476,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             }
             extra::ON_VISIBLE if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
+                let f: EventFn = unsafe { crate::native::prop_fn::<EventFn>(p.a) };
                 handlers.0[event::VISIBLE as usize] = Some(Handler(
                     f,
                     p.b as usize as *mut c_void,
@@ -486,7 +486,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             }
             extra::ON_NAVIGATE if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
+                let f: EventFn = unsafe { crate::native::prop_fn::<EventFn>(p.a) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 view = view.on_navigate(move |navigation| {
                     let e = RawEvent {
@@ -500,7 +500,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             }
             extra::ON_POINTER_LOCK if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
+                let f: EventFn = unsafe { crate::native::prop_fn::<EventFn>(p.a) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 view = view.on_event(move |cx| {
                     if cx.phase == EventPhase::Target
@@ -538,7 +538,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             }
             extra::ON_PASTE if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: PasteFn = unsafe { std::mem::transmute::<usize, PasteFn>(p.a as usize) };
+                let f: PasteFn = unsafe { crate::native::prop_fn::<PasteFn>(p.a) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 view = view.on_paste(move |text| {
                     let (at, len) = text.map_or((std::ptr::null(), 0), |t| (t.as_ptr(), t.len()));
@@ -563,7 +563,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 if p.tag == tag::FN && p.a != 0 =>
             {
                 // SAFETY: a function of this type, the caller's.
-                let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
+                let f: EventFn = unsafe { crate::native::prop_fn::<EventFn>(p.a) };
                 let h = Handler(f, p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 // SAFETY: the handler's data, the caller's.
                 view = unsafe { told(view, p.prop, h, f32::from_bits(p.word)) };
@@ -582,7 +582,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             }
             extra::ON_ACTION if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: ActionFn = unsafe { std::mem::transmute::<usize, ActionFn>(p.a as usize) };
+                let f: ActionFn = unsafe { crate::native::prop_fn::<ActionFn>(p.a) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 view = view.on_action(move |action: &Bound, cx| {
                     // SAFETY: the caller's.
@@ -594,7 +594,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             }
             extra::ON_COPY if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: CopyFn = unsafe { std::mem::transmute::<usize, CopyFn>(p.a as usize) };
+                let f: CopyFn = unsafe { crate::native::prop_fn::<CopyFn>(p.a) };
                 let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 view = view.on_selection_copy(move |request| {
                     let mut answer: Option<zgx::widgets::ClipboardContent> = None;

@@ -23,7 +23,6 @@ package zgx
 import "core:fmt"
 import "core:math"
 import "base:runtime"
-import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -76,7 +75,7 @@ anim_end :: proc(v: Anim_Value) -> Raw_Prop {
 @(private)
 say_why :: proc "c" (_, _: rawptr, at: [^]u8, len: uint) {
 	context = handler_context
-	fmt.eprintln("zgx:", string(at[:len]))
+	when ODIN_OS != .Freestanding {fmt.eprintln("zgx:", string(at[:len]))}
 }
 @(private)
 binding :: proc(raw: Raw_Anim, source: Anim_Source) -> Binding {
@@ -480,9 +479,7 @@ anime_selector :: proc(targets: Anime_Targets, buf: []u8) -> string {
 	case string:
 		return t
 	case Ref:
-		prefix := ".zgx-ref-"
-		copy(buf, prefix)
-		return string(buf[:len(prefix) + len(strconv.write_uint(buf[len(prefix):], u64(uintptr(t)), 16))])
+		return string(buf[:min(len(buf), int(zgx_ref_selector(rawptr(t), raw_data(buf), uint(len(buf)))))])
 	}
 	return ""
 }
@@ -524,7 +521,7 @@ animate_fields :: proc(fields: Anime_Fields, props: []Anime_Prop, opts := Animat
 	return Animation(zgx_animate_states(raw_data(raw), uint(len(raw)), true, anime_params(props, opts), say_why, nil, nil))
 }
 // Number states animated as one target's properties, each by its name.
-Anime_Fields :: distinct []Anime_Field
+Anime_Fields :: []Anime_Field
 Anime_Field :: struct {
 	name:  string,
 	state: Num,

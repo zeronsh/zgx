@@ -1,0 +1,7 @@
+---
+section: added
+---
+- **Plugins in wasm** (zgx-c's `plugins` feature, Odin): an app written with zgx's Odin bindings and built for `wasi_wasm64p32` is a plugin, its `ui.run` making the module one (`ui.plugin`): it loads into an app (`zgx_plugin_load`) and shows as its view (`zgx_plugin_view`). It has all of zgx: every function of the C interface is its import, translated at the edge, which `tests/plugin_generated.rs` writes from the headers (pointers rebased into its memory, what zgx gives back held as handles, every kind of function it gives zgx called back through its exports, property functions included through zgx-script's `prop_fn`). And the system as an app has it (WASI: every folder, the environment, standard streams, C's math). zgx's Odin tests run as one plugin and pass, but those that start a thread (wasm has none) or read a relative path (Odin's `wasi` files are the root's); the examples show as plugins. Odin's `int` is its native 64 bits there, as zgx's Int states are.
+- **A plugin is called on its own thread** (zgx-c): a function zgx calls from another (a session's wake) while the plugin runs waits to be called there, as the plugin next calls zgx or its call ends; any other waits for the plugin to be free.
+- **`zgx_ref_selector`** (zgx-c): the class that selects a ref's elements, as `ui.animate` takes them, written by zgx rather than worked out from the ref's address.
+- **`ui.switch_view` by text calls its chooser with the text** (zgx-script, `CaseTextFn`): lent to the call, not an index.

@@ -580,27 +580,27 @@ unsafe fn editor(own: &[RawProp]) -> Option<Box<dyn super::Editor>> {
             extra::DROP_CARET => o.no_drop_caret = p.tag == tag::BOOL && p.word == 0,
             extra::ON_COMMIT if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f = unsafe { std::mem::transmute::<usize, SubmitFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<SubmitFn>(p.a) };
                 o.commit = Some(called(f, p));
             }
             extra::ON_CARET if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: as above.
-                let f = unsafe { std::mem::transmute::<usize, CaretFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<CaretFn>(p.a) };
                 o.caret = Some(called(f, p));
             }
             extra::ON_TOP_LINE if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: as above.
-                let f = unsafe { std::mem::transmute::<usize, TopLineFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<TopLineFn>(p.a) };
                 o.top_line = Some(called(f, p));
             }
             extra::HIGHLIGHT if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: as above.
-                let f = unsafe { std::mem::transmute::<usize, HighlightFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<HighlightFn>(p.a) };
                 o.highlight = Some(called(f, p));
             }
             extra::DECORATIONS | extra::UNDERLINES if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: as above.
-                let f = unsafe { std::mem::transmute::<usize, RangesFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<RangesFn>(p.a) };
                 match p.prop {
                     extra::DECORATIONS => o.decorations = Some(called(f, p)),
                     _ => o.underlines = Some(called(f, p)),
@@ -647,39 +647,39 @@ unsafe fn editor(own: &[RawProp]) -> Option<Box<dyn super::Editor>> {
             }
             extra::LINE_INSETS if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: as above.
-                let f = unsafe { std::mem::transmute::<usize, LineInsetFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<LineInsetFn>(p.a) };
                 o.line_insets = Some(called(f, p));
             }
             extra::LINE_MARKS if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: as above.
-                let f = unsafe { std::mem::transmute::<usize, LineMarksFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<LineMarksFn>(p.a) };
                 o.line_marks = Some(called(f, p));
             }
             extra::GROUP_SCROLLBAR => o.group_scrollbar = on(p),
             extra::ATOM_WASH => o.atom_wash = Some((p.tag, p.word)),
             extra::ATOMS if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: as above.
-                let f = unsafe { std::mem::transmute::<usize, AtomsFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<AtomsFn>(p.a) };
                 o.atoms = Some(called(f, p));
             }
             extra::ON_ATOMS if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: as above.
-                let f = unsafe { std::mem::transmute::<usize, AtomsToldFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<AtomsToldFn>(p.a) };
                 o.told_atoms = Some(called(f, p));
             }
             extra::ON_ATOM_PRESS if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: as above.
-                let f = unsafe { std::mem::transmute::<usize, AtomPressFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<AtomPressFn>(p.a) };
                 o.atom_press = Some(called(f, p));
             }
             extra::ON_ATOM_HOVER if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: as above.
-                let f = unsafe { std::mem::transmute::<usize, AtomHoverFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<AtomHoverFn>(p.a) };
                 o.atom_hover = Some(called(f, p));
             }
             super::controls::extra::ON_CHANGE if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: as above.
-                let f = unsafe { std::mem::transmute::<usize, ChangedFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<ChangedFn>(p.a) };
                 o.change = Some(called(f, p));
             }
             _ => {}

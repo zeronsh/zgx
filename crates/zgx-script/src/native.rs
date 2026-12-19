@@ -348,6 +348,44 @@ pub type KeyedRowFn = unsafe extern "C" fn(
 /// A handler.
 pub type Callback = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void);
 
+/// What gives the function a [`tag::FN`] property's `a` names when that is
+/// [`bridged_fn`]'s word: the function of the kind it's read as (`F`'s
+/// [`TypeId`](std::any::TypeId)) that calls another's, the property's `b`
+/// and `c` saying whose (a wasm plugin's, `zgx-c`'s `plugins`).
+static BRIDGE: std::sync::OnceLock<fn(std::any::TypeId) -> usize> = std::sync::OnceLock::new();
+static BRIDGED: u8 = 0;
+
+/// The word a [`tag::FN`] property's `a` is when its function is called
+/// through [`bridge`]'s.
+pub fn bridged_fn() -> u64 {
+    &BRIDGED as *const u8 as u64
+}
+
+/// Sets what gives a bridged property's functions (once; later calls keep
+/// the first).
+pub fn bridge(f: fn(std::any::TypeId) -> usize) {
+    let _ = BRIDGE.set(f);
+}
+
+/// The function a [`tag::FN`] property's `a` names, read as kind `F`.
+///
+/// # Safety
+/// `a` is a function of kind `F`, or [`bridged_fn`]'s word.
+pub unsafe fn prop_fn<F: Copy + 'static>(a: u64) -> F {
+    let at = if a == bridged_fn() {
+        BRIDGE.get().map_or(0, |b| b(std::any::TypeId::of::<F>()))
+    } else {
+        a as usize
+    };
+    assert!(
+        at != 0,
+        "no bridge for a function of kind {}",
+        std::any::type_name::<F>()
+    );
+    // SAFETY: a function of kind `F`, as the caller says or the bridge gives.
+    unsafe { std::mem::transmute_copy::<usize, F>(&at) }
+}
+
 /// Text by place and length (UTF-8), as a C array holds it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -944,8 +982,7 @@ impl Plain<'_> {
                 match p.prop {
                     extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
                         // SAFETY: a function of this type, the caller's.
-                        let f: Callback =
-                            unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
+                        let f: Callback = unsafe { crate::native::prop_fn::<Callback>(p.a) };
                         let (data, user) =
                             (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                         // SAFETY: the caller's: live as long as the view.
@@ -1139,8 +1176,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
             match p.prop {
                 extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
                     // SAFETY: a function of this type, the caller's.
-                    let f: Callback =
-                        unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
+                    let f: Callback = unsafe { crate::native::prop_fn::<Callback>(p.a) };
                     let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                     // SAFETY: the caller's: live as long as the view.
                     view = view.on_click(move || unsafe { f(data, user) });
@@ -1427,7 +1463,7 @@ unsafe fn clicked(view: View, p: &RawProp) -> View {
         return view;
     }
     // SAFETY: a function of this type, the caller's.
-    let f: Callback = unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
+    let f: Callback = unsafe { crate::native::prop_fn::<Callback>(p.a) };
     let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
     // SAFETY: the caller's: live as long as the view.
     view.on_click(move || unsafe { f(data, user) })
@@ -1474,7 +1510,7 @@ unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
             },
             extra::FOLLOW if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f = unsafe { std::mem::transmute::<usize, StyleFn>(p.a as usize) };
+                let f = unsafe { crate::native::prop_fn::<StyleFn>(p.a) };
                 followed.push(Followed::Given(called(f, p)));
             }
             0xF000.. => {}
@@ -1911,10 +1947,9 @@ unsafe fn text_of(own: &[RawProp]) -> View {
             // SAFETY: the caller's.
             tag::STATE_STR => Part::Text(unsafe { held(p.a) }),
             // SAFETY: a function of this type, the caller's.
-            tag::FN if p.a != 0 => Part::Given(called(
-                unsafe { std::mem::transmute::<usize, StyleFn>(p.a as usize) },
-                p,
-            )),
+            tag::FN if p.a != 0 => {
+                Part::Given(called(unsafe { crate::native::prop_fn::<StyleFn>(p.a) }, p))
+            }
             _ => continue,
         });
     }
@@ -2098,7 +2133,7 @@ unsafe fn input_of(own: &[RawProp]) -> View {
             }
             (extra::ON_SUBMIT, tag::FN) if p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: SubmitFn = unsafe { std::mem::transmute::<usize, SubmitFn>(p.a as usize) };
+                let f: SubmitFn = unsafe { crate::native::prop_fn::<SubmitFn>(p.a) };
                 submit = Some(called(f, p));
             }
             // A scroll's `overscroll_contain`: a text area keeps its
@@ -2152,20 +2187,19 @@ unsafe fn list_of(own: &[RawProp]) -> View {
             (extra::LIST_OFFSET, tag::STATE_F32) => offset = Some(unsafe { held::<f32>(p.a) }),
             (extra::LIST_ROW, tag::FN) if p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: RowFn = unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) };
+                let f: RowFn = unsafe { crate::native::prop_fn::<RowFn>(p.a) };
                 row = Some(called(f, p));
             }
             (extra::LIST_MEASURED, tag::BOOL) => measured = p.word != 0,
             (extra::LIST_FOLLOW, tag::BOOL) => follow = p.word != 0,
             (extra::LIST_KEYS, tag::FN) if p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: KeysFn = unsafe { std::mem::transmute::<usize, KeysFn>(p.a as usize) };
+                let f: KeysFn = unsafe { crate::native::prop_fn::<KeysFn>(p.a) };
                 keys = Some(called(f, p));
             }
             (extra::LIST_KEYED_ROW, tag::FN) if p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
-                let f: KeyedRowFn =
-                    unsafe { std::mem::transmute::<usize, KeyedRowFn>(p.a as usize) };
+                let f: KeyedRowFn = unsafe { crate::native::prop_fn::<KeyedRowFn>(p.a) };
                 keyed = Some(called(f, p));
             }
             _ => {}

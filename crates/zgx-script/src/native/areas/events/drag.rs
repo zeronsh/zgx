@@ -99,10 +99,10 @@ impl Fn3<PayloadFn> {
 ///
 /// # Safety
 /// `p.a` is a function of type `F`, the caller's.
-unsafe fn fn_of<F: Copy>(p: &RawProp) -> Option<Fn3<F>> {
+unsafe fn fn_of<F: Copy + 'static>(p: &RawProp) -> Option<Fn3<F>> {
     (p.tag == tag::FN && p.a != 0).then(|| {
         // SAFETY: the caller's: a function pointer of type F.
-        let f = unsafe { std::mem::transmute_copy::<usize, F>(&(p.a as usize)) };
+        let f = unsafe { crate::native::prop_fn::<F>(p.a) };
         Fn3(f, p.b as usize as *mut c_void, p.c as usize as *mut c_void)
     })
 }
