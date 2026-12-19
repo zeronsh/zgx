@@ -244,6 +244,10 @@ foreign lib {
 
 	zgx_owner_new :: proc(runtime: Raw_Runtime, name: [^]u8, len: uint) -> u64 ---
 	zgx_contribute :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, place: u32, priority: i32, build: Raw_Build, data, user: rawptr, free: Raw_Free) -> i32 ---
+	// Plugins (plugins.odin).
+	zgx_plugin_load :: proc(runtime: Raw_Runtime, wasm: [^]u8, len: uint) -> Plugin ---
+	zgx_plugin_view :: proc(plugin: Plugin) -> Raw_View ---
+	zgx_plugin_free :: proc(plugin: Plugin) ---
 	zgx_filter_text :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Text, data, user: rawptr, free: Raw_Free) -> i32 ---
 	zgx_filter_bool :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Bool, data, user: rawptr, free: Raw_Free) -> i32 ---
 	zgx_filter_number :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Number, data, user: rawptr, free: Raw_Free) -> i32 ---

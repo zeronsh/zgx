@@ -1317,6 +1317,7 @@ contribute :: proc {
 	contribute_plain,
 	contribute_with,
 	contribute_wrap,
+	contribute_plugin,
 }
 
 @(private)

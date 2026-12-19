@@ -4,6 +4,9 @@ package zgx
 import "base:runtime"
 
 #assert(size_of(int) == 8 && size_of(rawptr) == 4, "zgx: a plugin is built with -target:wasi_wasm64p32 (or js_wasm64p32): Odin's int as natively, 64 bits")
+when ODIN_OS == .WASI {
+	#assert(ODIN_VERSION >= "dev-2026-12", "zgx: a plugin needs Odin dev-2026-12 or newer, whose WASI functions on wasi_wasm64p32 are the ones a host links (odin-lang/Odin#8543)")
+}
 
 @(private)
 guest_build: proc() -> Node

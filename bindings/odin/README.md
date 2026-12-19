@@ -151,6 +151,24 @@ once, as its owner is taken back or the app ends. An owner made after a tree
 mounted applies to it if the tree names an element: give a list whose rows
 name theirs an id too.
 
+## Plugins in wasm
+
+An app built for wasm is a plugin: the same code, `odin build <app>
+-target:wasi_wasm64p32` (Odin dev-2026-12 or newer), its `ui.run` making
+the module one. It has all of zgx (every function of the C interface is its
+import), a memory of its own, and the system as an app has it (WASI: files,
+the environment, the network). An app loads it and puts its view where an
+owner puts a tree:
+
+```odin
+plugin := ui.plugin_load(wasm)                       // nil if it isn't one
+ui.contribute(ui.owner("todo"), "#side", .Append, plugin)
+ui.plugin_free(plugin)                               // once its view is taken back
+```
+
+`tests/plugin_host` loads the counter this way; `crates/zgx-c/tests/plugins.rs`
+runs every example and zgx's Odin tests as plugins.
+
 ## Sound
 
 `ui.load_sound`, `ui.play_sound`, `ui.play_music`, buses, effects (the stock

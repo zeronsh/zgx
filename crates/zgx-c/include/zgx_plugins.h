@@ -1,7 +1,8 @@
-/* Plugins (crates/zgx-c/src/plugins.rs, the `plugins` feature): wasm
- * modules written with zgx's Odin bindings, built for js_wasm32, whose
- * `main` calls `ui.plugin(app)`. Each runs in a sandbox of its own (its
- * memory, its handles); its calls to zgx are translated at the edge. */
+/* Plugins (crates/zgx-c/src/plugins/, the `plugins` feature): wasm
+ * modules written with zgx's Odin bindings, built for wasi_wasm64p32, whose
+ * `main` calls `ui.run` (or `ui.plugin`). Each has a memory and handles of
+ * its own and the system through WASI; its calls to zgx, every function of
+ * these headers, are translated at the edge. */
 #ifndef ZGX_PLUGINS_H
 #define ZGX_PLUGINS_H
 #include "zgx.h"
