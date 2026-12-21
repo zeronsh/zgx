@@ -289,6 +289,31 @@ The manifest isn't signed, and sits beside what it names: its hashes catch damag
 | Windows | nothing, in a folder a plain installer writes (a signed executable doesn't cover the files beside it) |
 | Linux | nothing but the folder's owner and permissions (a person's own, for an install in their home) |
 
+### Standalone desktop apps
+
+With a release that includes the desktop binaries, download the `zgx-<target>` tool for the machine doing the build. Rename it to `zgx` (`zgx.exe` on Windows) and make it executable on Unix. From the app directory run
+
+```sh
+zgx build --standalone .
+```
+
+For `"app_id": "editor"` the result on a Mac is `dist/editor.app`. On an x64 PC it is `dist/editor-x86_64-windows/editor.exe` or `dist/editor-x86_64-linux/editor`, beside a `zgx-bundle/` directory. Ship the **whole** directory or .app. The launcher finds its bundle relative to itself, so a move is fine. Launch arguments go to `ui.args`. Signing, notarization and installers are separate steps.
+
+The first build downloads `zgx-app` and its SHA-256 checksum from the CLI's exact GitHub release over HTTPS with `curl`. Later builds check the cached copy in `runtimes/<version>/` under the [module cache](#zgx-run) and work offline. A checksum detects damage. Trust comes from the release. A Luau-only app needs no Rust toolchain. Native module crates need Cargo and a toolchain for their target, as in an ordinary bundle.
+
+Use one `--target` per standalone build (the CLI's own by default). Releases cover `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`. When building for another platform, preserve executable permissions on Unix. Use `--out` for the package path, including the `.app` suffix on macOS. The app ID supplies the executable name, so use ASCII letters, digits, dots, underscores and hyphens, beginning with a letter or digit.
+
+For development before a release, an offline build, or a launcher with different features, supply a trusted `zgx-app` of the same version and target. From a checkout, build the tools once, then reuse them across apps.
+
+```sh
+cargo build --release --locked -p zgx-script --bin zgx
+cargo build --release --locked -p zgx-run --bin zgx-app --no-default-features \
+    --features mimalloc,fetch,socket,scene3d,i18n,gltf,webkitgtk,terminal,modules
+target/release/zgx build --standalone --runtime target/release/zgx-app my-app
+```
+
+The release launcher leaves out devtools. Use `zgx run` and `zgx-run` for development. Plain `zgx build` still writes only the bundle.
+
 ## Calling one from Luau
 
 `ui.module(name)` gives a loaded module's functions as a table, each called with its own arguments:

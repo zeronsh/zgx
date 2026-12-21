@@ -1,6 +1,6 @@
 # zgx as a runtime
 
-Status: design, with its first stage built and measured (native modules: `crates/zgx-module`, zgx-script's `modules` feature, `Value`'s stated layout). Everything else here is proposed.
+This is the original design. See [native modules and packaging](../modules.md#standalone-desktop-apps) for what ships. The implementation builds and caches modules, writes bundles and packages a separate launcher (`zgx-app`) pinned to the CLI's version. The proposed version ranges and in-process module swaps below remain future work.
 
 An app written in Luau should ship without compiling zgx. Today an app with any Rust of its own links zgx into its binary, so a change to its Rust, or to zgx, rebuilds and relinks the whole program, and a release is a full Rust build. This design makes zgx a prebuilt, versioned runtime, makes an app's own Rust a set of native modules the runtime loads, and makes a release packaging.
 

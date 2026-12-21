@@ -9,6 +9,11 @@ mod build_rev;
 mod definitions;
 
 fn main() {
+    // Packaging a Luau app needs no compiler on the machine running zgx.
+    println!(
+        "cargo::rustc-env=ZGX_TARGET={}",
+        std::env::var("TARGET").unwrap()
+    );
     println!("cargo::rerun-if-changed=build.rs");
     // The commit these sources are (`BUILD_REV`), read again when git's
     // files for it change.

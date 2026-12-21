@@ -12,7 +12,9 @@ from the cache the next time, and as its source changes, built again and
 the app restarted with a notice. And `zgx build`'s bundle of that app run
 by zgx-run: its bytecode and its module's library, checked; a script
 changed since the build refused as it is read, with the reason; and one
-whose library was changed refused before a window opens."""
+whose library was changed refused before a window opens. A standalone
+package of it moved and opened away from its build directory, with
+arguments of its own."""
 import argparse
 import json
 import os
@@ -113,6 +115,7 @@ mod greet {
 
 GREET_APP = """
 ui.state("said", ui.module("greet").hello("you"))
+ui.state("first_arg", ui.args[1] or "")
 return ui.text { id = "main", "main" }
 """
 
@@ -216,6 +219,19 @@ def bundle_phase(zgx, zgx_run, work, env):
         stop(process)
     said = process.stderr.read()
     assert "bundle checked in" in said, said
+    # The app finds its own checked bundle after a move. Even --audit is
+    # an argument to the app, not to the launcher.
+    package = work / "standalone"
+    subprocess.run([str(zgx), "build", "--standalone", "--runtime", str(zgx_run.with_name("zgx-app")),
+                    "--out", str(package), str(app)], env=env, check=True)
+    moved = package.rename(work / "moved app")
+    process, path = launch(moved / "greet-app", "--audit", env)
+    assert path, f"standalone app stopped: {process.stderr.read()}"
+    try:
+        assert state(path, "said") == '"HELLO, you"', state(path, "said")
+        assert state(path, "first_arg") == '"--audit"', state(path, "first_arg")
+    finally:
+        stop(process)
     # A script changed: refused as it is read, with the reason.
     entry = out / "ui/app.luau"
     original = entry.read_bytes()

@@ -27,6 +27,8 @@
 //! is the folder an app runs from, to be read, copied and laid over as any
 //! folder is, and run as source, which Luau compiles and checks. Its
 //! modules are checked all the same.
+mod desktop;
+
 use crate::module_build::{self, Profile, Source, file_hash};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -141,6 +143,16 @@ fn sum_of(hex: &str) -> Option<[u8; 32]> {
 /// `zgx build`: the app in `app` (a folder with its `app.luau`) as a
 /// bundle, its modules built for release where their key is new.
 pub fn write(app: &Path, options: &Options) -> Result<Written, String> {
+    write_inner(app, options, None)
+}
+
+/// A launchable desktop package for one target. The caller supplies the
+/// matching zgx-app binary, either from a release or a local build.
+pub fn write_standalone(app: &Path, options: &Options, runtime: &Path) -> Result<Written, String> {
+    write_inner(app, options, Some(runtime))
+}
+
+fn write_inner(app: &Path, options: &Options, runtime: Option<&Path>) -> Result<Written, String> {
     let app = app
         .canonicalize()
         .map_err(|e| format!("{}: {e}", app.display()))?;
@@ -173,13 +185,20 @@ pub fn write(app: &Path, options: &Options) -> Result<Written, String> {
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| "0.0.0".into());
-    let out = options
-        .out
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("dist").join(&app_id));
-    // What was there must be a bundle (or nothing): it is replaced whole.
+    let desktop = runtime
+        .map(|runtime| desktop::Package::new(runtime, &options.targets, &app_id))
+        .transpose()?;
+    let out = options.out.clone().unwrap_or_else(|| {
+        PathBuf::from("dist").join(desktop.as_ref().map_or(app_id.as_str(), |p| &p.name))
+    });
+    // Replace only our own output, and only after the new package is complete.
+    let bundle = |root: &Path| {
+        desktop
+            .as_ref()
+            .map_or_else(|| root.to_owned(), |p| p.bundle(root))
+    };
     if out.exists()
-        && !is_bundle(&out)
+        && !is_bundle(&bundle(&out))
         && std::fs::read_dir(&out).map_or(true, |mut d| d.next().is_some())
     {
         return Err(format!(
@@ -187,20 +206,21 @@ pub fn write(app: &Path, options: &Options) -> Result<Written, String> {
             out.display()
         ));
     }
-    let partial = out.with_file_name(format!(
-        ".{}-partial-{}",
-        out.file_name()
-            .map_or_else(|| "bundle".into(), |n| n.to_string_lossy().into_owned()),
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&partial);
     let made =
         |path: &Path| std::fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()));
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    made(parent)?;
+    let stage = tempfile::tempdir_in(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let ready = stage.path().join("new");
+    let partial = bundle(&ready);
     made(&partial.join("ui"))?;
 
     // Its modules, for each target.
     let modules = module_build::modules_of(&app)?;
-    let targets = if options.targets.is_empty() {
+    let targets = if !modules.is_empty() && options.targets.is_empty() {
         vec![module_build::target_of(None)?]
     } else {
         options.targets.clone()
@@ -251,7 +271,22 @@ pub fn write(app: &Path, options: &Options) -> Result<Written, String> {
     if let Ok(out) = out.canonicalize() {
         skip.push(out);
     }
-    skip.push(partial.clone());
+    // A bundle and packages for several platforms can sit side by side.
+    // Their .luau files may already be bytecode. Keep unrelated dist/ assets.
+    if let Ok(entries) = std::fs::read_dir(app.join("dist")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if is_bundle(&path) || desktop::is_package(&path) {
+                skip.push(path);
+            }
+        }
+    }
+    if let Some(runtime) = runtime
+        && let Ok(path) = runtime.canonicalize()
+    {
+        skip.push(path);
+    }
+    skip.push(stage.path().canonicalize().map_err(|e| e.to_string())?);
     let keep = match options.ui {
         Ui::Bytecode => crate::bundle::build::Keep::KnownAndLicences,
         Ui::Source => crate::bundle::build::Keep::Every {
@@ -320,14 +355,23 @@ pub fn write(app: &Path, options: &Options) -> Result<Written, String> {
         serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
     )
     .map_err(|e| format!("manifest.json: {e}"))?;
-    // In place whole: the old one goes as the new one comes.
+    if let Some(package) = desktop {
+        package.install(&ready, &app_id, &version, &config)?;
+    }
+    let previous = stage.path().join("previous");
     if out.exists() {
-        std::fs::remove_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        std::fs::rename(&out, &previous).map_err(|e| format!("{}: {e}", out.display()))?;
     }
-    if let Some(parent) = out.parent() {
-        made(parent)?;
+    if let Err(error) = std::fs::rename(&ready, &out) {
+        if previous.exists() && std::fs::rename(&previous, &out).is_err() {
+            let _ = stage.keep();
+            return Err(format!(
+                "{error}; previous output kept at {}",
+                previous.display()
+            ));
+        }
+        return Err(format!("{}: {error}", out.display()));
     }
-    std::fs::rename(&partial, &out).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(Written {
         dir: out,
         files,

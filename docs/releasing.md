@@ -93,6 +93,10 @@ Once every crate is in the index, and the new project below builds from crates.i
 
 A crate on crates.io can't be deleted, only yanked: a version published is published for good.
 
+### Desktop tools and runtimes
+
+The release check's `desktop` job produces a `zgx-desktop-<runner>` artifact on each platform. From the run for the release tag attach **the files inside** each artifact to the GitHub release. Keep their names, `zgx-<target>` and `zgx-app-<target>` (with `.exe` on Windows), and each file's `.sha256`. The CLI downloads its exact tag's launcher and checksum. Verify a [standalone build](modules.md#standalone-desktop-apps) with an empty `ZGX_CACHE` and again offline.
+
 ### The library for other languages
 
 The release check's run also builds zgx-c, the library the Odin bindings link, for each platform (`release.yml`'s `foreign` job: `bindings/odin/build.sh --archive` with the `dist` profile), one archive each, `zgx-foreign-<platform>.tar.gz` (`.zip` on Windows), holding `zgx/<platform>/static/` and `shared/`, zgx's licence and `THIRD-PARTY.md`, every linked crate's licence (`scripts/third_party_notices.py`). They're the run's artifacts. Each is checked as an app gets it before it is kept: opm installs the Odin package by version in a project outside the checkout, with that archive served as its release's, and builds and runs counter against it (`scripts/odin_package_check.sh`; macos-amd64's is only built, as Odin ships no build for it). Once the GitHub release exists, attach them from the release commit's run: `gh run download <run> -p 'zgx-foreign-*' -D foreign`, then `gh release upload v<version> foreign/*/*`. opm fetches them from there, by the names `bindings/odin/zgx/odin.toml` gives, and pins each by the digest GitHub publishes: make the release [immutable](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases) once they're attached, so no archive is swapped under its tag. Then check it from GitHub itself, as an app's first install is: `scripts/odin_package_check.sh --release` (it needs opm and Odin: `scripts/odin_tools.sh <folder>` gives both).
