@@ -203,6 +203,53 @@ fn glyphs_drawn_together_are_each_drawn_alone() {
     );
 }
 
+/// A batch with more sizes than the font cache keeps (64) draws each glyph
+/// as it is drawn alone: finding a later size's font clears the cache, and
+/// the fonts the system's threads draw the earlier sizes with are the
+/// batch's own. Before, they were let go of mid-batch, and Core Text read a
+/// freed font (a crash in `CTFontGetBoundingRectsForGlyphs`).
+#[test]
+fn a_batch_of_more_sizes_than_the_cache_keeps_draws_each_glyph() {
+    let mut db = fontdb::Database::new();
+    db.load_font_data(include_bytes!("fonts/GeistVariable-subset.ttf").to_vec());
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+    let id = fonts.db().faces().next().expect("Geist").id;
+    let font = fonts.get_font(id, fontdb::Weight::NORMAL).expect("a font");
+    let charmap = font.as_swash().charmap();
+    let mut keys = Vec::new();
+    for step in 0..160 {
+        let size = 9. + step as f32 * 0.25;
+        for c in "Retained views hold".chars().filter(|c| *c != ' ') {
+            let (key, _, _) = CacheKey::new(
+                id,
+                charmap.map(c),
+                size,
+                (0., 0.),
+                fontdb::Weight::NORMAL,
+                0,
+                CacheKeyFlags::empty(),
+            );
+            keys.push(key);
+        }
+    }
+    let mut swash = SwashCache::new();
+    let mut together = Vec::new();
+    for _ in 0..4 {
+        zgx_gpu::text::glyph_images(&mut swash, &mut fonts, &keys, &mut together);
+    }
+    assert_eq!(together.len(), keys.len());
+    for (key, image) in keys.iter().zip(&together) {
+        let alone = zgx_gpu::text::glyph_image(&mut swash, &mut fonts, *key);
+        let at = |image: &Option<SwashImage>| {
+            image.as_ref().map(|i| {
+                let p = i.placement;
+                ((p.left, p.top, p.width, p.height), i.data.clone())
+            })
+        };
+        assert_eq!(at(image), at(&alone), "{key:?}");
+    }
+}
+
 /// Font smoothing (`SMOOTHING` on its key, `text::smoothing` of its colour)
 /// thickens a glyph's strokes as macOS's own text: black text's, white
 /// text's more; 0 draws it as before. Unless the user turned smoothing off.
