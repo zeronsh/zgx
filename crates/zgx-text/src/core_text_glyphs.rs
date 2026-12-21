@@ -700,7 +700,9 @@ pub(crate) fn glyph_image_transformed(
 
 /// The glyphs of `keys` that Core Text draws, in `drawn` by index (none
 /// where swash's are wanted, as `glyph_image` says), drawn on the system's
-/// threads: the fonts are found here, and Core Text's fonts may be drawn
+/// threads: the fonts are found here, each retained for the batch (finding a
+/// later key's can clear the cache, which let go of an earlier key's font
+/// while the threads still drew with it), and Core Text's fonts may be drawn
 /// with from any thread. Each thread draws a run of them on a canvas of its
 /// own, let go after. A page's first frame draws its glyphs in a few
 /// threads' time (2 µs a glyph in Core Text, a thousand or more of them).
@@ -709,7 +711,7 @@ pub(crate) fn glyph_images(
     keys: &[CacheKey],
     drawn: &mut Vec<Option<SwashImage>>,
 ) {
-    let found: Vec<Option<CFTypeRef>> = CACHE.with_borrow_mut(|cache| {
+    let found: Vec<Option<Owned>> = CACHE.with_borrow_mut(|cache| {
         (keys.iter())
             .map(|&key| {
                 if key.flags.contains(CacheKeyFlags::INLINE_BOX) {
@@ -719,7 +721,11 @@ pub(crate) fn glyph_images(
                 if face.is_color() || swash_bold(&face, key) {
                     return None;
                 }
-                font_for(cache, fonts, &face, key)
+                let font = font_for(cache, fonts, &face, key)?;
+                // SAFETY: a font the cache holds, retained here and let go
+                // once every run is drawn, whatever the cache lets go of
+                // as later keys' fonts are found.
+                Some(Owned(unsafe { CFRetain(font) }))
             })
             .collect()
     });
@@ -742,7 +748,7 @@ pub(crate) fn glyph_images(
     }
     // SAFETY: `job` outlives the call, which returns once every run is
     // drawn; each run writes its own indices of `drawn`. The fonts are
-    // the cache's, kept: nothing here or on the other threads lets one go.
+    // `found`'s, retained until it drops, after the call.
     unsafe {
         dispatch_apply_f(
             runs,
@@ -754,7 +760,7 @@ pub(crate) fn glyph_images(
 }
 /// A batch of glyphs to draw across threads (`glyph_images`).
 struct Job {
-    found: *const Option<CFTypeRef>,
+    found: *const Option<Owned>,
     keys: *const CacheKey,
     drawn: *mut Option<SwashImage>,
     len: usize,
@@ -768,8 +774,8 @@ impl Job {
         for i in start..(start + self.run).min(self.len) {
             // SAFETY: `i` is below `len`, and this run's alone.
             unsafe {
-                if let Some(font) = *self.found.add(i) {
-                    *self.drawn.add(i) = draw_on(font, *self.keys.add(i), kept, false);
+                if let Some(font) = &*self.found.add(i) {
+                    *self.drawn.add(i) = draw_on(font.0, *self.keys.add(i), kept, false);
                 }
             }
         }
