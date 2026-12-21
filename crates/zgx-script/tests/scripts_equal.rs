@@ -6,7 +6,7 @@
 mod common;
 use common::Harness;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
-use zgx_script::{Limits, Script, ScriptHost, testing::TestApp};
+use zgx_script::{Limits, Script, ScriptHost};
 
 /// `code` as a script's own file, in a folder of its own.
 fn script_file(name: &str, code: &str) -> PathBuf {
