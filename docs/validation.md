@@ -49,6 +49,25 @@ python3 scripts/rest_memory.py target/release/examples/rest_memory
 
 `examples/failures.rs` fails twice while it animates, for `scripts/failures_smoke.py` (a Linux native smoke): a task panics, which the host contains and shows in a banner, then its GPU device is lost (`WindowHandle::debug_lose_gpu`), and it makes a new renderer and draws on. `crates/zgx-gpu/tests/device_loss.rs` checks the renderer's side; `crates/zgx-script/tests/failures.rs` a script's runtime error, a missing image and a missing font.
 
+### Timer-driven list scrolling
+
+`scripts/component_refresh_smoke.py` checks timer-driven `component_workload`
+scrolling with native list prefetch enabled, on macOS and Linux. It repeats
+`scroll` and `both`, checks 58–61 model updates/s and retained prefetched rows,
+and keeps each process log. On macOS this guards short CVDisplayLink Stop/Start
+gaps being mistaken for refresh periods. Leave its windows visible; this is
+not a presented-FPS measurement.
+
+```sh
+cargo build --release --locked -p zgx-desktop --example component_workload
+python3 scripts/component_refresh_smoke.py --binary target/release/examples/component_workload --output /tmp/zgx-component-refresh
+```
+
+The probe is also registered as `component-refresh` in `linux_smokes.py`.
+The sampler's deterministic unit tests cover short restarts, callbacks arriving
+after Stop or across a restart, actual refresh-rate changes, and independent
+display histories.
+
 ### A window at rest on macOS
 
 A window left alone after a scroll sets no timer, runs no display link and wakes no thread of its own. Measured on an M5 Max, release build, with a plain scroll app: real system scroll events were posted (a flick and its coast), then the window was left for 60 s. The process's own counters (`proc_pid_rusage`) and a 20 s `sample` were read over that time. Two runs of each:
