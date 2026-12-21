@@ -1,5 +1,6 @@
 [package]
 name = "zgx-run"
+default-run = "zgx-run"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -88,3 +89,8 @@ png = "0.18"
 [[bin]]
 name = "zgx-run"
 path = "src/main.rs"
+
+# The launcher copied into standalone packages. It only runs its own bundle.
+[[bin]]
+name = "zgx-app"
+path = "src/app.rs"

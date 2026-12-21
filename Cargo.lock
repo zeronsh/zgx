@@ -5855,6 +5855,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "smallvec",
+ "tempfile",
  "unicase",
  "web-time",
  "windows",

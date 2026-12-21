@@ -35,11 +35,14 @@
 //! --inspect`): its tree, nodes, states and errors, and clicks, typing and
 //! keys (`zgx_script::inspect`; `docs/agents/inspect.md`).
 use std::{path::PathBuf, process::ExitCode};
+#[path = "zgx/runtime.rs"]
+mod runtime;
+
 use zgx_script::check::{CheckError, Options, Report, check};
 
 const USAGE: &str = "usage: zgx new <name> [--template basic|router|list|form|plugins] [--i18n]
        zgx run [--inspect] [--release] [--window <name>] <app.luau-or-dir> [args...]
-       zgx build [--out <dir>] [--target <triple>]... [--version <v>] [--ui <bytecode|source>] [--allow <file>]... <app-dir>
+       zgx build [--standalone [--runtime <zgx-app>]] [--out <dir>] [--target <triple>]... [--version <v>] [--ui <bytecode|source>] [--allow <file>]... <app-dir>
        zgx check [--nonstrict] <file-or-dir>...
        zgx lint [--format text|json] <file-or-dir>...
        zgx lint --rules
@@ -68,6 +71,9 @@ runs it. --ui source keeps its scripts as source, unchecked, for an app whose
 files are laid over or edited where it is installed: every file of the folder
 ships, so one that looks like a secret (.env, *.pem, *.key, id_rsa and such)
 fails the build unless --allow names it.
+--standalone packages a launcher and its bundle for one target. Downloads
+and caches the matching zgx-app release, or takes a local binary with
+--runtime <path>. Ship the entire .app (macOS) or directory (Windows, Linux).
 --inspect serves devtools (`zgx inspect help`).
 --window <name> opens the window of that name among zgx.json's
 named_windows first.
@@ -504,10 +510,20 @@ const LEFT_OUT_SHOWN: usize = 50;
 /// [--ui <bytecode|source>] [--allow <file>]… <app-dir>`.
 fn build(args: Vec<String>) -> ExitCode {
     let mut options = zgx_script::app_bundle::Options::default();
+    let mut standalone = false;
+    let mut local = None;
     let mut app = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--standalone" => standalone = true,
+            "--runtime" => {
+                let Some(path) = args.next() else {
+                    eprintln!("zgx build: --runtime takes a path to zgx-app");
+                    return ExitCode::from(2);
+                };
+                local = Some(PathBuf::from(path));
+            }
             "--out" => options.out = args.next().map(PathBuf::from),
             "--target" => options.targets.extend(args.next()),
             "--version" => options.version = args.next(),
@@ -548,7 +564,18 @@ fn build(args: Vec<String>) -> ExitCode {
     };
     let started = std::time::Instant::now();
     let ui = options.ui;
-    match zgx_script::app_bundle::write(&app, &options) {
+    let result = if standalone {
+        if options.targets.is_empty() {
+            options.targets.push(env!("ZGX_TARGET").into());
+        }
+        runtime::resolve(&options.targets, local)
+            .and_then(|path| zgx_script::app_bundle::write_standalone(&app, &options, &path))
+    } else if local.is_some() {
+        Err("--runtime requires --standalone".into())
+    } else {
+        zgx_script::app_bundle::write(&app, &options)
+    };
+    match result {
         Ok(written) => {
             for module in &written.modules {
                 println!(
