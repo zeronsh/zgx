@@ -15883,6 +15883,47 @@ impl Scene {
         allocated[i] = true;
         (sizes[i], kept[i]) = self.measure_kept(ids[i], asked[i]);
     }
+    /// A row its children overflow: each shrinkable child sized by its
+    /// content (no width of its own, nor one its parent fills) measured
+    /// again with no room to wrap in, and that, its max-content width, its
+    /// base where wider than its size in the room. CSS shrinks a line's
+    /// items in proportion to such bases: a text wrapped at the room was a
+    /// base as narrow as the room, so it gave up too little next to a box
+    /// of fixed width (96 and 16, not 104.87 and 7.13). How much wider the
+    /// line's bases came out. Out of line: only lines that overflow ask.
+    #[cold]
+    #[inline(never)]
+    fn content_bases(
+        &mut self,
+        ids: &[NodeId],
+        asked: &mut [Constraints],
+        sizes: &mut [(f32, f32)],
+        kept: &mut [Constraints],
+    ) -> f32 {
+        let mut wider = 0.;
+        for i in 0..ids.len() {
+            let s = &self.node(ids[i]).style;
+            if s.flex_shrink <= 0.
+                || s.absolute
+                || s.width.is_some()
+                || s.width_percent.is_some()
+                || asked[i].force_width.is_some()
+                || asked[i].width.is_none()
+            {
+                continue;
+            }
+            let free = Constraints {
+                width: None,
+                ..asked[i]
+            };
+            let (size, under) = self.measure_kept(ids[i], free);
+            if size.0 > sizes[i].0 + 0.001 {
+                wider += size.0 - sizes[i].0;
+                (asked[i], sizes[i], kept[i]) = (free, size, under);
+            }
+        }
+        wider
+    }
     /// `measure_uncached` for a `FITS` node, from `measure_special`: what
     /// few nodes lay out with (`line_deferring`, `scroll_natural`, its
     /// content's style within its viewport) in a copy of its own, so that
@@ -16381,6 +16422,16 @@ impl Scene {
                     && let Some(limit) = main_limit
                     && (limit - natural_main).abs() >= 0.001
                 {
+                    // A row its children overflow shrinks them from their
+                    // bases: a child sized by its content, CSS's max-content
+                    // (`content_bases`), not its size wrapped in the room.
+                    let natural_main = match horizontal && limit < natural_main {
+                        true => {
+                            natural_main
+                                + self.content_bases(&ids, &mut asked, &mut sizes, &mut kept)
+                        }
+                        false => natural_main,
+                    };
                     self.flex_round::<FITTING>(
                         (id, horizontal, limit, gaps),
                         limit - natural_main,

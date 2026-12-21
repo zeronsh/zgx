@@ -245,8 +245,11 @@ fn a_paragraph_truncated_and_untruncated_again_gives_way_and_holds() {
             // Untruncated, it holds its longest word, wider than the room.
             let held = set(&mut ui, TextOverflow::Clip);
             assert!(held > 60., "{leaf} {at}: {held}");
+            // Truncated, it gives way: narrower than the room (its share
+            // of what the row overflows by, by its max-content base, as
+            // CSS shrinks it: 33 beside the box 180 wide).
             let width = set(&mut ui, TextOverflow::Ellipsis);
-            assert!(width < 31., "{leaf} {at}: {width}");
+            assert!(width < 40., "{leaf} {at}: {width}");
             assert_eq!(set(&mut ui, TextOverflow::Clip), held, "{leaf} {at}");
         }
     }
