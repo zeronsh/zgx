@@ -279,27 +279,37 @@ float4 fs_down(FragmentInput_fs_down fragmentinput_fs_down) : SV_Target0
     float _e85 = total_1;
     color = (_e84 / (_e85).xxxx);
     if ((v_1.border.x > 0.5)) {
-        float2 m = floor((v_1.shape.xy + ((v_1.position.xy - v_1.rect.xy) * v_1.shape.zw)));
+        float2 m = (v_1.shape.xy + ((v_1.position.xy - v_1.rect.xy) * v_1.shape.zw));
         float2 dims = float2(NagaDimensions2D(mask));
         if (all((m >= (0.0).xx))) {
             local_2 = all((m < dims));
         } else {
             local_2 = false;
         }
-        bool _e117 = local_2;
-        if (_e117) {
-            float4 _e118 = color;
-            float4 _e122 = mask.Load(int3(naga_f2i32(m), int(0)));
-            color = (_e118 * _e122.w);
+        bool _e116 = local_2;
+        if (_e116) {
+            float2 t = (m - (0.5).xx);
+            float2 f_1 = frac(t);
+            int2 last = asint(asuint(naga_f2i32(dims)) - asuint((int(1)).xx));
+            int2 a = clamp(naga_f2i32(floor(t)), (int(0)).xx, last);
+            int2 b = clamp(asint(asuint(naga_f2i32(floor(t))) + asuint((int(1)).xx)), (int(0)).xx, last);
+            float4 _e140 = mask.Load(int3(a, int(0)));
+            float4 _e147 = mask.Load(int3(int2(b.x, a.y), int(0)));
+            float top = lerp(_e140.w, _e147.w, f_1.x);
+            float4 _e156 = mask.Load(int3(int2(a.x, b.y), int(0)));
+            float4 _e160 = mask.Load(int3(b, int(0)));
+            float bottom = lerp(_e156.w, _e160.w, f_1.x);
+            float4 _e164 = color;
+            color = (_e164 * lerp(top, bottom, f_1.y));
         } else {
             color = (0.0).xxxx;
         }
     }
     if ((v_1.border.y >= 0.0)) {
-        float _e134 = color.w;
-        float _e137 = color.w;
-        color = float4((v_1.border.yzw * _e134), _e137);
+        float _e177 = color.w;
+        float _e180 = color.w;
+        color = float4((v_1.border.yzw * _e177), _e180);
     }
-    float4 _e139 = color;
-    return _e139;
+    float4 _e182 = color;
+    return _e182;
 }
