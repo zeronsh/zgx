@@ -2,6 +2,14 @@
 
 zgx is on crates.io from 0.1.0 (`zgx = "0.4"`); this lists what changed for apps, newest first.
 
+## 0.4.1 (2026-12-21)
+
+A fix to 0.4.0 alone: its Linux tool and runtime needed glibc 2.43. Nothing else changes; every zgx crate is 0.4.1, the forks as in 0.4.0.
+
+### Fixed
+
+- **The Linux tool and runtime run on glibc 2.35 and later** (the release's `zgx-<target>` and `zgx-app-<target>`): Ubuntu 22.04 and later, Debian 12, RHEL 10, Fedora. 0.4.0's were built on Ubuntu 26.04 and needed glibc 2.43 (its arm64 ones 2.39), so `zgx build --standalone` gave Linux apps a launcher that started on almost no installed system. Use 0.4.1's `zgx` (`cargo install zgx-script --bin zgx`), which downloads 0.4.1's runtime. macOS (11 and later) and Windows are as in 0.4.0.
+
 ## 0.4.0 (2026-12-21)
 
 A release for Luau apps that ship without compiling zgx: `zgx build --standalone` puts an app's bytecode and its modules beside a prebuilt runtime, downloaded once from this release and checked against its checksum, as a macOS `.app` or a Windows or Linux folder with a launcher. A Luau-only app builds with no Rust toolchain; an app with Rust modules compiles only them. Rust apps change little: two scene types read differently (under "Migrating from 0.3.0"). Text, gradients and scrollbars draw nearer Chrome's on each platform: check screenshots compared pixel for pixel against "Changed: what to check in an existing app".

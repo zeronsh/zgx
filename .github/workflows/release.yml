@@ -141,7 +141,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+        # Linux's tool and launcher are built on the oldest Ubuntu GitHub has,
+        # as a binary runs only where the glibc it was linked against is as
+        # new: 0.4.0's, built on ubuntu-latest (26.04), needed glibc 2.43 and
+        # ran on no LTS before it. 22.04's 2.35 runs on Ubuntu 22.04 and
+        # later, Debian 12, RHEL 10 and Fedora.
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -153,14 +158,27 @@ jobs:
       - name: Linux packages
         if: runner.os == 'Linux'
         timeout-minutes: 10
+        # What the build links or reads with pkg-config alone: the test
+        # packages of linux-packages.txt are for CI's newer image.
         run: |
-          mapfile -t packages < <(grep -v '^#' .github/linux-packages.txt)
-          sh .github/apt-install.sh "${packages[@]}"
+          sh .github/apt-install.sh pkg-config cmake libasound2-dev libdbus-1-dev libfontconfig1-dev \
+            libwayland-dev libxcb1-dev libxkbcommon-dev libxrandr-dev
       - name: Build the CLI and the launcher without devtools
         run: |
           cargo build --locked --profile dist -p zgx-script --bin zgx
           cargo build --locked --profile dist -p zgx-run --bin zgx-app --no-default-features \
             --features mimalloc,fetch,socket,scene3d,i18n,gltf,webkitgtk,terminal,modules
+      - name: Linux binaries run on glibc 2.35
+        if: runner.os == 'Linux'
+        run: |
+          for binary in target/dist/zgx target/dist/zgx-app; do
+            newest=$(objdump -T "$binary" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+            echo "$binary needs glibc $newest"
+            if [ "$(printf '%s\n2.35\n' "$newest" | sort -V | tail -1)" != 2.35 ]; then
+              echo "::error::$binary needs glibc $newest, newer than 2.35"
+              exit 1
+            fi
+          done
       - name: Package a Luau app without a compiler
         shell: python
         run: |
