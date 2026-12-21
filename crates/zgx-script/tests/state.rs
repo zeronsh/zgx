@@ -394,6 +394,45 @@ fn persisted_writes_are_debounced_off_the_main_thread() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A host's view taken down as a change waits to be saved saves it then, and
+/// what changes once it shows again is saved as ever.
+#[test]
+fn persisted_state_is_saved_as_its_view_goes_and_after_it_comes_back() {
+    use std::{cell::RefCell, rc::Rc};
+    use zgx::compose::prelude::*;
+    let dir = temp_dir("remount");
+    let file = dir.join("app/n.json");
+    let made = Rc::new(RefCell::new(None));
+    let (folder, making) = (dir.clone(), made.clone());
+    let mut h = Harness::wrapped(
+        move |runtime| {
+            let host = ScriptHost::inline(runtime, "app", COUNTER).storage(folder);
+            *making.borrow_mut() = Some((runtime.signal(true), host.clone()));
+            host
+        },
+        |_| {
+            let (shown, host) = made.borrow().clone().unwrap();
+            switch(
+                move || shown.get(),
+                move |shown, _| if shown { host.view() } else { div() },
+            )
+        },
+    );
+    let shown = made.borrow().as_ref().unwrap().0.clone();
+    run(&mut h, "inc");
+    shown.set(false);
+    h.frame();
+    assert_eq!(wait_for(&file), "1", "saved as the view goes");
+    std::fs::remove_file(&file).unwrap();
+    shown.set(true);
+    h.frame();
+    run(&mut h, "inc");
+    std::thread::sleep(Duration::from_millis(300));
+    h.settle();
+    assert_eq!(wait_for(&file), "2", "and after it comes back");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn persisted_state_survives_hot_reload_without_reading_again() {
     let dir = temp_dir("reload");

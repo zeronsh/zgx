@@ -1337,6 +1337,41 @@ fn a_kept_tabs_hidden_loop_waits_until_it_shows() {
 }
 
 #[test]
+fn a_loop_on_an_element_not_drawn_waits_under_a_parent_that_shows() {
+    // Hidden itself, its loop waits whatever it animates; of no size, one
+    // that only paints (a shader's clock, a filter) does, and one that can
+    // move or size its element runs on.
+    let mut h = Harness::inline(
+        r##"local on = ui.state("on", false)
+        ui.command { id = "show", run = function() on:set(true) end }
+        local function size() return if on:get() then 10 else 0 end
+        local function loop(values)
+            return function(el)
+                values.duration, values.loop, values.ease = 1000, true, "linear"
+                anime.animate(el, values)
+            end
+        end
+        return ui.column { w = 100, h = 100,
+            ui.div { id = "hidden", w = 10, h = 10, hidden = function() return not on:get() end,
+                on_mount = loop { x = { 0, 100 } } },
+            ui.div { id = "paints", w = size, h = size, on_mount = loop { blur = { 0, 4 } } },
+            ui.div { id = "moves", w = size, h = size, on_mount = loop { x = { 0, 100 } } } }"##,
+    );
+    let blur = |h: &mut Harness| {
+        let node = h.find("paints").unwrap();
+        h.ui.scene.borrow().effects(node).filter_blur
+    };
+    h.frame();
+    h.run_ms(300.);
+    assert_eq!((h.x("hidden"), blur(&mut h)), (0., 0.), "they stand still");
+    assert_ne!(h.x("moves"), 0., "what may come into sight runs on");
+    assert!(h.host.run_command("show"));
+    h.run_ms(400.);
+    assert_ne!(h.x("hidden"), 0.);
+    assert_ne!(blur(&mut h), 0.);
+}
+
+#[test]
 fn an_animation_started_beside_unseen_loops_starts_on_the_next_frame() {
     // Every playing clip an unseen loop, the engine looks a few times a
     // second; a clip started then started up to 250 ms late, and its first

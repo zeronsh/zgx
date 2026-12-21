@@ -587,7 +587,10 @@ pub fn spawn(task: impl std::future::Future<Output = ()> + 'static) {
 
 /// A timer: stops as it drops.
 #[doc(hidden)]
-pub struct Timer(#[allow(dead_code)] crate::timers::Stop, Rc<Cell<bool>>);
+pub struct Timer(
+    #[allow(dead_code)] crate::timers::Stop,
+    Rc<crate::timers::Running>,
+);
 impl Timer {
     /// Whether it still runs (stopped, or `fire` said stop, or it fired
     /// once and doesn't repeat: not).
@@ -835,10 +838,22 @@ fn mark(key: &str) {
     if !TIMERS.with(crate::timers::Timers::has_tasks) {
         flush();
     } else {
-        spawn(async {
+        let due = Due;
+        spawn(async move {
             zgx::timer::sleep(Duration::from_millis(250)).await;
-            flush();
+            drop(due);
         });
+    }
+}
+/// A save waiting for its moment: made as it drops, so an interface that
+/// goes first, and its timers with it, saves what changed instead of leaving
+/// it, and every change after, waiting for a timer that never comes.
+struct Due;
+impl Drop for Due {
+    fn drop(&mut self) {
+        if STORE.try_with(|_| ()).is_ok() {
+            flush();
+        }
     }
 }
 

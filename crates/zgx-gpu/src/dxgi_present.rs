@@ -36,8 +36,9 @@ use windows::{
                     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
                 },
                 CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT,
-                DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
-                DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
+                DXGI_PRESENT_PARAMETERS, DXGI_PRESENT_TEST, DXGI_SCALING_STRETCH,
+                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+                DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
                 DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
                 DXGI_USAGE_SHADER_INPUT, IDXGIFactory2, IDXGISwapChain2, IDXGISwapChain3,
             },
@@ -102,6 +103,8 @@ pub(crate) struct Chain {
     whole: bool,
     /// Its buffers were handed out (`buffers`): a new size needs `resize`.
     wrapped: bool,
+    /// Made with alpha (`compose`), to be made again alike.
+    transparent: bool,
     // Kept alive while the swap chain is shown.
     _visual: IDCompositionVisual,
     _target: IDCompositionTarget,
@@ -227,6 +230,7 @@ impl Chain {
                 waitable,
                 whole: true,
                 wrapped: false,
+                transparent,
                 _visual: visual,
                 _target: target,
                 _dcomp: dcomp,
@@ -439,22 +443,48 @@ impl Chain {
         }
         Ok(result != DXGI_STATUS_OCCLUDED)
     }
+    /// Whether the window still can't be seen, asked without presenting
+    /// (`DXGI_PRESENT_TEST`, DXGI's way for a window that stopped drawing on
+    /// an occluded present to find when to start again). None when the test
+    /// itself failed.
+    pub fn occluded(&self) -> Option<bool> {
+        // SAFETY: A test present shows nothing and changes no buffer.
+        let result = unsafe { self.swap_chain.Present(0, DXGI_PRESENT_TEST) };
+        result.is_ok().then_some(result == DXGI_STATUS_OCCLUDED)
+    }
     /// The chain made again, opaque unless `transparent`, the size it was,
     /// once every wrapper of its buffers was `release`d. The old one, and
     /// the window's composition target with it, go first.
     pub fn remade(self, transparent: bool) -> Result<Self, GpuError> {
-        let (device, hwnd) = (self.device.clone(), self.hwnd);
         // SAFETY: Reads the swap chain's description.
         let desc = unsafe { self.swap_chain.GetDesc1() }
             .map_err(|e| GpuError(format!("GetDesc1: {e}")))?;
+        self.remade_at(desc.Width, desc.Height, transparent)
+    }
+    /// The buffers resized as `resize` does it or, where the swap chain
+    /// refuses (DXGI_ERROR_INVALID_CALL: something still holds one of its
+    /// buffers, as after a lost device's renderer was made again), the chain
+    /// made again at the new size, as it was: resized once more, it refuses
+    /// again, and the window would never draw another frame.
+    pub fn resized(mut self, width: u32, height: u32) -> Result<Self, GpuError> {
+        let Err(error) = self.resize(width, height) else {
+            return Ok(self);
+        };
+        eprintln!("zgx: {error}; the window's swap chain is made again");
+        let transparent = self.transparent;
+        self.remade_at(width, height, transparent)
+    }
+    /// `remade`, `width` by `height`.
+    fn remade_at(self, width: u32, height: u32, transparent: bool) -> Result<Self, GpuError> {
+        let (device, hwnd) = (self.device.clone(), self.hwnd);
         #[cfg(d3d11)]
         if let Owner::D3d11 { device: d3d11, .. } = &self.owner {
             let d3d11 = d3d11.clone();
             drop(self);
-            return Self::new_d3d11(&device, &d3d11, hwnd, desc.Width, desc.Height, transparent);
+            return Self::new_d3d11(&device, &d3d11, hwnd, width, height, transparent);
         }
         drop(self);
-        Self::new(&device, hwnd, desc.Width, desc.Height, transparent)
+        Self::new(&device, hwnd, width, height, transparent)
     }
     /// Wait until the queue has run all it was given, presents included:
     /// wgpu waits for its own submissions alone, and a swap chain resized or

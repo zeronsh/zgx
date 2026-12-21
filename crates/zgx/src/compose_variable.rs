@@ -134,6 +134,13 @@ impl VariableHeights {
         self.end.get()
     }
 }
+/// How many times since a scroll rows may measure short of filling the view
+/// and have only those then missing built, before more are built each time
+/// than that. A scroll takes one or two, so it builds what it shows; a
+/// jump among rows far smaller than their estimates would take hundreds, past
+/// what a preparation allows.
+const SHORT_PASSES: usize = 3;
+
 struct Anchor {
     revision: u64,
     length: usize,
@@ -913,6 +920,10 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
             let wheel_offset = offset.clone();
             let wheel_size = size.clone();
             let wheel_extent = extent.clone();
+            // A wheel down at the end, with nowhere further to go: a list
+            // anchored to its end stays there from here on.
+            let repin = Rc::new(Cell::new(false));
+            let wheel_repin = repin.clone();
             let weak = ui.downgrade();
             ui.on_event(root, false, move |cx| {
                 if cx.phase == EventPhase::Capture || cx.default_prevented() || ancestor {
@@ -942,9 +953,11 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         return;
                     }
                     let before = wheel_offset.get();
-                    let after = (before + delta_y)
-                        .max(0.0)
-                        .min((wheel_extent.get() - wheel_size.get().1).max(0.0));
+                    let limit = (wheel_extent.get() - wheel_size.get().1).max(0.0);
+                    let after = (before + delta_y).max(0.0).min(limit);
+                    if delta_y > 0. && limit - after <= 0.5 {
+                        wheel_repin.set(true);
+                    }
                     if before != after {
                         wheel_offset.set(after);
                         cx.scrolled(false);
@@ -989,6 +1002,9 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
             let overscan = if kept.is_some() { 0 } else { overscan };
             let published = measured.then(|| ui.content_size_revision());
             let mut discovery: Option<(usize, usize, usize)> = None;
+            // How many times since the last scroll rows have measured short
+            // (`SHORT_PASSES`).
+            let mut short = 0_usize;
             let mut handled_request = 0;
             // Scroll-to-row requests (`NodeHandle::scroll_to_row`).
             let rows = heights.clone();
@@ -1033,6 +1049,17 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     .as_ref()
                     .map(|navigation| navigation.request.get());
                 let (serial, row, align) = reveal.get();
+                // Out of layout (hidden, or a box with no room yet): the rows
+                // it has stay as they are, so a list kept built while hidden
+                // shows again at once. With rows added or removed meanwhile
+                // it goes on: those it has may be gone.
+                if measured
+                    && (width <= 0. || height <= 0.)
+                    && entries.iter().next().is_some()
+                    && heights.index.borrow().count() == last_length
+                {
+                    return;
+                }
                 let mut pending_measurement = false;
                 let mut measurement_changed = false;
                 let mut deferred_measurement = false;
@@ -1163,10 +1190,18 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     } else {
                         requested.clamp(0., limit)
                     };
+                    // Whether it was left at its end, which a move alone says:
+                    // rows shrinking up to a view left elsewhere clamp it
+                    // there, and that isn't asking to follow them. With
+                    // nowhere to scroll, it is at its end.
+                    let repinned = repin.replace(false);
+                    let stays = anchor
+                        .as_ref()
+                        .filter(|previous| requested == previous.position && limit > 0.)
+                        .map(|previous| previous.at_end || repinned);
                     if let Some(previous) = &anchor
                         && previous.revision != revision
-                        && requested == previous.position
-                        && previous.at_end
+                        && stays == Some(true)
                         && heights.end.get()
                     {
                         position = limit;
@@ -1226,10 +1261,25 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         model.visible_range_and_row(position, height, overscan);
                     if measured && !range.is_empty() {
                         let first = first.unwrap();
+                        // More rows than it had, with no scroll asking for
+                        // them: those it has measured short of the view.
+                        let scrolled = anchor
+                            .as_ref()
+                            .is_none_or(|previous| requested != previous.position);
+                        let more = !scrolled
+                            && discovery.is_some_and(|(row, _, end)| {
+                                (row == first && range.end > end)
+                                    || (first < row && range.end == end)
+                            });
+                        short = match (scrolled, more) {
+                            (true, _) => 0,
+                            (_, more) => short + usize::from(more),
+                        };
+                        let hurry = more && short > SHORT_PASSES;
                         if let Some((previous_first, previous_start, previous_end)) = discovery
                             && previous_first == first
                         {
-                            if range.end > previous_end {
+                            if hurry {
                                 // Large overestimates otherwise discover only
                                 // one tiny row per layout feedback pass.
                                 range.end = range
@@ -1246,10 +1296,9 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             if pending_measurement {
                                 range.start = range.start.min(previous_start);
                             }
-                        } else if let Some((previous_first, previous_start, previous_end)) =
-                            discovery
+                        } else if let Some((previous_first, previous_start, _)) = discovery
+                            && hurry
                             && first < previous_first
-                            && range.end == previous_end
                         {
                             // Resting at the end (End, a jump): the rows
                             // measured smaller than estimated pull the view
@@ -1331,7 +1380,9 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             position,
                             index,
                             within: (position - model.row_offset(index)).max(0.),
-                            at_end: limit - position <= 0.5,
+                            at_end: stays
+                                .filter(|_| target.is_none())
+                                .unwrap_or(limit - position <= 0.5),
                         }),
                         None if length == 0 => Some(Anchor {
                             revision,

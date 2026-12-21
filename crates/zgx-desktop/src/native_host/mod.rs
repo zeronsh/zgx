@@ -365,7 +365,7 @@ impl NativeHost {
             renderer.present_plain_for(SYNCED);
         }
         if split.is_empty() {
-            renderer.clear_plane();
+            renderer.clear_plane(&split);
         } else {
             renderer.set_plane(split.clone(), zgx::native_view::Plane::Base);
             #[cfg(target_os = "macos")]

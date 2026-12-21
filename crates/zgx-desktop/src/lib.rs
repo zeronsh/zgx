@@ -76,6 +76,7 @@ mod audio;
 mod clipboard;
 mod composition;
 mod contain;
+pub use contain::panic_is_contained;
 pub mod file_dialog;
 /// IBus over D-Bus on X11 (`ibus::choose`), the vendored winit opening no XIM.
 #[cfg(all(target_os = "linux", zgx_winit_patched))]

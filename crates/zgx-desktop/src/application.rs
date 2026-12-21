@@ -2336,7 +2336,7 @@ struct Host {
     primary: Option<String>,
     /// Where a press in a `window_drag` region was, until the pointer moves
     /// far enough from it to move the window, or is let go: a click.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     title_press: Option<(f32, f32)>,
     cursor: (f32, f32),
     /// Where winit last put the pointer, while a popup's input has moved
@@ -2909,7 +2909,7 @@ impl Host {
             clipboard,
             #[cfg(target_os = "linux")]
             primary: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             title_press: None,
             cursor: (0., 0.),
             window_cursor: WindowCursor::default(),
@@ -4288,10 +4288,11 @@ impl Host {
     /// none over a native view (which sets its own).
     fn sync_cursor(&mut self, window: &Window) {
         let ui = &self.context.ui;
+        // While pressed, what the press landed on, so the role's cursor
+        // doesn't change when an ancestor of it captures.
         let pointer = ui
             .input
-            .captured()
-            .or(ui.input.hovered())
+            .cursor_role(&ui.scene.borrow())
             .filter(|id| ui.input.is_enabled(&ui.scene.borrow(), *id));
         let role = pointer.and_then(|id| ui.semantics.borrow().get(id).map(|node| node.role));
         let scene = ui.scene.borrow();
@@ -4309,11 +4310,14 @@ impl Host {
         {
             self.cursor_query = Some((at, revision, ui.input.cursor_at(&scene, at.0, at.1)));
         }
-        let explicit = ui
-            .input
-            .captured()
-            .and_then(|id| scene.contains(id).then(|| scene.cursor_for(id)).flatten())
-            .or(self.cursor_query.and_then(|(_, _, cursor)| cursor));
+        // A press keeps the cursor it was made under until the release; a
+        // drag's is that, or what it is over or its overlay says.
+        let under = self.cursor_query.and_then(|(_, _, cursor)| cursor);
+        let explicit = match ui.input.press_cursor(&scene) {
+            Some(pressed) if ui.input.is_dragging() => pressed.or(under),
+            Some(pressed) => pressed,
+            None => under,
+        };
         drop(scene);
         let cursor = explicit
             .map(native_cursor)
@@ -5807,6 +5811,12 @@ impl Host {
                 if mouse_down::drag(window) {
                     return;
                 }
+                #[cfg(target_os = "windows")]
+                {
+                    let window = window.clone();
+                    self.windows_title_drag(&window);
+                }
+                #[cfg(not(target_os = "windows"))]
                 self.context
                     .window_info
                     .last_request_error
@@ -5996,7 +6006,9 @@ impl Host {
             // move away while held (`title_press_moved`).
             #[cfg(target_os = "linux")]
             WindowGesture::Drag => self.title_press = Some(self.cursor),
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "windows")]
+            WindowGesture::Drag => self.windows_title_drag(&window),
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
             WindowGesture::Drag => {
                 self.context
                     .window_info
@@ -6022,11 +6034,30 @@ impl Host {
         }
         Ok(())
     }
+    /// A press that moves the window, on Windows. Its move loop takes a
+    /// maximized window out of maximized at once, even for a click that never
+    /// moves, so there the move waits for the pointer to move away while held
+    /// (`title_press_moved`), as dragging a maximized title bar does. A
+    /// fullscreen window has nothing to move: a move would leave fullscreen.
+    #[cfg(target_os = "windows")]
+    fn windows_title_drag(&mut self, window: &winit::window::Window) {
+        if window.fullscreen().is_some() {
+            return;
+        }
+        if window.is_maximized() {
+            self.title_press = Some(self.cursor);
+            return;
+        }
+        self.context
+            .window_info
+            .last_request_error
+            .set(window.drag_window().err().map(|e| e.to_string()));
+    }
     /// The pointer moved, held, from a press in a `window_drag` region: past
     /// the drag threshold (as a drag starts), the window manager moves the
     /// window from here, holding the pointer until it is let go, so zgx's
     /// press ends now.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn title_press_moved(&mut self) {
         let Some((x, y)) = self.title_press else {
             return;
@@ -6501,7 +6532,7 @@ impl Host {
                 if self.resize_band(p.x, p.y)? {
                     return Ok(());
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
                 if self.title_press.is_some() {
                     self.title_press_moved();
                     return Ok(());
@@ -6510,7 +6541,23 @@ impl Host {
                 // nothing until the pointer is back (unless a press of
                 // zgx's follows it there).
                 let input = &self.context.ui.input;
-                let held = input.captured().is_some() || input.is_dragging();
+                #[allow(unused_mut)]
+                let mut held = input.captured().is_some() || input.is_dragging();
+                // A press whose release went elsewhere (a web page's child
+                // window, a lost capture) would keep its view holding the
+                // pointer: every move after it, anywhere, would pull that
+                // view (a tab) into a drag. With no button down any more,
+                // the press is over (but a drag the platform carries).
+                #[cfg(windows)]
+                if held
+                    && !self.touch_last
+                    && !self.native_drag.active()
+                    && !crate::window_chrome::any_button_down()
+                {
+                    self.dispatch(InputEvent::PointerCancel)?;
+                    let input = &self.context.ui.input;
+                    held = input.captured().is_some() || input.is_dragging();
+                }
                 match self.native.pointer_moved(p.x, p.y, held) {
                     PointerStep::Move => {
                         self.dispatch(InputEvent::PointerMove { x: p.x, y: p.y })?
@@ -6591,7 +6638,7 @@ impl Host {
                     MouseButton::Other(n) => PointerButton::Other(n),
                 };
                 // Let go before it moved: a click on the title bar.
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
                 if state == ElementState::Released {
                     self.title_press = None;
                 }
@@ -8165,6 +8212,23 @@ impl Host {
             &self.context.ui,
             std::time::Instant::now(),
         );
+        // A present found the window occluded, and nothing from the platform
+        // may say when it can be seen again (a display waking, a session
+        // unlocking, a window uncloaked): ask its swap chain, and draw once
+        // it can. Asked of nothing (a surface that can't be), a frame finds
+        // out, and the next ask waits longer.
+        let now = std::time::Instant::now();
+        if self.presentation.probe_due(now) && !self.native_occluded {
+            let renderer = self.renderer.as_ref();
+            let occluded = renderer.and_then(|renderer| renderer.presentation_occluded());
+            if occluded != Some(false) {
+                self.presentation.probe_again(now);
+            }
+            if occluded != Some(true) {
+                self.presentation.expose();
+                self.force = true;
+            }
+        }
         // Scene damage accumulates until the refresh paints it in one frame.
         // Do not let a timed interaction (`_due`) bypass `paced` while the
         // display link is running: that injected a second drawable 0.1 ms
@@ -10543,14 +10607,15 @@ impl WindowManager {
     /// banner, and the app keeps running; zgx's state stays consistent
     /// across an unwind (its borrows, subscriptions and focus recover).
     /// Panics that keep coming (20 within a second) end the app instead.
+    /// On macOS, so is an Objective-C exception AppKit raises under it
+    /// (`contain::catch`).
     fn contain(
         &mut self,
         event_loop: &ActiveEventLoop,
         token: Option<u64>,
         turn: impl FnOnce(&mut Self),
     ) {
-        let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| turn(self)))
-        else {
+        let Err(payload) = crate::contain::catch(|| turn(self)) else {
             return;
         };
         let message = payload

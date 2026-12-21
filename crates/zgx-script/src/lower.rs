@@ -2640,7 +2640,14 @@ pub fn shortcut_label(keys: &str) -> String {
     let mut shown: Vec<&str> = Vec::new();
     for index in order {
         let (_, glyph, word) = MODIFIERS[index];
-        let label = if mac { glyph } else { word };
+        // Windows names its Super key after itself.
+        let label = if mac {
+            glyph
+        } else if index == 4 && cfg!(windows) {
+            "Win"
+        } else {
+            word
+        };
         if parts.iter().any(|part| modifier(part) == Some(index)) && !shown.contains(&label) {
             shown.push(label);
         }
@@ -5536,6 +5543,12 @@ fn styled_rest(
         if a11y.hidden {
             view = view.accessible_hidden();
         }
+        if let Some(hidden) = &a11y.hidden_when {
+            let (hidden, vm) = (resolve_owned(hidden), vm.clone());
+            view = view.accessible_hidden_when(move || {
+                resolve(&hidden, Ty::Bool, None, &vm) == Some(Lit::Bool(true))
+            });
+        }
         if a11y.modal {
             view = view.accessible_modal();
         }
@@ -6859,6 +6872,9 @@ fn with_events(
     let (vm, actions) = (vm.clone(), low.actions.clone());
     // Where the last move was, for the next one's `dx`, `dy`.
     let mut last: Option<(f32, f32)> = None;
+    // Where a primary press this node heard last had the pointer, until its
+    // release: one the platform takes away still ends (`PointerCancel`).
+    let mut pressed: Option<(f32, f32)> = None;
     view.on_event(move |event| {
         let lua = &vm.lua;
         let local = |x: f32, y: f32| {
@@ -6906,6 +6922,7 @@ fn with_events(
                 y,
                 button: PointerButton::Primary,
             } => {
+                pressed = Some((*x, *y));
                 if let (Some(h), Ok(p)) = (&press, point(*x, *y)) {
                     // The press's count: 2 for a double click's second.
                     let _ = p.set("clicks", event.click_count());
@@ -6917,7 +6934,21 @@ fn with_events(
                 y,
                 button: PointerButton::Primary,
             } => {
+                pressed = None;
                 if let (Some(h), Ok(p)) = (&release, point(*x, *y)) {
+                    run(h, &vm, &actions, p);
+                }
+            }
+            // The press ended with no release (its release went to another
+            // window, a menu's tracking or a drag took it): a script
+            // following it (a tab sliding along a strip) hears it end,
+            // `cancelled`, where the pointer was last, or it would follow
+            // the pointer with no button held.
+            InputEvent::PointerCancel => {
+                if let Some((x, y)) = pressed.take()
+                    && let (Some(h), Ok(p)) = (&release, point(x, y))
+                {
+                    let _ = p.set("cancelled", true);
                     run(h, &vm, &actions, p);
                 }
             }
@@ -6926,6 +6957,9 @@ fn with_events(
             InputEvent::PointerMove { x, y } => {
                 let (dx, dy) = last.map_or((0., 0.), |(lx, ly)| (x - lx, y - ly));
                 last = Some((*x, *y));
+                if let Some(at) = &mut pressed {
+                    *at = (*x, *y);
+                }
                 if let (Some(h), Ok(p)) = (&moved, point_with(*x, *y, Some((dx, dy, false)))) {
                     run(h, &vm, &actions, p);
                 }

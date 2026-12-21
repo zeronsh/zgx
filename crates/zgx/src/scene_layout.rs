@@ -1812,6 +1812,75 @@ mod tests {
         }
     }
     #[test]
+    fn a_fixed_size_overlay_placed_by_insets_keeps_its_contents_layout_to_itself() {
+        // A page of twenty rows under an absolute panel placed by `left` and
+        // `top`, with a fixed size: a box inside it changing width lays out
+        // the panel's subtree, not the page around it, and lands where a
+        // fresh layout puts it.
+        let build = |width: f32| {
+            let mut scene = Scene::new(500., 300.);
+            let page = scene.append(
+                scene.root(),
+                NodeKind::Container(Layout::Column),
+                Style::default(),
+            );
+            for _ in 0..20 {
+                scene.append(
+                    page,
+                    NodeKind::Container(Layout::Row),
+                    Style {
+                        height: Some(10.),
+                        ..Default::default()
+                    },
+                );
+            }
+            let panel = scene.append(
+                page,
+                NodeKind::Container(Layout::Row),
+                Style {
+                    absolute: true,
+                    width: Some(200.),
+                    height: Some(40.),
+                    layout_options: Some(Arc::new(crate::layout::LayoutOptions {
+                        inset: crate::layout::EdgeLengths {
+                            left: Some(Length::Px(30.)),
+                            top: Some(Length::Px(50.)),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            );
+            let inner = scene.append(
+                panel,
+                NodeKind::Container(Layout::Column),
+                Style {
+                    width: Some(width),
+                    height: Some(20.),
+                    ..Default::default()
+                },
+            );
+            scene.flush();
+            (scene, panel, inner)
+        };
+        let (mut scene, panel, inner) = build(40.);
+        for width in [55., 12., 80.] {
+            let mut style = scene.style(inner);
+            style.width = Some(width);
+            scene.set_style(inner, style);
+            let report = scene.flush();
+            assert!(
+                report.layout_nodes <= 2,
+                "at {width}: {} laid out",
+                report.layout_nodes
+            );
+            let (fresh, fresh_panel, fresh_inner) = build(width);
+            assert_eq!(scene.bounds(panel), fresh.bounds(fresh_panel), "at {width}");
+            assert_eq!(scene.bounds(inner), fresh.bounds(fresh_inner), "at {width}");
+        }
+    }
+    #[test]
     fn advanced_cache_survives_changes_and_removes_stale_children() {
         let mut scene = Scene::new(500., 300.);
         let root = scene.root();

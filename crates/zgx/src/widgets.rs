@@ -11315,7 +11315,8 @@ fn editor_word_segment(text: &str, index: usize) -> (usize, usize) {
             .find(|(start, segment)| index < start + segment.len())
             .or_else(|| text.split_word_bound_indices().next_back())
             .unwrap_or((0, ""));
-        (start, start + segment.len())
+        let (within, word) = crate::words::part_around(segment, index.saturating_sub(start));
+        (start + within, start + within + word.len())
     });
     let start = text
         .grapheme_indices(true)

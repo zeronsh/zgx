@@ -8,6 +8,39 @@
 //! is asked for: nothing runs per frame, and the dictionaries (static data)
 //! are paged in when first read.
 
+use unicode_segmentation::UnicodeSegmentation;
+
+/// Whether a full stop or colon between letters ends a word, as it does in
+/// Windows' text fields and browsers: a double click on "com" in
+/// "example.com" takes "com" alone. Unicode's own rule, kept elsewhere,
+/// makes the whole name one word.
+const DOTS_END_WORDS: bool = cfg!(windows);
+
+/// The words of `text` and where each starts, as word movement takes them.
+pub(crate) fn words(text: &str) -> impl DoubleEndedIterator<Item = (usize, &str)> {
+    split(text, DOTS_END_WORDS)
+}
+fn split(text: &str, dots: bool) -> impl DoubleEndedIterator<Item = (usize, &str)> {
+    text.unicode_word_indices()
+        .flat_map(move |(at, word)| parts(word, dots).map(move |(i, part)| (at + i, part)))
+}
+/// `segment`, one of Unicode's, narrowed to the word of it around byte
+/// `index` of it: all of it, but for a name's part between its dots.
+pub(crate) fn part_around(segment: &str, index: usize) -> (usize, &str) {
+    parts(segment, DOTS_END_WORDS)
+        .find(|(at, part)| (*at..at + part.len()).contains(&index))
+        .unwrap_or((0, segment))
+}
+/// `word` in the parts its full stops and colons leave, if they end words
+/// (`dots`). A number keeps its point.
+fn parts(word: &str, dots: bool) -> impl DoubleEndedIterator<Item = (usize, &str)> {
+    let split = dots && word.contains(['.', ':']) && word.chars().any(char::is_alphabetic);
+    let start = word.as_ptr() as usize;
+    word.split(move |c| split && matches!(c, '.' | ':'))
+        .filter(|part| !part.is_empty())
+        .map(move |part| (part.as_ptr() as usize - start, part))
+}
+
 /// Whether `c` is written without spaces between words and has a
 /// dictionary here: Han (Chinese, and Japanese kanji), kana and Thai.
 #[cfg_attr(not(feature = "cjk-thai-words"), allow(dead_code))]
@@ -155,7 +188,25 @@ mod dictionary {
 
 #[cfg(test)]
 mod tests {
-    use super::dictionary_word;
+    use super::{dictionary_word, split};
+
+    /// On Windows a name's dots end its words; a number keeps its point.
+    #[test]
+    fn dots_between_letters_end_words_where_asked() {
+        let found = |text, dots| split(text, dots).collect::<Vec<_>>();
+        assert_eq!(
+            found("at sub.example.com 3.14", true),
+            [
+                (0, "at"),
+                (3, "sub"),
+                (7, "example"),
+                (15, "com"),
+                (19, "3.14")
+            ]
+        );
+        assert_eq!(found("example.com", false), [(0, "example.com")]);
+        assert_eq!(split("example.com", true).next_back(), Some((8, "com")));
+    }
 
     fn word<'a>(text: &'a str, at: &str) -> Option<&'a str> {
         let index = text.find(at).unwrap();

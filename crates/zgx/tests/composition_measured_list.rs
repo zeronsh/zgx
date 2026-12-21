@@ -921,3 +921,171 @@ fn end_over_rows_measured_far_smaller_than_estimated_settles() {
     let above = row(&ui, view.find("row-4500").unwrap());
     assert_eq!(ui.scene.borrow().bounds(above).y, 0.);
 }
+
+/// An end-anchored list of 60 rows, the last `last` tall: its offset, heights and that height.
+fn end_anchored(
+    ui: &mut Ui,
+) -> (
+    zgx::reactive::Signal<f32>,
+    VariableHeights,
+    zgx::reactive::Signal<f32>,
+) {
+    let heights = VariableHeights::new(&ui.runtime, 60, 20.).anchor_end();
+    let offset = ui.signal(1e9_f32);
+    let last = ui.signal(600_f32);
+    let tall = last.clone();
+    ui.mount(
+        measured_virtual_list(
+            offset.clone(),
+            heights.clone(),
+            1,
+            |index| index,
+            move |_, index, _| {
+                let tall = tall.clone();
+                div().reactive_style(move || {
+                    Styles::new().h(if index == 59 { tall.get() } else { 20. })
+                })
+            },
+        )
+        .size(200., 200.),
+    );
+    settled(ui);
+    (offset, heights, last)
+}
+
+fn settled(ui: &mut Ui) {
+    for _ in 0..4 {
+        ui.try_prepare_frame().unwrap();
+    }
+}
+
+#[test]
+fn a_clamp_does_not_put_an_end_anchored_list_back_at_its_end() {
+    let mut ui = Ui::new(200., 300.);
+    let (offset, heights, last) = end_anchored(&mut ui);
+    assert_eq!(offset.get(), heights.content_height() - 200.);
+    // Scrolled up a little, then its last row folds: the end comes up to the view.
+    offset.set(offset.get() - 100.);
+    settled(&mut ui);
+    last.set(20.);
+    settled(&mut ui);
+    let clamped = offset.get();
+    assert_eq!(clamped, heights.content_height() - 200.);
+    // That wasn't asking to follow: growth leaves it where it is.
+    last.set(800.);
+    settled(&mut ui);
+    assert_eq!(offset.get(), clamped);
+    assert!(offset.get() < heights.content_height() - 200.);
+}
+
+#[test]
+fn a_wheel_down_at_the_end_follows_again_with_nowhere_to_go() {
+    let mut ui = Ui::new(200., 300.);
+    let (offset, heights, last) = end_anchored(&mut ui);
+    offset.set(offset.get() - 100.);
+    settled(&mut ui);
+    last.set(20.);
+    settled(&mut ui);
+    assert_eq!(offset.get(), heights.content_height() - 200.);
+    ui.dispatch(InputEvent::Scroll {
+        x: 100.,
+        y: 100.,
+        delta_x: 0.,
+        delta_y: 40.,
+    });
+    settled(&mut ui);
+    last.set(800.);
+    settled(&mut ui);
+    assert_eq!(offset.get(), heights.content_height() - 200.);
+}
+
+#[test]
+fn a_hidden_measured_list_keeps_its_rows_for_when_it_shows_again() {
+    let mut ui = Ui::new(240., 340.);
+    let heights = VariableHeights::new(&ui.runtime, 50, 30.);
+    let builds = Rc::new(Cell::new(0));
+    let counted = builds.clone();
+    let hidden = ui.runtime.signal(false);
+    let hide = hidden.clone();
+    ui.mount(
+        div()
+            .size(240., 300.)
+            .reactive_style(move || {
+                if hide.get() {
+                    Styles::new().hidden()
+                } else {
+                    Styles::new().layout_options(zgx::layout::LayoutOptions {
+                        display: Some(zgx::layout::Display::Flex),
+                        ..Default::default()
+                    })
+                }
+            })
+            .child(
+                measured_virtual_list(
+                    ui.signal(0.),
+                    heights.clone(),
+                    1,
+                    |i| i,
+                    move |_, _, _| {
+                        counted.set(counted.get() + 1);
+                        div().h(30.)
+                    },
+                )
+                .size(240., 300.),
+            ),
+    );
+    for _ in 0..3 {
+        ui.prepare_frame();
+    }
+    let built = builds.get();
+    assert!(built > 0);
+    // Hidden and shown again: the rows it had are the rows it shows, none built again.
+    hidden.set(true);
+    for _ in 0..3 {
+        ui.prepare_frame();
+    }
+    hidden.set(false);
+    for _ in 0..3 {
+        ui.prepare_frame();
+    }
+    assert_eq!(builds.get(), built);
+}
+
+#[test]
+fn a_scroll_builds_only_the_rows_it_brings_in() {
+    let mut ui = Ui::new(200., 300.);
+    let built = Rc::new(Cell::new(0));
+    let count = built.clone();
+    // Rows measure well under (60) and over (140) their estimate by turns.
+    let heights = VariableHeights::new(&ui.runtime, 200, 100.).anchor_end();
+    let offset = ui.signal(1e9_f32);
+    ui.mount(
+        measured_virtual_list(
+            offset.clone(),
+            heights.clone(),
+            0,
+            |index| index,
+            move |_, index, _| {
+                count.set(count.get() + 1);
+                div().h(if index % 2 == 0 { 60. } else { 140. })
+            },
+        )
+        .size(200., 300.),
+    );
+    settled(&mut ui);
+    // Up, then down again past the rows kept: what is in view moves by the
+    // scroll alone, and no frame builds more than the two rows 30 can show.
+    for (step, times) in [(-30., 60), (30., 60)] {
+        for _ in 0..times {
+            let before = built.get();
+            let was = offset.get();
+            let row = heights.row_at(was + 150.).unwrap();
+            let at = heights.row_offset(row) - was;
+            offset.set(was + step);
+            ui.try_prepare_frame().unwrap();
+            assert!(built.get() - before <= 2, "{} rows", built.get() - before);
+            let now = heights.row_offset(row) - offset.get();
+            assert!((now - (at - step)).abs() < 0.01, "{now} from {at}");
+        }
+    }
+}

@@ -281,3 +281,35 @@ fn a_hint_from_state_said_outside_a_component_reaches_the_node_it_builds() {
         Some("Double tap to collapse the sheet.")
     );
 }
+
+/// `accessible_hidden_when` follows its state whether or not assistive
+/// technology listens: a client that starts asking never finds it shown.
+#[test]
+fn hidden_from_state_follows_it_with_no_one_listening() {
+    let mut ui = Ui::new(400., 200.);
+    ui.set_assistive_technology(false);
+    let locked = ui.signal(true);
+    let view = ui.mount(
+        column().child(
+            div()
+                .id("content")
+                .accessible_hidden_when({
+                    let locked = locked.clone();
+                    move || locked.get()
+                })
+                .child(text("Bank statement")),
+        ),
+    );
+    ui.prepare_frame();
+    let hidden = |ui: &Ui| {
+        let node = view.find("content").unwrap();
+        ui.semantics.borrow().get(node).unwrap().hidden
+    };
+    assert!(hidden(&ui));
+    locked.set(false);
+    ui.prepare_frame();
+    assert!(!hidden(&ui), "shown again as the state changes");
+    locked.set(true);
+    ui.prepare_frame();
+    assert!(hidden(&ui));
+}
