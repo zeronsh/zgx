@@ -88,7 +88,7 @@
 //! - `removed-api`: `ui.decision`, `ui.sealed`, `ui.plugin_page`, and an
 //!   element's `private = …` or `hook = false`, which zgx removed: every script
 //!   reaches every element. The finding names what to use instead, if
-//!   anything.
+//!   anything. `private` and `hook = false` are ignored as the script runs.
 //! - `unknown-route`: a literal route name given to a router's `navigate`,
 //!   `replace` or `is`, or a case of its `view`, that no literal
 //!   `ui.router { routes = … }` declares (`"thraed"`: did you mean
@@ -292,12 +292,12 @@ pub const RULES: &[(&str, &str)] = &[
     ),
 ];
 
-/// What an element's `private` says now: zgx removed it.
-pub(crate) const GONE_PRIVATE: &str =
-    "`private` is gone, with no replacement: every script reaches every element; leave it out";
-/// What an element's `hook = false` says now: zgx removed it.
-pub(crate) const GONE_HOOK_FALSE: &str =
-    "`hook = false` is gone, with no replacement: every script reaches every element; leave it out";
+/// What an element's `private` says now: zgx ignores it.
+const GONE_PRIVATE: &str =
+    "`private` does nothing now: every script reaches every element; leave it out";
+/// What an element's `hook = false` says now: zgx ignores it.
+const GONE_HOOK_FALSE: &str =
+    "`hook = false` does nothing now: every script reaches every element; leave it out";
 /// What `ui.<name>` says, if zgx removed it.
 fn gone_api(name: &str) -> Option<&'static str> {
     Some(match name {

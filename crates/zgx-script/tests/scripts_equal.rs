@@ -6,7 +6,7 @@
 mod common;
 use common::Harness;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
-use zgx_script::{Limits, Script, ScriptHost, testing::TestApp};
+use zgx_script::{Limits, Script, ScriptHost};
 
 /// `code` as a script's own file, in a folder of its own.
 fn script_file(name: &str, code: &str) -> PathBuf {
@@ -59,18 +59,22 @@ fn a_script_targets_any_element_of_the_roots() {
 }
 
 /// `private` and `hook = false`, which kept elements out of reach, are gone:
-/// each is an error saying so, with nothing to use instead.
+/// a script written before still loads, with them ignored, and another
+/// script reaches the element they were on.
 #[test]
-fn private_and_hook_false_are_errors_saying_they_are_gone() {
+fn private_and_hook_false_are_ignored() {
     for prop in ["private = true", "hook = false"] {
-        let code = format!(r#"return ui.text {{ id = "x", {prop}, "x" }}"#);
-        let error = TestApp::try_new(move |runtime| ScriptHost::inline(runtime, "app", code))
-            .err()
-            .unwrap_or_default();
-        assert!(
-            error.contains("is gone, with no replacement"),
-            "{prop}: {error}"
-        );
+        let app = format!(r#"return ui.column {{ ui.text {{ id = "x", {prop}, "x" }} }}"#);
+        let mut h = Harness::new(move |runtime| {
+            let host = ScriptHost::inline(runtime, "app", app.clone());
+            host.set_scripts(vec![Script::code(
+                "mine",
+                r##"ui.filter { target = "#x", text = function() return "mine" end }"##,
+            )]);
+            host
+        });
+        assert!(h.error().is_none(), "{prop}: {:?}", h.error());
+        assert_eq!(h.text("x"), "mine", "{prop}");
     }
 }
 

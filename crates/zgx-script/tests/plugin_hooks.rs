@@ -185,27 +185,15 @@ fn a_target_known_only_once_shown_is_refused() {
     );
 }
 
-/// `private` and `hook = false` are gone: either is an error saying so.
+/// `private` and `hook = false` are gone: a script that still sets either
+/// loads, with it ignored.
 #[test]
-fn private_and_hook_false_are_errors_saying_they_are_gone() {
+fn private_and_hook_false_are_ignored_as_the_script_runs() {
     let runtime = zgx::reactive::Runtime::new();
-    for (prop, says) in [
-        (
-            "private = true",
-            "`private` is gone, with no replacement: every script reaches every element; \
-             leave it out",
-        ),
-        (
-            "hook = false",
-            "`hook = false` is gone, with no replacement: every script reaches every \
-             element; leave it out",
-        ),
-    ] {
+    for prop in ["private = true", "hook = false"] {
         let code = format!(r#"return ui.column {{ {prop}, ui.text {{ "Hi" }} }}"#);
-        let error = ScriptHost::inline(&runtime, "app", code)
-            .reload()
-            .unwrap_err();
-        assert!(error.contains(says), "{prop}: {error}");
+        let loaded = ScriptHost::inline(&runtime, "app", code).reload();
+        assert!(loaded.is_ok(), "{prop}: {loaded:?}");
     }
 }
 

@@ -172,9 +172,9 @@ fn live() -> Harness {
 #[test]
 fn what_a_script_adds_while_its_app_shows_applies_at_once_in_mounted_rows() {
     let mut h = live();
-    assert!(h.host.run_command("mark"));
+    assert!(h.host.run_command("marks.luau/mark"));
     assert_eq!(count(&mut h, "Mark"), 3, "{:?}", h.texts());
-    assert!(h.host.run_command("shout"));
+    assert!(h.host.run_command("marks.luau/shout"));
     assert_eq!(count(&mut h, "Title!"), 1, "{:?}", h.texts());
     assert_eq!(h.error(), None);
 }
@@ -182,8 +182,8 @@ fn what_a_script_adds_while_its_app_shows_applies_at_once_in_mounted_rows() {
 #[test]
 fn what_a_script_added_while_its_app_showed_goes_with_the_script() {
     let mut h = live();
-    assert!(h.host.run_command("mark"));
-    assert!(h.host.run_command("shout"));
+    assert!(h.host.run_command("marks.luau/mark"));
+    assert!(h.host.run_command("marks.luau/shout"));
     assert_eq!(count(&mut h, "Mark"), 3);
     // The script removed: what it added goes, at once.
     h.host.set_scripts(vec![]);
@@ -196,12 +196,12 @@ fn what_a_script_added_while_its_app_showed_goes_with_the_script() {
 #[test]
 fn what_a_script_added_while_its_app_showed_goes_with_a_reload() {
     let mut h = live();
-    assert!(h.host.run_command("mark"));
+    assert!(h.host.run_command("marks.luau/mark"));
     assert_eq!(count(&mut h, "Mark"), 3);
     h.host.reload().unwrap();
     assert_eq!(count(&mut h, "Mark"), 0, "{:?}", h.texts());
     // And it adds again as it did.
-    assert!(h.host.run_command("mark"));
+    assert!(h.host.run_command("marks.luau/mark"));
     assert_eq!(count(&mut h, "Mark"), 3, "{:?}", h.texts());
 }
 
