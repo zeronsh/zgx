@@ -171,7 +171,7 @@ end }"##,
     native
         .contribute("#lent", Place::Before, || text("Native by lent"))
         .unwrap();
-    assert!(h.host.run_command("lend"));
+    assert!(h.host.run_command("lender.luau/lend"));
     assert_eq!(
         shown(&mut h, &["Native by lent", "Lent", "By lent", "Title"]),
         ["Native by lent", "Lent", "By lent", "Title"]

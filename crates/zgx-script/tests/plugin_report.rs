@@ -108,9 +108,9 @@ ui.command { id = "reopen", title = "Reopen", key = "cmd+o", run = function() en
     assert_eq!(
         keys,
         vec![
-            ("copy".to_string(), None),
-            ("open".to_string(), Some("cmd+o".to_string())),
-            ("reopen".to_string(), None),
+            ("marks/copy".to_string(), None),
+            ("marks/open".to_string(), Some("cmd+o".to_string())),
+            ("marks/reopen".to_string(), None),
             ("edit.copy".to_string(), Some("cmd+shift+c".to_string())),
         ],
         "the root's key stays its own, spelled differently or not"
@@ -135,17 +135,17 @@ ui.command { id = "reopen", title = "Reopen", key = "cmd+o", run = function() en
         vec![
             row(
                 "marks",
-                "copy",
+                "marks/copy",
                 "Shift+Cmd+C",
                 "taken by the root script",
                 "edit.copy"
             ),
             row(
                 "marks",
-                "reopen",
+                "marks/reopen",
                 "cmd+o",
                 "taken by the script `marks`",
-                "open"
+                "marks/open"
             ),
         ]
     );
@@ -160,7 +160,7 @@ ui.command { id = "reopen", title = "Reopen", key = "cmd+o", run = function() en
         shortcuts[0],
         (
             "marks".to_string(),
-            "copy".to_string(),
+            "marks/copy".to_string(),
             0,
             Some(
                 "its shortcut `Shift+Cmd+C` was dropped: taken by the root script \

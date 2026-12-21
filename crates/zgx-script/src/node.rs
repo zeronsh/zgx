@@ -5142,14 +5142,14 @@ fn late_field(lua: &Lua, node: &mut Node, name: &str, value: mlua::Value) -> mlu
                 *at_caret = lua.unpack::<Option<bool>>(value)?.unwrap_or(false);
             }
         }
-        "private" => return Err(mlua::Error::runtime(crate::lint::GONE_PRIVATE)),
+        // Gone: every script reaches every element. A script written before
+        // still runs, with it ignored (the `removed-api` lint says so).
+        "private" => {}
         "hook" => match value {
             mlua::Value::String(name) => {
                 node.a11y.get_or_insert_default().hook = Some(name.to_str()?.as_ref().into())
             }
-            mlua::Value::Boolean(false) => {
-                return Err(mlua::Error::runtime(crate::lint::GONE_HOOK_FALSE));
-            }
+            mlua::Value::Boolean(false) => {}
             other => {
                 return Err(mlua::Error::runtime(format!(
                     "`hook` takes a name (a point scripts target as `hook:name`), not {}",

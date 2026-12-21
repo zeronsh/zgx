@@ -165,8 +165,8 @@ fn a_script_named_as_the_root_does_not_read_its_saved_state() {
     assert_eq!(h.text("token"), "none");
 }
 
-/// One namespace of command ids for every script; on a shortcut clash the
-/// root script's commands keep their keys, then the others' in load order.
+/// On a shortcut clash the root script's commands keep their keys, then the
+/// others' in load order.
 #[test]
 fn a_shortcut_clash_keeps_the_roots_key_then_the_first_scripts() {
     let keys = script(
@@ -200,30 +200,32 @@ return ui.column {}"#,
             .clone()
     };
     assert_eq!(key("copy").as_deref(), Some("cmd+c"));
-    assert_eq!(key("steal"), None);
-    assert_eq!(key("note").as_deref(), Some("cmd+shift+n"));
-    assert_eq!(key("memo"), None);
+    assert_eq!(key("keys/steal"), None);
+    assert_eq!(key("keys/note").as_deref(), Some("cmd+shift+n"));
+    assert_eq!(key("more/memo"), None);
     let dropped = h.host.dropped_shortcuts();
-    let steal = dropped.iter().find(|d| d.command == "steal").unwrap();
+    let steal = dropped.iter().find(|d| d.command == "keys/steal").unwrap();
     assert_eq!(steal.script, "keys");
     assert_eq!(steal.key, "Cmd+C");
     assert_eq!(steal.reason, "taken by the root script");
     assert_eq!(steal.holder, "copy");
-    let memo = dropped.iter().find(|d| d.command == "memo").unwrap();
+    let memo = dropped.iter().find(|d| d.command == "more/memo").unwrap();
     assert_eq!(memo.script, "more");
     assert_eq!(memo.reason, "taken by the script `keys`");
-    assert_eq!(memo.holder, "note");
+    assert_eq!(memo.holder, "keys/note");
 }
 
+/// A script beside the root's command ids are its own: two scripts that each
+/// declare `copy` both keep theirs, and neither takes the root's.
 #[test]
-fn a_command_id_another_script_declared_is_declared_twice() {
+fn each_scripts_command_ids_are_its_own() {
     let first = script(
         "first",
-        r#"ui.command { id = "copy", title = "Copy", run = function() end }"#,
+        r#"ui.command { id = "copy", title = "First's copy", run = function() end }"#,
     );
     let second = script(
         "second",
-        r#"ui.command { id = "copy", title = "Copy again", run = function() end }"#,
+        r#"ui.command { id = "second/copy", title = "Second's copy", run = function() end }"#,
     );
     let h = Harness::new(|runtime| {
         let host = ScriptHost::inline(runtime, "app", APP);
@@ -233,16 +235,40 @@ fn a_command_id_another_script_declared_is_declared_twice() {
         ]);
         host
     });
-    let error = h.host.error().get().unwrap_or_default();
-    assert!(error.contains("`copy` is declared twice"), "{error}");
-    let titles: Vec<String> = h
+    assert!(h.host.error().get().is_none(), "{:?}", h.host.error().get());
+    let ids: Vec<(String, String)> = h
         .host
         .commands()
         .get()
         .into_iter()
-        .map(|c| c.title)
+        .map(|c| (c.id, c.title))
+        .filter(|(_, title)| title.contains("copy"))
         .collect();
-    assert_eq!(titles, ["Copy"], "the first script's, no prefix");
+    assert_eq!(
+        ids,
+        [
+            ("first/copy".to_string(), "First's copy".to_string()),
+            ("second/copy".to_string(), "Second's copy".to_string()),
+        ]
+    );
+    assert!(h.host.run_command("first/copy"));
+}
+
+/// One script declaring an id twice is still told so.
+#[test]
+fn a_command_id_a_script_declares_twice_is_declared_twice() {
+    let twice = script(
+        "twice",
+        r#"ui.command { id = "copy", title = "Copy", run = function() end }
+        ui.command { id = "copy", title = "Copy again", run = function() end }"#,
+    );
+    let h = Harness::new(|runtime| {
+        let host = ScriptHost::inline(runtime, "app", APP);
+        host.set_scripts(vec![Script::file("twice", twice)]);
+        host
+    });
+    let error = h.host.error().get().unwrap_or_default();
+    assert!(error.contains("`twice/copy` is declared twice"), "{error}");
 }
 
 /// A script that fails as it loads takes everything it declared with it: no

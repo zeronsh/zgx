@@ -6,9 +6,11 @@
 //! [`crate::ScriptHost::run_command`]. Menus reach the app wherever focus is,
 //! a terminal or a web page included.
 //!
-//! Every script's commands share one list, their ids too. A shortcut the
-//! root script's commands (or an earlier script's) have stays theirs, so the
-//! menu bar never has a key twice.
+//! Every script's commands share one list. A script beside the root's ids
+//! are its own: its `id = "open"` is `<script>/open` (one it already wrote as
+//! `<script>/open` stays as it is), so two scripts that each declare `open`
+//! both keep theirs. A shortcut the root script's commands (or an earlier
+//! script's) have stays theirs, so the menu bar never has a key twice.
 use crate::{Vm, node::env};
 use mlua::{Function, Lua, Table};
 use std::{
@@ -367,6 +369,16 @@ pub(crate) fn install(lua: &Lua, ui: &Table, commands: Rc<Commands>) -> mlua::Re
             let id: String = table
                 .get::<Option<String>>("id")?
                 .ok_or_else(|| mlua::Error::runtime("ui.command needs an `id`"))?;
+            let id = match &script {
+                Some(script)
+                    if !id
+                        .strip_prefix(&**script)
+                        .is_some_and(|rest| rest.starts_with('/')) =>
+                {
+                    format!("{script}/{id}")
+                }
+                _ => id,
+            };
             let title = table
                 .get::<Option<String>>("title")?
                 .unwrap_or_else(|| id.clone());
