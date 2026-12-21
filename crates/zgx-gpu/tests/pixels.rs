@@ -910,6 +910,58 @@ fn blur_inside_isolated_layer_rebuilds_on_backdrop_mutation() {
     assert!(after == gpu.readback().unwrap());
 }
 
+/// A backdrop blur in a translucent node reads what the node's group holds
+/// under it, as CSS's backdrop root: here nothing, so the window's hard
+/// edge behind stays hard. Opaque, the node groups nothing and the blur
+/// reads the window, softening the edge.
+#[test]
+fn a_backdrop_blur_in_a_translucent_node_reads_its_group() {
+    let _gpu_fixture = gpu_fixture();
+    let green_left_of_edge = |opacity: f32| {
+        let mut gpu = GpuRenderer::new(48, 32).unwrap();
+        let mut scene = Scene::new(48., 32.);
+        let root = scene.root();
+        scene.set_kind(root, NodeKind::Container(Layout::Overlay));
+        scene.append(root, NodeKind::Rect(Color(0, 0, 0, 255)), fixed(48., 32.));
+        let white = scene.append(
+            root,
+            NodeKind::Rect(Color(255, 255, 255, 255)),
+            fixed(24., 32.),
+        );
+        scene.set_transform(white, Transform { x: 24., y: 0. });
+        let group = scene.append(root, NodeKind::Container(Layout::Overlay), fixed(48., 32.));
+        let blur = scene.append(group, NodeKind::Rect(Color(255, 0, 0, 24)), fixed(48., 32.));
+        scene.set_effects(
+            blur,
+            Effects {
+                blur_radius: 3.,
+                ..Default::default()
+            },
+        );
+        scene.set_effects(
+            group,
+            Effects {
+                opacity,
+                ..Default::default()
+            },
+        );
+        let d = scene.flush().damage;
+        gpu.render(&scene, &d).unwrap();
+        assert_eq!(gpu.take_issues(), Vec::<String>::new());
+        let pixels = gpu.readback().unwrap();
+        // Two pixels left of the edge, on black.
+        pixels[(16 * 48 + 22) * 4 + 1]
+    };
+    assert!(
+        green_left_of_edge(1.) > 8,
+        "opaque: the window's edge blurs"
+    );
+    assert!(
+        green_left_of_edge(0.5) <= 1,
+        "translucent: its group holds nothing to blur"
+    );
+}
+
 #[test]
 fn shared_device_and_fonts_outlive_individual_renderers_with_lazy_atlases() {
     let _gpu_fixture = gpu_fixture();
