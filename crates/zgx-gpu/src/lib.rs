@@ -1600,6 +1600,9 @@ fn copy_blocker_of(
                 return None;
             }
             NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } => quad.paint_bounds(item.bounds),
+            // Empty text draws nothing: an editor's placeholder, there
+            // while it holds text, under all it scrolls.
+            NodeKind::Text { text, .. } if text.is_empty() => return None,
             _ => item.bounds,
         };
         if item.effects.opacity <= 0. {
@@ -1725,8 +1728,6 @@ fn copy_blocker_of(
         };
         if let NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } = item.kind
             && quad.fill.3 == 255
-            && quad.radius <= 0.
-            && quad.border_width <= 0.
             && quad.shadow.is_none()
             && quad.decoration.is_none()
             && item.effects.opacity >= 1.
@@ -1734,6 +1735,11 @@ fn copy_blocker_of(
             && item.mask().is_none()
             && !item.isolated
             && rect == clip
+            // Its border and corners away from the clip: within them it
+            // paints its fill alone (an editor's box, its view inset in it).
+            && (quad.border_width <= 0. && quad.radius <= 0.
+                || item.bounds.expand(-quad.border_width - quad.radius).intersection(clip)
+                    == Some(clip))
         {
             return Some(None);
         }
@@ -28136,6 +28142,122 @@ mod copy_blocker_tests {
                 assert!(
                     !repaints(&carried, 100., 80.),
                     "the middle copies: {carried:?}"
+                );
+            }
+        }
+    }
+    /// Empty text under a list (an editor's placeholder while it holds
+    /// text) draws nothing: the list copies. Text that draws keeps it from
+    /// copying.
+    #[test]
+    fn empty_text_under_a_list_lets_it_copy() {
+        for shown in ["", "x"] {
+            let mut ui = Ui::new(200., 160.);
+            let offset = ui.signal(0_f32);
+            let rows = virtual_list(
+                offset.clone(),
+                24.,
+                2,
+                || 1000,
+                |i| i,
+                |_, key, _| {
+                    div().size(150., 12.).bg(if key % 2 == 0 {
+                        rgb(0x223344)
+                    } else {
+                        rgb(0x334455)
+                    })
+                },
+            )
+            .absolute()
+            .left(20.)
+            .top(20.)
+            .w(160.)
+            .h(120.);
+            let placeholder = text(shown).absolute().left(20.).top(20.).w(160.).h(120.);
+            let root = overlay().w(200.).h(160.).child(placeholder).child(rows);
+            ui.mount(root);
+            ui.prepare_frame();
+            ui.scene.borrow_mut().flush();
+            offset.set(14.);
+            ui.prepare_frame();
+            let damage = ui.scene.borrow_mut().flush().damage;
+            let scene = ui.scene.borrow();
+            let scroll = scene.scroll_moves().last().expect("it moved").clone();
+            let mut carried = Vec::new();
+            let blocker = copy_blocker(&scene, &scroll, &damage, 1., &mut carried, &mut None);
+            match shown {
+                "" => assert_eq!(blocker, None, "empty text draws nothing under the list"),
+                _ => assert!(
+                    matches!(blocker, Some(CopyBlocker::Under(_))),
+                    "text under the list keeps it from copying: {blocker:?}"
+                ),
+            }
+        }
+    }
+    /// An opaque box with a border and rounded corners (an editor's), its
+    /// list inset past both, hides what lies under it: the list copies.
+    /// Inset less, the border and corners show beside the moving rows.
+    #[test]
+    fn a_bordered_box_around_a_list_lets_it_copy() {
+        for inset in [10., 2.] {
+            let mut ui = Ui::new(200., 160.);
+            let offset = ui.signal(0_f32);
+            let rows = virtual_list(
+                offset.clone(),
+                24.,
+                2,
+                || 1000,
+                |i| i,
+                |_, key, _| {
+                    div().size(150., 12.).bg(if key % 2 == 0 {
+                        rgb(0x223344)
+                    } else {
+                        rgb(0x334455)
+                    })
+                },
+            )
+            .absolute()
+            .left(10. + inset)
+            .top(10. + inset)
+            .w(180. - 2. * inset)
+            .h(140. - 2. * inset);
+            let under = div()
+                .absolute()
+                .left(60.)
+                .top(60.)
+                .size(10., 10.)
+                .bg(rgb(0xff0000));
+            let editor = div()
+                .absolute()
+                .left(10.)
+                .top(10.)
+                .size(180., 140.)
+                .bg(rgb(0x101010))
+                .border(1.)
+                .border_color(rgb(0x505050))
+                .rounded(4.);
+            let root = overlay()
+                .w(200.)
+                .h(160.)
+                .child(under)
+                .child(editor)
+                .child(rows);
+            ui.mount(root);
+            ui.prepare_frame();
+            ui.scene.borrow_mut().flush();
+            offset.set(14.);
+            ui.prepare_frame();
+            let damage = ui.scene.borrow_mut().flush().damage;
+            let scene = ui.scene.borrow();
+            let scroll = scene.scroll_moves().last().expect("it moved").clone();
+            let mut carried = Vec::new();
+            let blocker = copy_blocker(&scene, &scroll, &damage, 1., &mut carried, &mut None);
+            if inset > 5. {
+                assert_eq!(blocker, None, "the box's fill alone lies under the list");
+            } else {
+                assert!(
+                    matches!(blocker, Some(CopyBlocker::Under(_))),
+                    "the box's border shows beside the list: {blocker:?}"
                 );
             }
         }
