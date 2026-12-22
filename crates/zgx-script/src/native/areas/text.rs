@@ -113,9 +113,11 @@ pub mod extra {
     pub const FONT_NAME: u16 = AT + 10;
     /// Its text selectable (`tag::BOOL`), or kept out of a selection.
     pub const SELECTABLE: u16 = AT + 11;
-    /// The highlight behind its selected text: a colour or a token (`word`).
+    /// The highlight behind its selected text: a colour or a token
+    /// (`word`), or followed: `tag::STATE_INT`, its value the colour's
+    /// `0xRRGGBBAA`, below 0 the theme's.
     pub const SELECTION_COLOR: u16 = AT + 12;
-    /// Its selected text's colour: a colour or a token (`word`).
+    /// Its selected text's colour: as `SELECTION_COLOR`.
     pub const SELECTED_TEXT_COLOR: u16 = AT + 13;
     /// Its selection highlight's corner radius in points.
     pub const SELECTION_RADIUS: u16 = AT + 14;
@@ -809,12 +811,19 @@ unsafe fn icon(p: &RawProp) -> Option<SpanIcon> {
     })
 }
 
+/// A selection colour read where its view is: the theme's, or a state's
+/// `0xRRGGBBAA` (below 0, the theme's own), followed.
+enum Hue {
+    Token(TokenId),
+    State(Signal<i64>),
+}
+
 /// `view` given this area's properties among its node's (`own`).
 ///
 /// # Safety
 /// As [`crate::native::build`]'s.
 pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
-    let mut tokens: Vec<(u16, TokenId)> = Vec::new();
+    let mut tokens: Vec<(u16, Hue)> = Vec::new();
     for p in own {
         match p.prop {
             extra::SELECTABLE => view = view.selectable(on(p)),
@@ -840,7 +849,11 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
                     view = view.selection_color(c)
                 }
                 Some(Themed::Value(c)) => view = view.selected_text_color(c),
-                Some(Themed::Token(t)) => tokens.push((p.prop, t)),
+                Some(Themed::Token(t)) => tokens.push((p.prop, Hue::Token(t))),
+                // SAFETY: the caller's.
+                None if p.tag == tag::STATE_INT && p.a != 0 => {
+                    tokens.push((p.prop, Hue::State(unsafe { held(p.a) })));
+                }
                 None => {}
             },
             // A virtual list's alone (a list with no offset is a column).
@@ -869,9 +882,25 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
     let mut view = Some(view);
     component(move |cx| {
         let mut view = view.take().unwrap_or_else(zgx::compose::div);
-        for &(prop, t) in &tokens {
+        for (prop, hue) in tokens {
             let theme = cx.theme();
-            let color = move || theme.get(t).color().unwrap_or(Color(0, 0, 0, 0));
+            let color = move || {
+                let t = match &hue {
+                    Hue::Token(t) => *t,
+                    Hue::State(s) => {
+                        let n = s.get();
+                        if n >= 0 {
+                            let [r, g, b, a] = (n as u32).to_be_bytes();
+                            return Color(r, g, b, a);
+                        }
+                        match prop {
+                            extra::SELECTION_COLOR => zgx::theme::tok::SELECTION.into(),
+                            _ => zgx::theme::tok::SELECTION_TEXT.into(),
+                        }
+                    }
+                };
+                theme.get(t).color().unwrap_or(Color(0, 0, 0, 0))
+            };
             view = match prop {
                 extra::SELECTION_COLOR => view.selection_color_when(color),
                 _ => view.selected_text_color_when(color),

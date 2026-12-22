@@ -252,6 +252,12 @@ name = "editing_native"
 path = "tests/editing_native.rs"
 required-features = ["native"]
 
+# The text area's options in a native tree: also the `native` feature.
+[[test]]
+name = "text_native"
+path = "tests/text_native.rs"
+required-features = ["native"]
+
 # Styles given as arrays in a native tree: also the `native` feature.
 [[test]]
 name = "styles_native"
