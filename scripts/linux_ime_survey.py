@@ -445,6 +445,15 @@ def compare(root):
                     print(f"   {app}: {mine[0]!r} @{mine[1]}" + (f" other {shown[[k for k in shown if k != name][0]]}" if label == "focus leaves" and len(shown) > 1 else ""))
                     for part in describe_traffic(arm, step["traffic"]):
                         print(f"      {part}")
+            # Wayland: GTK tells the text around the caret with every state
+            # it commits; the steps where zgx didn't.
+            if arm.startswith("wayland") and {"gtk4", "zgx"} <= fields.keys():
+                told = {app: [any("set_surrounding_text" in line for line in s["traffic"]) for s in f.get("steps", [])]
+                        for app, f in fields.items()}
+                missing = [fields["gtk4"]["steps"][i]["step"] for i, gtk in enumerate(told["gtk4"])
+                           if gtk and not (i < len(told["zgx"]) and told["zgx"][i])]
+                print(f"   surrounding text told: gtk4 at {sum(told['gtk4'])} steps, zgx at {sum(told['zgx'])};"
+                      f" not by zgx where gtk4 told it: {', '.join(missing) or 'none'}")
 
 
 def main():

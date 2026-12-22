@@ -17,9 +17,14 @@
 //! `--content-hints`: the first editor's spelling is checked, the second's
 //! isn't (`View::spellcheck`): a Wayland input method hears which
 //! (`scripts/wayland_ime_smoke.py --content-hints`).
+//! `--popup`: a second's report after starting, a popover opens to the
+//! heading's left with a field of its own ("popup"), which it focuses: past
+//! the window's left edge, its caret is where the window has no pixels
+//! (`scripts/wayland_ime_caret_smoke.py --popup`); it reports that field's
+//! text (`POPUP …`).
 use std::time::Duration;
 use zgx::{
-    compose::prelude::*,
+    compose::{Placement, PlacementSide, prelude::*},
     input::{EventPhase, InputEvent},
     scene::{Color, NodeKind},
 };
@@ -152,6 +157,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let replace = std::env::args().any(|arg| arg == "--replace-while-composing");
     let modes = std::env::args().any(|arg| arg == "--input-modes");
     let hints = std::env::args().any(|arg| arg == "--content-hints");
+    let popup = std::env::args().any(|arg| arg == "--popup");
     let mode = |mode| {
         if modes {
             mode
@@ -177,6 +183,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 String::new()
             });
             let second = cx.ui.signal(String::new());
+            let popup_open = cx.ui.signal(false);
+            let popup_text = cx.ui.signal(String::new());
             let editor = |label: &'static str, model: zgx::reactive::Signal<String>| {
                 let typed = model.clone();
                 text_input(label, model)
@@ -219,7 +227,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .p(24.)
                     .gap(12.)
                     .text_color(Color(231, 236, 246, 255))
-                    .child(text("Native input-method composition").h(24.))
+                    .child({
+                        let heading = text("Native input-method composition").h(24.);
+                        if popup {
+                            popover("popup panel", popup_open.clone(), heading)
+                                .placement(Placement {
+                                    side: PlacementSide::Left,
+                                    ..Default::default()
+                                })
+                                .p(8.)
+                                .bg(Color(52, 64, 88, 255))
+                                .child(editor("popup", popup_text.clone()).size(240., 44.))
+                        } else {
+                            heading
+                        }
+                    })
                     .child({
                         let first = editor("first", first.clone())
                             .secure(password)
@@ -265,6 +287,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .map_or(40, |s| s * 2);
                 for tick in 0..ticks {
                     zgx::timer::sleep(Duration::from_millis(500)).await;
+                    if popup && tick == 1 {
+                        popup_open.set(true);
+                    }
+                    if popup {
+                        println!("POPUP {:?}", popup_text.get());
+                    }
                     if observe {
                         observe_native_focus(tick);
                     }
