@@ -992,6 +992,11 @@ impl Plain<'_> {
             if shaped {
                 apply_whole(view.styles_mut(), &whole);
             }
+            // Most nodes keep nothing for the end: nothing to drop, where
+            // dropping would still call out to drop no literals.
+            if whole.is_empty() {
+                std::mem::forget(whole);
+            }
         }
         let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
         let kids = kids.get(range).unwrap_or(&[]);
