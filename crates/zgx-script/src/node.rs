@@ -1131,7 +1131,7 @@ impl Node {
             id: None,
             label: None,
             a11y: None,
-            classes: Rc::new([]),
+            classes: no_classes(),
             refs: Vec::new(),
             events: None,
             focusable: None,
@@ -3140,6 +3140,19 @@ pub(crate) fn env(lua: &Lua) -> mlua::Result<mlua::AppDataRef<'_, Env>> {
     lua.app_data_ref::<Env>()
         .ok_or_else(|| mlua::Error::runtime("ui library used outside a script host"))
 }
+thread_local! {
+    static NO_CLASSES: Rc<[Rc<str>]> = Rc::new([]);
+    static NO_PATH: Rc<[Box<str>]> = Rc::new([]);
+}
+/// No classes, shared: an `Rc` of nothing still allocates its counts, one
+/// for every node made.
+fn no_classes() -> Rc<[Rc<str>]> {
+    NO_CLASSES.with(Rc::clone)
+}
+/// No field path (a template's `{count}`), shared as `no_classes` is.
+fn no_path() -> Rc<[Box<str>]> {
+    NO_PATH.with(Rc::clone)
+}
 pub(crate) fn node_ud(lua: &Lua, mut node: Node) -> mlua::Result<mlua::AnyUserData> {
     if node.owner.upgrade().is_some_and(|vm| vm.locate.get()) {
         node.source = location(lua);
@@ -4252,7 +4265,7 @@ fn template(lua: &Lua, text: &str) -> mlua::Result<Text> {
         };
         let (name, path) = match name.split_once('.') {
             Some((key, path)) => (key, path.split('.').map(Box::from).collect::<Rc<[_]>>()),
-            None => (name, Rc::from([])),
+            None => (name, no_path()),
         };
         // A module's `ui.state` and `ui.persist` keys are its own (see
         // `module_key`): its templates name those first.
@@ -4319,7 +4332,7 @@ fn text_of(lua: &Lua, value: mlua::Value, what: &str, literal: bool) -> mlua::Re
     // A state given as it is (a component's `ui.use_state`, which no
     // template can name): its value as text, followed without the script.
     if let Some(state) = state_of(&value) {
-        return Ok(Text::Template(vec![Segment::State(state, Rc::from([]))]));
+        return Ok(Text::Template(vec![Segment::State(state, no_path())]));
     }
     Ok(match value {
         mlua::Value::String(s) if literal => Text::Literal(lossy(&s, zgx::TextStr::new)),
