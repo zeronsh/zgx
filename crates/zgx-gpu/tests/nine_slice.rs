@@ -104,3 +104,50 @@ fn widths_past_the_box_shrink_together() {
         "the bottom-right corner"
     );
 }
+
+/// A stretched piece maps its texels across its part of the box as Blink's
+/// do (a `kStrict` source rect): its first texel's left edge at the piece's
+/// left edge, its last's right edge at its right, smoothing between them,
+/// and reads no nearer a cut than half a texel (held there) so that nothing
+/// comes in from the next piece. Not each end inset half a texel, which
+/// stretches the piece's texels on another phase.
+#[test]
+fn a_stretched_piece_maps_its_texels_edge_to_edge() {
+    let _gpu = gpu_fixture();
+    // Columns of grey: 255 at the sides, 0, 200, 0 in the middle three.
+    let grey = [255, 255, 255, 0, 200, 0, 255, 255, 255];
+    let pixels: Vec<u8> = (0..9)
+        .flat_map(|_| grey.iter().flat_map(|&g| [g, g, g, 255]))
+        .collect();
+    let image = Arc::new(ImageData::new(9, 9, pixels).unwrap());
+    let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    let node = scene.append(
+        scene.root(),
+        NodeKind::Image(image),
+        Style {
+            width: Some(SIZE as f32),
+            height: Some(SIZE as f32),
+            ..Default::default()
+        },
+    );
+    scene.set_image_slice(node, Some(ImageSlice::new([3.; 4], [10.; 4])));
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    let sliced = gpu.readback().unwrap();
+    // The middle piece spans 10 to 50 for texels 3 to 6. Pixel 12's centre
+    // reads texel 3.19, held at its centre (3.5): 0. Pixel 20's, texel 3.79:
+    // a 0.29 share of 200 (58), not the 0.53 (105) of a piece inset at
+    // each end.
+    let grey_at = |x: u32| at(&sliced, x, 30)[0];
+    for x in 10..=13 {
+        assert_eq!(
+            grey_at(x),
+            0,
+            "pixel {x}: held at texel 3, nothing of the corner"
+        );
+    }
+    let mid = grey_at(20);
+    assert!((54..=62).contains(&mid), "pixel 20: {mid}");
+}
