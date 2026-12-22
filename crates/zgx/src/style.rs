@@ -816,6 +816,8 @@ pub(crate) struct ColdStyles {
     pub(crate) layer_extent: Option<(f32, f32)>,
     /// `Styled::geometry_tag`.
     pub(crate) geometry_tag: Option<u64>,
+    /// `Styled::backdrop_colors`.
+    pub(crate) backdrop_colors: Option<std::sync::Arc<[crate::scene::ColorFunction]>>,
     /// `Styled::grid_template_columns` and `grid_template_rows`.
     pub(crate) grid_template: Option<std::sync::Arc<crate::grid_tracks::GridTemplate>>,
     /// `Styled::grid_area`, `grid_column` and `grid_row`.
@@ -1094,6 +1096,9 @@ impl RareStyles {
             }
             if theirs.layer_uniforms.is_some() {
                 mine.layer_uniforms = theirs.layer_uniforms;
+            }
+            if theirs.backdrop_colors.is_some() {
+                mine.backdrop_colors = theirs.backdrop_colors.clone();
             }
             if theirs.object_position.is_some() {
                 mine.object_position = theirs.object_position;
@@ -2907,6 +2912,20 @@ pub trait Styled: Sized {
     fn backdrop_blur(self, value: impl Into<crate::theme::Themed<f32>>) -> Self {
         self.blur(value)
     }
+    /// CSS `backdrop-filter`'s colour functions, after its blur
+    /// (`backdrop_blur`): what lies behind the box is filtered by each in
+    /// order, clamped between them as CSS's are (`Scene::set_backdrop_colors`).
+    /// A glass pane's `blur(20px) saturate(1.8)` is
+    /// `.backdrop_blur(20.).backdrop_colors(&[ColorFunction::Saturate(1.8)])`.
+    #[doc(hidden)]
+    fn backdrop_colors(mut self, functions: &[crate::scene::ColorFunction]) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .backdrop_colors = Some(functions.into());
+        self
+    }
     /// Content blur (CSS `filter: blur()`): the node and its subtree blur by
     /// this sigma in logical pixels, spreading past its bounds, under its
     /// opacity. The subtree paints once into a cached layer; animating the
@@ -2921,8 +2940,12 @@ pub trait Styled: Sized {
     }
     /// CSS `filter: brightness()`: the view and its subtree, as a group,
     /// with colours scaled (1 leaves them, 0 is black, past 1 brighter), as
-    /// a button brightens on hover. Applied as the GPU writes each colour:
-    /// no layer, and animating it repaints only the view's area.
+    /// a button brightens on hover. At 1 or less (and contrast and
+    /// saturate alike) applied as the GPU writes each colour: no layer, and
+    /// animating it repaints only the view's area. Past 1 it can push a
+    /// colour past white, which the group clamps once, as CSS does: the
+    /// subtree paints as a cached layer filtered at its composite, and
+    /// animating it composites again.
     fn brightness(mut self, value: f32) -> Self {
         self.styles_mut()
             .fields_mut(bit::BRIGHTNESS)

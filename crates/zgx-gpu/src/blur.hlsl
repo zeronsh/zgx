@@ -54,42 +54,57 @@ SamplerState linear_ : register(s0);
 
 struct VertexOutput_vs {
     nointerpolation uint index_1 : LOC0;
-    float4 p_7 : SV_Position;
+    float4 p_8 : SV_Position;
 };
 
 struct FragmentInput_fs_reduce {
     nointerpolation uint index_2 : LOC0;
-    float4 p_8 : SV_Position;
+    float4 p_9 : SV_Position;
 };
 
 struct FragmentInput_fs_reduce4_ {
     nointerpolation uint index_3 : LOC0;
-    float4 p_9 : SV_Position;
+    float4 p_10 : SV_Position;
 };
 
 struct FragmentInput_fs_across {
     nointerpolation uint index_4 : LOC0;
-    float4 p_10 : SV_Position;
+    float4 p_11 : SV_Position;
 };
 
 struct FragmentInput_fs_down {
     nointerpolation uint index_5 : LOC0;
-    float4 p_11 : SV_Position;
+    float4 p_12 : SV_Position;
 };
 
 struct FragmentInput_fs {
     nointerpolation uint index_6 : LOC0;
-    float4 p_12 : SV_Position;
-};
-
-struct FragmentInput_fs_both {
-    nointerpolation uint index_7 : LOC0;
     float4 p_13 : SV_Position;
 };
 
-struct FragmentInput_fs_mix {
-    nointerpolation uint index_8 : LOC0;
+struct FragmentInput_fs_plain {
+    nointerpolation uint index_7 : LOC0;
     float4 p_14 : SV_Position;
+};
+
+struct FragmentInput_fs_both {
+    nointerpolation uint index_8 : LOC0;
+    float4 p_15 : SV_Position;
+};
+
+struct FragmentInput_fs_both_plain {
+    nointerpolation uint index_9 : LOC0;
+    float4 p_16 : SV_Position;
+};
+
+struct FragmentInput_fs_mix {
+    nointerpolation uint index_10 : LOC0;
+    float4 p_17 : SV_Position;
+};
+
+struct FragmentInput_fs_mix_plain {
+    nointerpolation uint index_11 : LOC0;
+    float4 p_18 : SV_Position;
 };
 
 float sigma(Blur b, float2 p)
@@ -143,7 +158,7 @@ uint2 NagaDimensions2D(Texture2D<float4> tex)
     return ret.xy;
 }
 
-float4 along(Vertex v_7, int2 step_)
+float4 along(Vertex v_10, int2 step_)
 {
     float ratio = (float)0;
     float w = 1.0;
@@ -153,10 +168,10 @@ float4 along(Vertex v_7, int2 step_)
     bool local_2 = (bool)0;
     int k = (int)0;
 
-    Slot s = ConstructSlot(asfloat(slots.Load4(v_7.index*48+0)), asfloat(slots.Load4(v_7.index*48+16)), asuint(slots.Load4(v_7.index*48+32)));
+    Slot s = ConstructSlot(asfloat(slots.Load4(v_10.index*48+0)), asfloat(slots.Load4(v_10.index*48+16)), asuint(slots.Load4(v_10.index*48+32)));
     int2 o = naga_f2i32(s.atlas.xy);
     int2 n_1 = naga_f2i32(s.atlas.zw);
-    int2 l = asint(asuint(naga_f2i32(v_7.p.xy)) - asuint(o));
+    int2 l = asint(asuint(naga_f2i32(v_10.p.xy)) - asuint(o));
     float st = s.region.w;
     int r = naga_f2i32(ceil((3.0 * st)));
     float q = exp((-0.5 / (st * st)));
@@ -321,20 +336,101 @@ Blend blurred(Blur b_4, float2 p_5)
         return blend_1;
     }
     float octave = log2((b_4.effect.z / _e10));
-    uint k_2 = naga_f2u32(min(floor(octave), float((n_2 - 2u))));
-    const float4 _e31 = level(b_4, k_2, p_5);
-    const float4 _e34 = level(b_4, (k_2 + 1u), p_5);
-    const Blend blend_2 = ConstructBlend(lerp(_e31, _e34, clamp((octave - float(k_2)), 0.0, 1.0)), 1.0);
+    uint k_3 = naga_f2u32(min(floor(octave), float((n_2 - 2u))));
+    const float4 _e31 = level(b_4, k_3, p_5);
+    const float4 _e34 = level(b_4, (k_3 + 1u), p_5);
+    const Blend blend_2 = ConstructBlend(lerp(_e31, _e34, clamp((octave - float(k_3)), 0.0, 1.0)), 1.0);
     return blend_2;
 }
 
-float4 composite(Blur b_5, float4 p_6)
+float4 colored(Blur b_5, float4 c)
 {
-    Slot s_2 = ConstructSlot(asfloat(slots.Load4(b_5.slots.z*48+0)), asfloat(slots.Load4(b_5.slots.z*48+16)), asuint(slots.Load4(b_5.slots.z*48+32)));
+    bool local_3 = (bool)0;
+    float3 rgb = (float3)0;
+    uint k_2 = (uint)0;
+
+    uint w_1 = b_5.slots.w;
+    if (!((w_1 == 0u))) {
+        local_3 = (c.w <= 0.0);
+    } else {
+        local_3 = true;
+    }
+    bool _e13 = local_3;
+    if (_e13) {
+        return c;
+    }
+    rgb = (c.xyz / (c.w).xxx);
+    k_2 = (w_1 >> 3u);
+    uint2 loop_bound_2 = uint2(4294967295u, 4294967295u);
+    bool loop_init_2 = true;
+    while(true) {
+        if (all(loop_bound_2 == uint2(0u, 0u))) { break; }
+        loop_bound_2 -= uint2(loop_bound_2.y == 0u, 1u);
+        if (!loop_init_2) {
+            uint _e57 = k_2;
+            k_2 = (_e57 + 1u);
+        }
+        loop_init_2 = false;
+        uint _e22 = k_2;
+        if ((_e22 < ((w_1 >> 3u) + (w_1 & 7u)))) {
+        } else {
+            break;
+        }
+        {
+            uint _e30 = k_2;
+            Slot m_2 = ConstructSlot(asfloat(slots.Load4(_e30*48+0)), asfloat(slots.Load4(_e30*48+16)), asuint(slots.Load4(_e30*48+32)));
+            float4 blue = asfloat(m_2.owner);
+            float3 _e37 = rgb;
+            float3 _e44 = rgb;
+            float3 _e50 = rgb;
+            rgb = saturate(float3((dot(m_2.atlas.xyz, _e37) + m_2.atlas.w), (dot(m_2.region.xyz, _e44) + m_2.region.w), (dot(blue.xyz, _e50) + blue.w)));
+        }
+    }
+    float3 _e59 = rgb;
+    return float4((_e59 * c.w), c.w);
+}
+
+float4 composite(Blur b_6, float4 p_6, bool colors)
+{
+    float4 color = (float4)0;
+
+    Slot s_2 = ConstructSlot(asfloat(slots.Load4(b_6.slots.z*48+0)), asfloat(slots.Load4(b_6.slots.z*48+16)), asuint(slots.Load4(b_6.slots.z*48+32)));
     float4 before = original.Load(int3(asint(asuint(naga_f2i32(s_2.atlas.xy)) + asuint(naga_f2i32((p_6.xy - s_2.region.xy)))), int(0)));
-    const Blend _e20 = blurred(b_5, p_6.xy);
-    const float _e23 = amount(b_5, p_6.xy);
-    return lerp(before, _e20.color, (_e23 * _e20.weight));
+    const Blend _e21 = blurred(b_6, p_6.xy);
+    color = _e21.color;
+    if (colors) {
+        float4 _e24 = color;
+        const float4 _e25 = colored(b_6, _e24);
+        color = _e25;
+    }
+    float4 _e26 = color;
+    const float _e28 = amount(b_6, p_6.xy);
+    return lerp(before, _e26, (_e28 * _e21.weight));
+}
+
+Mixed ConstructMixed(float4 arg0, float4 arg1) {
+    Mixed ret = (Mixed)0;
+    ret.color = arg0;
+    ret.amount = arg1;
+    return ret;
+}
+
+Mixed mixed(Blur b_7, float2 p_7, bool colors_1)
+{
+    float4 color_1 = (float4)0;
+
+    const Blend _e3 = blurred(b_7, p_7);
+    const float _e4 = amount(b_7, p_7);
+    float a = (_e4 * _e3.weight);
+    color_1 = _e3.color;
+    if (colors_1) {
+        float4 _e9 = color_1;
+        const float4 _e10 = colored(b_7, _e9);
+        color_1 = _e10;
+    }
+    float4 _e11 = color_1;
+    const Mixed mixed_1 = ConstructMixed((_e11 * a), (a).xxxx);
+    return mixed_1;
 }
 
 Vertex ConstructVertex(float4 arg0, uint arg1) {
@@ -346,8 +442,8 @@ Vertex ConstructVertex(float4 arg0, uint arg1) {
 
 VertexOutput_vs vs(uint i : SV_VertexID, uint index : SV_InstanceID)
 {
-    float2 p_15 = ((float2(float((((_NagaConstants.first_vertex + i) << 1u) & 2u)), float(((_NagaConstants.first_vertex + i) & 2u))) * 2.0) - (1.0).xx);
-    const Vertex vertex = ConstructVertex(float4(p_15, 0.0, 1.0), (_NagaConstants.first_instance + index));
+    float2 p_19 = ((float2(float((((_NagaConstants.first_vertex + i) << 1u) & 2u)), float(((_NagaConstants.first_vertex + i) & 2u))) * 2.0) - (1.0).xx);
+    const Vertex vertex = ConstructVertex(float4(p_19, 0.0, 1.0), (_NagaConstants.first_instance + index));
     const VertexOutput_vs vertex_1 = { vertex.index, vertex.p };
     return vertex_1;
 }
@@ -368,7 +464,7 @@ Blur ConstructBlur(float4 arg0, float4 arg1, float4 arg2, float4 arg3, uint4 arg
 
 float4 fs_reduce(FragmentInput_fs_reduce fragmentinput_fs_reduce) : SV_Target0
 {
-    Vertex v = { fragmentinput_fs_reduce.p_8, fragmentinput_fs_reduce.index_2 };
+    Vertex v = { fragmentinput_fs_reduce.p_9, fragmentinput_fs_reduce.index_2 };
     float4 sum = (0.0).xxxx;
     bool local = (bool)0;
     bool local_1 = (bool)0;
@@ -378,11 +474,11 @@ float4 fs_reduce(FragmentInput_fs_reduce fragmentinput_fs_reduce) : SV_Target0
     int x_1 = (int)0;
 
     Slot s_3 = ConstructSlot(asfloat(slots.Load4(v.index*48+0)), asfloat(slots.Load4(v.index*48+16)), asuint(slots.Load4(v.index*48+32)));
-    Blur b_6 = ConstructBlur(asfloat(blurs.Load4(s_3.owner.x*144+0)), asfloat(blurs.Load4(s_3.owner.x*144+16)), asfloat(blurs.Load4(s_3.owner.x*144+32)), asfloat(blurs.Load4(s_3.owner.x*144+48)), asuint(blurs.Load4(s_3.owner.x*144+64)), asfloat(blurs.Load4(s_3.owner.x*144+80)), asfloat(blurs.Load4(s_3.owner.x*144+96)), asfloat(blurs.Load4(s_3.owner.x*144+112)), asfloat(blurs.Load4(s_3.owner.x*144+128)));
+    Blur b_8 = ConstructBlur(asfloat(blurs.Load4(s_3.owner.x*144+0)), asfloat(blurs.Load4(s_3.owner.x*144+16)), asfloat(blurs.Load4(s_3.owner.x*144+32)), asfloat(blurs.Load4(s_3.owner.x*144+48)), asuint(blurs.Load4(s_3.owner.x*144+64)), asfloat(blurs.Load4(s_3.owner.x*144+80)), asfloat(blurs.Load4(s_3.owner.x*144+96)), asfloat(blurs.Load4(s_3.owner.x*144+112)), asfloat(blurs.Load4(s_3.owner.x*144+128)));
     int f = naga_f2i32(s_3.region.z);
     int2 start_1 = asint(asuint(naga_f2i32(s_3.region.xy)) + asuint(asint(asuint(asint(asuint(naga_f2i32(v.p.xy)) - asuint(naga_f2i32(s_3.atlas.xy)))) * asuint(f))));
-    int2 lo_1 = naga_f2i32(b_6.area.xy);
-    int2 hi_1 = naga_f2i32(b_6.area.zw);
+    int2 lo_1 = naga_f2i32(b_8.area.xy);
+    int2 hi_1 = naga_f2i32(b_8.area.zw);
     if ((f > int(1))) {
         local = all((start_1 >= lo_1));
     } else {
@@ -420,32 +516,32 @@ float4 fs_reduce(FragmentInput_fs_reduce fragmentinput_fs_reduce) : SV_Target0
                 break;
             }
             case 8: {
-                int2 m_2 = asint(asuint(int(2)) * asuint(naga_f2i32(v.p.xy)));
+                int2 m_3 = asint(asuint(int(2)) * asuint(naga_f2i32(v.p.xy)));
                 float4 _e83 = sum;
-                float4 _e86 = original.Load(int3(m_2, int(0)));
+                float4 _e86 = original.Load(int3(m_3, int(0)));
                 sum = (_e83 + _e86);
                 float4 _e88 = sum;
-                float4 _e95 = original.Load(int3(asint(asuint(m_2) + asuint(int2(int(1), int(0)))), int(0)));
+                float4 _e95 = original.Load(int3(asint(asuint(m_3) + asuint(int2(int(1), int(0)))), int(0)));
                 sum = (_e88 + _e95);
                 float4 _e97 = sum;
-                float4 _e104 = original.Load(int3(asint(asuint(m_2) + asuint(int2(int(0), int(1)))), int(0)));
+                float4 _e104 = original.Load(int3(asint(asuint(m_3) + asuint(int2(int(0), int(1)))), int(0)));
                 sum = (_e97 + _e104);
                 float4 _e106 = sum;
-                float4 _e113 = original.Load(int3(asint(asuint(m_2) + asuint(int2(int(1), int(1)))), int(0)));
+                float4 _e113 = original.Load(int3(asint(asuint(m_3) + asuint(int2(int(1), int(1)))), int(0)));
                 sum = (_e106 + _e113);
                 break;
             }
             default: {
-                uint2 loop_bound_2 = uint2(4294967295u, 4294967295u);
-                bool loop_init_2 = true;
+                uint2 loop_bound_3 = uint2(4294967295u, 4294967295u);
+                bool loop_init_3 = true;
                 while(true) {
-                    if (all(loop_bound_2 == uint2(0u, 0u))) { break; }
-                    loop_bound_2 -= uint2(loop_bound_2.y == 0u, 1u);
-                    if (!loop_init_2) {
+                    if (all(loop_bound_3 == uint2(0u, 0u))) { break; }
+                    loop_bound_3 -= uint2(loop_bound_3.y == 0u, 1u);
+                    if (!loop_init_3) {
                         int _e131 = y;
                         y = asint(asuint(_e131) + asuint(int(2)));
                     }
-                    loop_init_2 = false;
+                    loop_init_3 = false;
                     int _e117 = y;
                     if ((_e117 < f)) {
                     } else {
@@ -453,16 +549,16 @@ float4 fs_reduce(FragmentInput_fs_reduce fragmentinput_fs_reduce) : SV_Target0
                     }
                     {
                         x = int(0);
-                        uint2 loop_bound_3 = uint2(4294967295u, 4294967295u);
-                        bool loop_init_3 = true;
+                        uint2 loop_bound_4 = uint2(4294967295u, 4294967295u);
+                        bool loop_init_4 = true;
                         while(true) {
-                            if (all(loop_bound_3 == uint2(0u, 0u))) { break; }
-                            loop_bound_3 -= uint2(loop_bound_3.y == 0u, 1u);
-                            if (!loop_init_3) {
+                            if (all(loop_bound_4 == uint2(0u, 0u))) { break; }
+                            loop_bound_4 -= uint2(loop_bound_4.y == 0u, 1u);
+                            if (!loop_init_4) {
                                 int _e128 = x;
                                 x = asint(asuint(_e128) + asuint(int(2)));
                             }
-                            loop_init_3 = false;
+                            loop_init_4 = false;
                             int _e121 = x;
                             if ((_e121 < f)) {
                             } else {
@@ -484,16 +580,16 @@ float4 fs_reduce(FragmentInput_fs_reduce fragmentinput_fs_reduce) : SV_Target0
         float4 _e134 = sum;
         return ((_e134 * 4.0) / (float(asint(asuint(f) * asuint(f)))).xxxx);
     }
-    uint2 loop_bound_4 = uint2(4294967295u, 4294967295u);
-    bool loop_init_4 = true;
+    uint2 loop_bound_5 = uint2(4294967295u, 4294967295u);
+    bool loop_init_5 = true;
     while(true) {
-        if (all(loop_bound_4 == uint2(0u, 0u))) { break; }
-        loop_bound_4 -= uint2(loop_bound_4.y == 0u, 1u);
-        if (!loop_init_4) {
+        if (all(loop_bound_5 == uint2(0u, 0u))) { break; }
+        loop_bound_5 -= uint2(loop_bound_5.y == 0u, 1u);
+        if (!loop_init_5) {
             int _e163 = y_1;
             y_1 = asint(asuint(_e163) + asuint(int(1)));
         }
-        loop_init_4 = false;
+        loop_init_5 = false;
         int _e143 = y_1;
         if ((_e143 < f)) {
         } else {
@@ -501,16 +597,16 @@ float4 fs_reduce(FragmentInput_fs_reduce fragmentinput_fs_reduce) : SV_Target0
         }
         {
             x_1 = int(0);
-            uint2 loop_bound_5 = uint2(4294967295u, 4294967295u);
-            bool loop_init_5 = true;
+            uint2 loop_bound_6 = uint2(4294967295u, 4294967295u);
+            bool loop_init_6 = true;
             while(true) {
-                if (all(loop_bound_5 == uint2(0u, 0u))) { break; }
-                loop_bound_5 -= uint2(loop_bound_5.y == 0u, 1u);
-                if (!loop_init_5) {
+                if (all(loop_bound_6 == uint2(0u, 0u))) { break; }
+                loop_bound_6 -= uint2(loop_bound_6.y == 0u, 1u);
+                if (!loop_init_6) {
                     int _e160 = x_1;
                     x_1 = asint(asuint(_e160) + asuint(int(1)));
                 }
-                loop_init_5 = false;
+                loop_init_6 = false;
                 int _e147 = x_1;
                 if ((_e147 < f)) {
                 } else {
@@ -533,7 +629,7 @@ float4 fs_reduce(FragmentInput_fs_reduce fragmentinput_fs_reduce) : SV_Target0
 
 float4 fs_reduce4_(FragmentInput_fs_reduce4_ fragmentinput_fs_reduce4_) : SV_Target0
 {
-    Vertex v_1 = { fragmentinput_fs_reduce4_.p_9, fragmentinput_fs_reduce4_.index_3 };
+    Vertex v_1 = { fragmentinput_fs_reduce4_.p_10, fragmentinput_fs_reduce4_.index_3 };
     float4 sum_1 = (0.0).xxxx;
 
     Slot s_4 = ConstructSlot(asfloat(slots.Load4(v_1.index*48+0)), asfloat(slots.Load4(v_1.index*48+16)), asuint(slots.Load4(v_1.index*48+32)));
@@ -557,24 +653,32 @@ float4 fs_reduce4_(FragmentInput_fs_reduce4_ fragmentinput_fs_reduce4_) : SV_Tar
 
 float4 fs_across(FragmentInput_fs_across fragmentinput_fs_across) : SV_Target0
 {
-    Vertex v_2 = { fragmentinput_fs_across.p_10, fragmentinput_fs_across.index_4 };
+    Vertex v_2 = { fragmentinput_fs_across.p_11, fragmentinput_fs_across.index_4 };
     const float4 _e4 = along(v_2, int2(int(1), int(0)));
     return _e4;
 }
 
 float4 fs_down(FragmentInput_fs_down fragmentinput_fs_down) : SV_Target0
 {
-    Vertex v_3 = { fragmentinput_fs_down.p_11, fragmentinput_fs_down.index_5 };
+    Vertex v_3 = { fragmentinput_fs_down.p_12, fragmentinput_fs_down.index_5 };
     const float4 _e4 = along(v_3, int2(int(0), int(1)));
     return _e4;
 }
 
 float4 fs(FragmentInput_fs fragmentinput_fs) : SV_Target0
 {
-    Vertex v_4 = { fragmentinput_fs.p_12, fragmentinput_fs.index_6 };
+    Vertex v_4 = { fragmentinput_fs.p_13, fragmentinput_fs.index_6 };
     Blur _e4 = ConstructBlur(asfloat(blurs.Load4(v_4.index*144+0)), asfloat(blurs.Load4(v_4.index*144+16)), asfloat(blurs.Load4(v_4.index*144+32)), asfloat(blurs.Load4(v_4.index*144+48)), asuint(blurs.Load4(v_4.index*144+64)), asfloat(blurs.Load4(v_4.index*144+80)), asfloat(blurs.Load4(v_4.index*144+96)), asfloat(blurs.Load4(v_4.index*144+112)), asfloat(blurs.Load4(v_4.index*144+128)));
-    const float4 _e6 = composite(_e4, v_4.p);
-    return _e6;
+    const float4 _e7 = composite(_e4, v_4.p, true);
+    return _e7;
+}
+
+float4 fs_plain(FragmentInput_fs_plain fragmentinput_fs_plain) : SV_Target0
+{
+    Vertex v_5 = { fragmentinput_fs_plain.p_14, fragmentinput_fs_plain.index_7 };
+    Blur _e4 = ConstructBlur(asfloat(blurs.Load4(v_5.index*144+0)), asfloat(blurs.Load4(v_5.index*144+16)), asfloat(blurs.Load4(v_5.index*144+32)), asfloat(blurs.Load4(v_5.index*144+48)), asuint(blurs.Load4(v_5.index*144+64)), asfloat(blurs.Load4(v_5.index*144+80)), asfloat(blurs.Load4(v_5.index*144+96)), asfloat(blurs.Load4(v_5.index*144+112)), asfloat(blurs.Load4(v_5.index*144+128)));
+    const float4 _e7 = composite(_e4, v_5.p, false);
+    return _e7;
 }
 
 Both ConstructBoth(float4 arg0, float4 arg1) {
@@ -586,27 +690,36 @@ Both ConstructBoth(float4 arg0, float4 arg1) {
 
 Both fs_both(FragmentInput_fs_both fragmentinput_fs_both)
 {
-    Vertex v_5 = { fragmentinput_fs_both.p_13, fragmentinput_fs_both.index_7 };
-    Blur _e4 = ConstructBlur(asfloat(blurs.Load4(v_5.index*144+0)), asfloat(blurs.Load4(v_5.index*144+16)), asfloat(blurs.Load4(v_5.index*144+32)), asfloat(blurs.Load4(v_5.index*144+48)), asuint(blurs.Load4(v_5.index*144+64)), asfloat(blurs.Load4(v_5.index*144+80)), asfloat(blurs.Load4(v_5.index*144+96)), asfloat(blurs.Load4(v_5.index*144+112)), asfloat(blurs.Load4(v_5.index*144+128)));
-    const float4 _e6 = composite(_e4, v_5.p);
-    const Both both = ConstructBoth(_e6, _e6);
+    Vertex v_6 = { fragmentinput_fs_both.p_15, fragmentinput_fs_both.index_8 };
+    Blur _e4 = ConstructBlur(asfloat(blurs.Load4(v_6.index*144+0)), asfloat(blurs.Load4(v_6.index*144+16)), asfloat(blurs.Load4(v_6.index*144+32)), asfloat(blurs.Load4(v_6.index*144+48)), asuint(blurs.Load4(v_6.index*144+64)), asfloat(blurs.Load4(v_6.index*144+80)), asfloat(blurs.Load4(v_6.index*144+96)), asfloat(blurs.Load4(v_6.index*144+112)), asfloat(blurs.Load4(v_6.index*144+128)));
+    const float4 _e7 = composite(_e4, v_6.p, true);
+    const Both both = ConstructBoth(_e7, _e7);
     return both;
 }
 
-Mixed ConstructMixed(float4 arg0, float4 arg1) {
-    Mixed ret = (Mixed)0;
-    ret.color = arg0;
-    ret.amount = arg1;
-    return ret;
+Both fs_both_plain(FragmentInput_fs_both_plain fragmentinput_fs_both_plain)
+{
+    Vertex v_7 = { fragmentinput_fs_both_plain.p_16, fragmentinput_fs_both_plain.index_9 };
+    Blur _e4 = ConstructBlur(asfloat(blurs.Load4(v_7.index*144+0)), asfloat(blurs.Load4(v_7.index*144+16)), asfloat(blurs.Load4(v_7.index*144+32)), asfloat(blurs.Load4(v_7.index*144+48)), asuint(blurs.Load4(v_7.index*144+64)), asfloat(blurs.Load4(v_7.index*144+80)), asfloat(blurs.Load4(v_7.index*144+96)), asfloat(blurs.Load4(v_7.index*144+112)), asfloat(blurs.Load4(v_7.index*144+128)));
+    const float4 _e7 = composite(_e4, v_7.p, false);
+    const Both both_1 = ConstructBoth(_e7, _e7);
+    return both_1;
 }
 
 Mixed fs_mix(FragmentInput_fs_mix fragmentinput_fs_mix)
 {
-    Vertex v_6 = { fragmentinput_fs_mix.p_14, fragmentinput_fs_mix.index_8 };
-    Blur b_7 = ConstructBlur(asfloat(blurs.Load4(v_6.index*144+0)), asfloat(blurs.Load4(v_6.index*144+16)), asfloat(blurs.Load4(v_6.index*144+32)), asfloat(blurs.Load4(v_6.index*144+48)), asuint(blurs.Load4(v_6.index*144+64)), asfloat(blurs.Load4(v_6.index*144+80)), asfloat(blurs.Load4(v_6.index*144+96)), asfloat(blurs.Load4(v_6.index*144+112)), asfloat(blurs.Load4(v_6.index*144+128)));
-    const Blend _e7 = blurred(b_7, v_6.p.xy);
-    const float _e10 = amount(b_7, v_6.p.xy);
-    float a = (_e10 * _e7.weight);
-    const Mixed mixed = ConstructMixed((_e7.color * a), (a).xxxx);
-    return mixed;
+    Vertex v_8 = { fragmentinput_fs_mix.p_17, fragmentinput_fs_mix.index_10 };
+    Blur _e4 = ConstructBlur(asfloat(blurs.Load4(v_8.index*144+0)), asfloat(blurs.Load4(v_8.index*144+16)), asfloat(blurs.Load4(v_8.index*144+32)), asfloat(blurs.Load4(v_8.index*144+48)), asuint(blurs.Load4(v_8.index*144+64)), asfloat(blurs.Load4(v_8.index*144+80)), asfloat(blurs.Load4(v_8.index*144+96)), asfloat(blurs.Load4(v_8.index*144+112)), asfloat(blurs.Load4(v_8.index*144+128)));
+    const Mixed _e8 = mixed(_e4, v_8.p.xy, true);
+    const Mixed mixed_2 = _e8;
+    return mixed_2;
+}
+
+Mixed fs_mix_plain(FragmentInput_fs_mix_plain fragmentinput_fs_mix_plain)
+{
+    Vertex v_9 = { fragmentinput_fs_mix_plain.p_18, fragmentinput_fs_mix_plain.index_11 };
+    Blur _e4 = ConstructBlur(asfloat(blurs.Load4(v_9.index*144+0)), asfloat(blurs.Load4(v_9.index*144+16)), asfloat(blurs.Load4(v_9.index*144+32)), asfloat(blurs.Load4(v_9.index*144+48)), asuint(blurs.Load4(v_9.index*144+64)), asfloat(blurs.Load4(v_9.index*144+80)), asfloat(blurs.Load4(v_9.index*144+96)), asfloat(blurs.Load4(v_9.index*144+112)), asfloat(blurs.Load4(v_9.index*144+128)));
+    const Mixed _e8 = mixed(_e4, v_9.p.xy, false);
+    const Mixed mixed_3 = _e8;
+    return mixed_3;
 }

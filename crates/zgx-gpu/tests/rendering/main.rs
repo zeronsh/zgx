@@ -5,6 +5,8 @@
 mod affine_images;
 #[path = "../backdrop_blur_edges.rs"]
 mod backdrop_blur_edges;
+#[path = "../backdrop_colors.rs"]
+mod backdrop_colors;
 #[path = "../background_image.rs"]
 mod background_image;
 #[path = "../baseline_chrome.rs"]

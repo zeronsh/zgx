@@ -46,6 +46,8 @@ use zgx::widgets::Ui;
 #[cfg(not(target_arch = "wasm32"))]
 use zgx_gpu::GpuRenderer;
 
+#[path = "chrome_parity/backdrop.rs"]
+mod backdrop;
 #[path = "chrome_parity/backgrounds.rs"]
 mod backgrounds;
 #[path = "chrome_parity/borders.rs"]
@@ -1527,7 +1529,11 @@ fn scenes() -> Vec<Scene> {
 /// Every scene, in `render`'s order: zgx-dom's `dom_parity` mounts them as a
 /// page's (crates/zgx-dom/examples/dom_parity.rs).
 pub(crate) fn every_scene() -> Vec<Scene> {
-    scenes().into_iter().chain(svg::scenes()).collect()
+    scenes()
+        .into_iter()
+        .chain(svg::scenes())
+        .chain(backdrop::scenes())
+        .collect()
 }
 
 /// Opened at `#geometry`, a page writes where Chrome laid out each element
