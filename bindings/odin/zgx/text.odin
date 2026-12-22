@@ -153,8 +153,14 @@ span_icon :: proc(src: string, size: f32 = 12, gap: f32 = 4, tint: union {
 // A span kept whole on one line, as an inline box.
 inline_box :: proc(on := true) -> Prop {return area_flag(EXTRA_INLINE_BOX, on)}
 // The language a span is in (`"zh-TW"`): its Han characters in that
-// language's fonts, read in it by screen readers.
-lang :: proc(tag: string) -> Prop {return Prop(string_prop(EXTRA_LANG, tag))}
+// language's fonts, read in it by screen readers. Of a `Str` state, an
+// element's, followed as the app's language changes, and inherited.
+lang :: proc {
+	lang_tag,
+	lang_followed,
+}
+lang_tag :: proc(tag: string) -> Prop {return Prop(string_prop(EXTRA_LANG, tag))}
+lang_followed :: proc(s: Str) -> Group {return followed(.Lang, TAG_STATE_STR, rawptr(s))}
 // A span's font family by name: `"mono"`, `"sans"`, `"serif"`, or a
 // family's, installed or loaded (`ui.load_font`).
 font_name :: proc(family: string) -> Prop {return Prop(string_prop(EXTRA_FONT_NAME, family))}
@@ -164,20 +170,51 @@ font_name :: proc(family: string) -> Prop {return Prop(string_prop(EXTRA_FONT_NA
 // The text in it, and in all it holds, selectable as a page's (false keeps
 // a part out of a selection).
 selectable :: proc(on := true) -> Prop {return area_flag(EXTRA_SELECTABLE, on)}
-// The highlight behind its selected text, in place of the theme's.
+// The highlight behind its selected text, in place of the theme's: an
+// `Int` state's (`0xRRGGBBAA`) is followed, below 0 the theme's.
 selection_color :: proc(c: union {
 		Rgba,
 		Color_Token,
 		Token,
-	}) -> Prop {return color_prop(EXTRA_SELECTION_COLOR, c)}
-// Its selected text's colour, in place of the theme's.
+		Int,
+	}) -> Prop {return selection_color_prop(EXTRA_SELECTION_COLOR, c)}
+// Its selected text's colour, in place of the theme's: as
+// `selection_color`.
 selected_text_color :: proc(c: union {
 		Rgba,
 		Color_Token,
 		Token,
-	}) -> Prop {return color_prop(EXTRA_SELECTED_TEXT_COLOR, c)}
-// Its selection highlight's corner radius, in points.
-selection_radius :: proc(points: f32) -> Prop {return area_num(EXTRA_SELECTION_RADIUS, points)}
+		Int,
+	}) -> Prop {return selection_color_prop(EXTRA_SELECTED_TEXT_COLOR, c)}
+@(private)
+selection_color_prop :: proc(prop: u16, c: union {
+		Rgba,
+		Color_Token,
+		Token,
+		Int,
+	}) -> Prop {
+	switch v in c {
+	case Rgba:
+		return {prop = prop, tag = TAG_COLOR, word = v.rgba}
+	case Color_Token:
+		return {prop = prop, tag = TAG_TOKEN, word = u32(v)}
+	case Token:
+		return {prop = prop, tag = TAG_TOKEN, word = v.id}
+	case Int:
+		return {prop = prop, tag = TAG_STATE_INT, a = u64(uintptr(v))}
+	}
+	return {prop = prop}
+}
+// Its selection highlight's corner radius, in points: a number, or a `Num`
+// or `F32` state followed.
+selection_radius :: proc {
+	selection_radius_value,
+	selection_radius_num,
+	selection_radius_f32,
+}
+selection_radius_value :: proc(points: f32) -> Prop {return area_num(EXTRA_SELECTION_RADIUS, points)}
+selection_radius_num :: proc(s: Num) -> Prop {return Prop(state_prop(EXTRA_SELECTION_RADIUS, TAG_STATE_NUM, rawptr(s)))}
+selection_radius_f32 :: proc(s: F32) -> Prop {return Prop(state_prop(EXTRA_SELECTION_RADIUS, TAG_STATE_F32, rawptr(s)))}
 
 @(private)
 call_row_text :: proc "c" (data, user: rawptr, index: u64, out_len: ^uint) -> [^]u8 {

@@ -299,6 +299,16 @@ typedef struct zgx_semantics {
 bool zgx_headless_semantics(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t up, zgx_semantics *out);
 /* The same of the first element holding the ref `r` (an input). */
 bool zgx_headless_semantics_ref(zgx_headless *headless, const void *r, zgx_semantics *out);
+/* How the text showing exactly `text` reads and shows a selection: the
+ * language its text is in (lent until the next call), whether a selection is
+ * drawn on it, its highlight's colour and its selected glyphs' (0xRRGGBBAA, 0
+ * keeping theirs), and its corners' radius; false if no text shows it. */
+typedef struct zgx_text_look {
+    zgx_str lang;
+    uint32_t highlighted, color, text_color;
+    float radius;
+} zgx_text_look;
+bool zgx_headless_text_look(zgx_headless *headless, const uint8_t *text, size_t len, zgx_text_look *out);
 /* Types into the focused input (else the first, clicked): "\n" is Enter. */
 bool zgx_headless_type(zgx_headless *headless, const uint8_t *text, size_t len);
 void zgx_headless_free(zgx_headless *headless);
