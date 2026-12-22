@@ -143,5 +143,11 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
     (`named_by_description`); setting `AXVisibleCharacterRange` scrolls the
     range into view, as NSTextView's `scrollRangeToVisible:`, sent as
     `ScrollIntoView` with the range as its `SetTextSelection` data.
+16. A panic working out an answer for AppKit doesn't abort the app
+    (`src/node.rs`, `answer`): AppKit calls the element's methods through
+    Objective-C, which a panic cannot unwind through (upstream aborts,
+    `panic_cannot_unwind`). `resolve_with_context` and `try_resolve` catch
+    it and answer none, as an element that is gone does; the panic hook
+    still reports it.
 
 Drop the patch when an upstream release does the same.
