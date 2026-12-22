@@ -970,8 +970,10 @@ export type State<T> = {
 -- How `ui.sorted` orders a list: by a field's name or a function of an
 -- item, nil keys last; equal keys keep the list's order.
 -- A field's test in a table `filter`: equal to a value, or (a string)
--- holding a text, `case = false` folding ASCII letters' case.
-export type FieldTest = string | number | boolean | { contains: string, case: boolean? }
+-- holding a text, `case = false` folding ASCII letters' case; `also`, other
+-- fields that may hold it instead (`{ subject = { contains = q, also =
+-- { "from" } } }`; new, pending Wing's OK).
+export type FieldTest = string | number | boolean | { contains: string, case: boolean?, also: { string }? }
 export type SortedSpec<T> = {
 	by: (string | ((item: T) -> any))?,
 	descending: boolean?,
