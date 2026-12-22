@@ -2879,6 +2879,9 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         );
     }
     if let Some(cold) = &r.cold {
+        if cold.box_sizing == Some(crate::layout::BoxSizing::ContentBox) {
+            css.push_str("box-sizing:content-box;");
+        }
         if let Some(clip) = cold.clip_path() {
             let _ = write!(css, "clip-path:{};", clip.css());
         }
