@@ -223,7 +223,7 @@ const TAKES: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "f32 Space Token Percent",
+        "f32 Space Token Percent string",
         &[
             "p",
             "px",
