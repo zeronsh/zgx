@@ -20,8 +20,12 @@ mod display_contents;
 mod element_zoom;
 #[path = "../grid_areas.rs"]
 mod grid_areas;
+#[path = "../grid_aspect_stretch.rs"]
+mod grid_aspect_stretch;
 #[path = "../grid_tracks.rs"]
 mod grid_tracks;
+#[path = "../image_aspect.rs"]
+mod image_aspect;
 #[path = "../incremental_layout_equivalence.rs"]
 mod incremental_layout_equivalence;
 #[path = "../intrinsic_sizes.rs"]
