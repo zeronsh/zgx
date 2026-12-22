@@ -68,7 +68,7 @@ fn centred_in(start: f32, length: f32) -> Vec<i32> {
 
 #[test]
 fn a_colour_strike_is_scaled_to_its_exact_rect() {
-    // 33 px (a third of the strike), 16 (mipmapped thrice), 64; the pen at
+    // 33 px (a third of the strike), 16 (mipmapped twice), 64; the pen at
     // whole pixels and between them, as subpixel bins place it.
     for (size, fraction) in [(33., 0.), (33., 0.25), (16., 0.5), (64., 0.75)] {
         let scale = size / PPEM;
