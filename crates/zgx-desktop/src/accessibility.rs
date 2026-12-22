@@ -170,6 +170,10 @@ pub struct AccessibilityTree {
     /// The scene's `language_revision` at the last update: changed, every
     /// node is projected again, its language perhaps an ancestor's.
     language_revision: u64,
+    /// The generic families' faces the last update named (`drawn_families`):
+    /// known once the process's first fonts load, which may be after a
+    /// window's first update, every text's face is told again.
+    families: Option<&'static [Option<String>; 3]>,
     /// What the last whole walk found: an update that changes none of it
     /// looks only at the nodes that changed (`dirty_nodes`).
     walk: Option<Walk>,
@@ -827,6 +831,15 @@ impl AccessibilityTree {
         let root = self.id(scene.root());
         if scene.language_revision() != self.language_revision {
             self.language_revision = scene.language_revision();
+            self.projection_revisions.clear();
+            self.walk = None;
+        }
+        let families = drawn_families();
+        if !self
+            .families
+            .is_some_and(|told| std::ptr::eq(told, families))
+        {
+            self.families = Some(families);
             self.projection_revisions.clear();
             self.walk = None;
         }
@@ -2610,6 +2623,28 @@ fn family_name<'a>(
     drawn[index].as_deref().unwrap_or(fallback)
 }
 
+/// The faces sans-serif, serif and monospace text is drawn in
+/// (`zgx_gpu::generic_families`), none known before the process's first
+/// fonts load. A test reads its thread's, unknown unless it sets them: the
+/// process's are set by whichever test loads fonts first, at any moment of
+/// another's.
+fn drawn_families() -> &'static [Option<String>; 3] {
+    #[cfg(test)]
+    {
+        DRAWN_FAMILIES.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    zgx_gpu::generic_families()
+}
+#[cfg(test)]
+static UNKNOWN_FAMILIES: [Option<String>; 3] = [None, None, None];
+#[cfg(test)]
+thread_local! {
+    /// The families this thread's test draws generic text in.
+    static DRAWN_FAMILIES: std::cell::Cell<&'static [Option<String>; 3]> =
+        const { std::cell::Cell::new(&UNKNOWN_FAMILIES) };
+}
+
 /// Translate native page-scroll actions through the same routing as wheel input.
 /// How a text looks, as AccessKit tells it (AT-SPI's text attributes,
 /// macOS's and UIA's): set on the field or label that holds it, which its
@@ -2697,7 +2732,7 @@ impl<'a> TextLook<'a> {
     ) -> Self {
         use zgx::text_layout::TextAlign;
         Self {
-            family: family_name(&font.family, zgx_gpu::generic_families()),
+            family: family_name(&font.family, drawn_families()),
             size,
             weight: f32::from(font.weight),
             italic: font.italic,
@@ -3155,10 +3190,7 @@ mod editor_text_tests {
             .find(|(id, _)| *id == update.focus)
             .unwrap()
             .1;
-        let sans = family_name(
-            &zgx::text_layout::FontFamily::SansSerif,
-            zgx_gpu::generic_families(),
-        );
+        let sans = family_name(&zgx::text_layout::FontFamily::SansSerif, drawn_families());
         assert_eq!(field.font_family(), Some(sans));
         assert!(field.font_size().is_some_and(|size| size > 8.));
         assert_eq!(field.font_weight(), Some(400.));
@@ -5246,6 +5278,35 @@ mod vocabulary_tests {
         tree.state()
             .node_by_tree_local_id(id, TreeId::ROOT)?
             .bounding_box()
+    }
+
+    /// The faces generic text is drawn in become known as the process's
+    /// first fonts load, perhaps after a window's first update (another
+    /// window's renderer, a test on another thread): each label is told its
+    /// face's name again, though nothing in its scene changed.
+    #[test]
+    fn a_label_is_told_its_face_again_once_fonts_load() {
+        let mut ui = Ui::new(400., 300.);
+        ui.mount(column().child(text("Hello")));
+        let mut adapter = AccessibilityTree::new();
+        // The label's: its runs inherit it.
+        let family = |update: &TreeUpdate| {
+            update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == accesskit::Role::Label)
+                .and_then(|(_, node)| node.font_family().map(str::to_owned))
+        };
+        let sans =
+            |families| family_name(&zgx::text_layout::FontFamily::SansSerif, families).to_owned();
+        let first = frame(&mut ui, &mut adapter, None);
+        assert_eq!(family(&first), Some(sans(drawn_families())));
+        let loaded: &'static [Option<String>; 3] =
+            Box::leak(Box::new([Some("Loaded Sans".into()), None, None]));
+        DRAWN_FAMILIES.with(|families| families.set(loaded));
+        let update = frame(&mut ui, &mut adapter, None);
+        DRAWN_FAMILIES.with(|families| families.set(&UNKNOWN_FAMILIES));
+        assert_eq!(family(&update).as_deref(), Some("Loaded Sans"));
     }
 
     /// A long list scrolled, and a list scrolled inside it: each scroll sends
