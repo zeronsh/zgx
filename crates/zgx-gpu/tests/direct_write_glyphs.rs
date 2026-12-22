@@ -145,3 +145,45 @@ fn texts_glyphs_are_direct_writes() {
         }
     }
 }
+
+/// A glyph bold is asked of a face without one is drawn as Skia draws it:
+/// its outline stroked and filled (swash's, stroked alike), not through
+/// DirectWrite, which drew it as the face has it, not emboldened.
+#[test]
+fn a_synthetic_bold_glyph_is_swashs_stroked_outline() {
+    let mut db = fontdb::Database::new();
+    db.load_font_data(DEJAVU.to_vec());
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+    let id = fonts.db().faces().next().expect("DejaVu Sans").id;
+    let font = fonts.get_font(id, fontdb::Weight::NORMAL).expect("a font");
+    let glyph = font.as_swash().charmap().map('H');
+    let mut swash = SwashCache::new();
+    let black = zgx_gpu::text::smoothing(zgx::scene::Color(0, 0, 0, 255));
+    let key = |flags| {
+        let key = CacheKey::new(id, glyph, 24., (0., 0.), fontdb::Weight::NORMAL, 0, flags).0;
+        zgx_gpu::text::smoothed(key, black)
+    };
+    let bold = key(CacheKeyFlags::FAKE_BOLD);
+    let ours = zgx_gpu::text::glyph_image(&mut swash, &mut fonts, bold).expect("drawn");
+    let stroked = swash
+        .get_image_uncached(&mut fonts, bold)
+        .expect("swash draws it");
+    let contrasted: Vec<u8> = (stroked.data.iter())
+        .map(|&a| zgx_gpu::text::chrome_contrast(a, black, ChromeText::Windows))
+        .collect();
+    let at = |p: cosmic_text::Placement| (p.left, p.top, p.width, p.height);
+    assert_eq!(
+        (at(ours.placement), &ours.data),
+        (at(stroked.placement), &contrasted),
+        "swash's stroked outline, given Chrome's contrast"
+    );
+    let ink = |image: &SwashImage| image.data.iter().map(|&a| u32::from(a)).sum::<u32>();
+    let plain = zgx_gpu::direct_write_glyph(&mut fonts, key(CacheKeyFlags::empty()))
+        .expect("DirectWrite draws it");
+    assert!(
+        ink(&stroked) > ink(&plain) * 11 / 10,
+        "emboldened: {} against {}",
+        ink(&stroked),
+        ink(&plain)
+    );
+}
