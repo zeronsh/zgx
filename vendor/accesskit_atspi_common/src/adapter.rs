@@ -258,7 +258,8 @@ impl<'a> AdapterChangeHandler<'a> {
     }
 
     fn enqueue_selection_changed_if_needed(&mut self, node: &Node) {
-        if !node.is_item_like() {
+        // zgx patch: a grid's row chosen changes its grid's selection too.
+        if !node.is_item_like() && node.role() != Role::Row {
             return;
         }
         if let Some(node) = node.selection_container(&filter) {

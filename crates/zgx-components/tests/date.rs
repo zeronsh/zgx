@@ -191,7 +191,7 @@ fn a_calendars_keys_move_by_day_week_month_and_year_within_its_limits() {
         "Thursday, 1 January 2026",
         "two back: the first allowed"
     );
-    key(&mut f.ui, Key::Character(" ".into()));
+    key(&mut f.ui, Key::Space);
     assert_eq!(f.value.get(), Some(date(2026, 1, 1)));
     // The chosen day says so.
     let grid = with_role(&f.ui, Role::Grid)[0];

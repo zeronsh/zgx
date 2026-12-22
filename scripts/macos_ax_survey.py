@@ -82,6 +82,7 @@ NAMES = [
     "Survey entry", "Survey text view", "Survey password", "Survey button", "Survey check",
     "Survey scale", "Survey spin", "One", "Two", "Survey drop down", "Survey combo",
     "Survey progress", "Survey", "Plain bold and struck end", "Survey tabs", "Tab one", "Tab two",
+    "Survey list",
 ]
 # Attributes whose values differ by app or place, not by kind.
 NOISY = {"AXPosition", "AXSize", "AXFrame", "AXWindow", "AXTopLevelUIElement", "AXParent",
@@ -216,6 +217,33 @@ def compare_keys(appkit, zgx):
                 print(f"   {sa['step']}: appkit {told(sa)} at {sa.get('focused')} {sa.get('selection')}")
                 print(f"   {' ' * len(sa['step'])}  zgx    {told(sz)} at {sz.get('focused')} {sz.get('selection')}")
         print(f"   value after: appkit {a.get('value after')!r}  zgx {z.get('value after')!r}")
+    # The list: what it and its rows are, then key by key the focus, the
+    # rows it says are chosen and the notifications told.
+    al, zl = appkit.get("list") or {}, zgx.get("list") or {}
+    print("\n== Survey list")
+    if al.get("error") or zl.get("error"):
+        print(f"   appkit {al.get('error')}  zgx {zl.get('error')}")
+    for who, report in (("appkit", al), ("zgx", zl)):
+        for element in [report.get("list")] + list(report.get("rows") or [])[:2]:
+            if element:
+                print(f"   {who}: {element['label']} reads {element['reads']!r} actions {element['actions']}")
+                print(f"   {' ' * len(who)}  {json.dumps(element['attributes'], sort_keys=True)}")
+    for sa, sz in zip(al.get("steps", []), zl.get("steps", [])):
+        def seen(s):
+            return (s.get("focused reads"), s.get("focused selected"), s.get("AXSelectedRows"), s.get("AXSelectedChildren"))
+        if told(sa) != told(sz) or seen(sa) != seen(sz):
+            print(f"   {sa['step']}: appkit {told(sa)} at {sa.get('focused')} {seen(sa)}")
+            print(f"   {' ' * len(sa['step'])}  zgx    {told(sz)} at {sz.get('focused')} {seen(sz)}")
+    for name in ("Survey list", "Survey fruits", "Survey multi"):
+        print(f"\n== {name}, key by key: the focused row and the rows chosen")
+        za, zz = ((report.get("list") or {}).get("lists", {}).get(name, {}) for report in (appkit, zgx))
+        if za.get("error") or zz.get("error"):
+            print(f"   appkit {za.get('error')}  zgx {zz.get('error')}")
+        for sa, sz in zip(za.get("steps", []), zz.get("steps", [])):
+            def seen(s):
+                return (s.get("focused reads"), sorted(s.get("chosen") or []))
+            mark = "" if seen(sa) == seen(sz) else "   <- differs"
+            print(f"   {sa['step']:12} appkit {seen(sa)}  zgx {seen(sz)}{mark}")
     for mode in sorted(appkit.get("tabs") or {}):
         print(f"\n== Tab from the password field, keyboard navigation {mode}")
         for who, report in (("appkit", appkit), ("zgx", zgx)):
@@ -517,6 +545,7 @@ def main():
             if report is None:
                 continue
             report["keys"] = survey(binary, extra, tool, "keys")["keys"]
+            report["list"] = survey(binary, extra, tool, "list")["list"]
             report["tabs"] = {}
             for keyboard in ((0, 2) if ON_CI else (None,)):
                 if keyboard is not None:
