@@ -191,9 +191,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .justify_end()
                 .child(popup);
             let view = cx.render(if glass.is_some() {
-                let stripes = (0..105).map(|at| {
+                // 8 points wide: 4-point ones beat into bands across the
+                // glass where their edges lie on its blur's halvings, as
+                // under Skia's (which shrinks to texels a little narrower
+                // than eight pixels, each one bilinear sample).
+                let stripes = (0..52).map(|at| {
                     div()
-                        .w(4.)
+                        .w(8.)
                         .h_full()
                         .bg(rgb(if at % 2 == 0 { 0xffffff } else { 0x000000 }))
                 });
