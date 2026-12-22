@@ -2693,6 +2693,7 @@ props! {
     "outline_inner" => OutlineInner: Num, "outline_inner_color" => OutlineInnerColor: Color,
     "fade_insets" => FadeInsets: Pair, "fade_insets_x" => FadeInsetsX: Pair,
     "clip_inset_percent" => ClipInsetPercent: Corners,
+    "auto_cols" => AutoCols: Tracks, "auto_rows" => AutoRows: Tracks,
     // Transforms: after layout, about `origin` (fractions of the node).
     // Together, so that `is_transform` is one range.
     "x" => X: Num, "y" => Y: Num,
