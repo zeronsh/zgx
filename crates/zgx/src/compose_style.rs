@@ -1833,6 +1833,13 @@ fn apply_resolved(
         } else {
             style.layout_options = Some(resolved_options.clone());
         }
+        // A grid's `justify` unset is CSS's `normal`: its `auto` tracks
+        // share the free width, as `stretch` gives them (a `justify` it
+        // sets is taken below). Read with the options it set, not for
+        // every node.
+        if resolved_options.display == Some(crate::layout::Display::Grid) {
+            style.justify = crate::scene::Justify::Stretch;
+        }
     }
     macro_rules! field { ($($field:ident),* $(,)?) => { $(if let Some(value) = Option::from(resolved.$field) { style.$field = value; })* }; }
     let rare = resolved.rare();

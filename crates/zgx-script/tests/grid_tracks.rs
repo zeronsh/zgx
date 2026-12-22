@@ -145,3 +145,26 @@ fn a_bad_computed_list_is_reported_not_dropped() {
     let error = h.error().unwrap_or_default();
     assert!(error.contains("needs a fixed size"), "{error:?}");
 }
+
+/// With no `justify`, a grid's `auto` tracks share its free width, as CSS's
+/// `normal` stretches them; `justify = "start"` keeps them at their content.
+#[test]
+fn auto_tracks_share_free_width_unless_justify_says_otherwise() {
+    let mut h = Harness::inline(
+        r##"return ui.column { items = "start",
+            ui.div { grid = true, w = 600, cols = "max-content auto",
+                ui.div { ui.div { w = 87, h = 20 } },
+                ui.div { id = "stretched", ui.div { w = 100, h = 20 } },
+            },
+            ui.div { grid = true, w = 600, cols = "max-content auto", justify = "start",
+                ui.div { ui.div { w = 87, h = 20 } },
+                ui.div { id = "kept", ui.div { w = 100, h = 20 } },
+            },
+        }"##,
+    );
+    h.frames(1);
+    let stretched = h.tracks_rect("stretched");
+    near(stretched.x, 87.);
+    near(stretched.x + stretched.width, 600.);
+    near(h.tracks_rect("kept").width, 100.);
+}
