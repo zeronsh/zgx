@@ -74,15 +74,31 @@ wheel_across :: proc(on := true) -> Prop {return area_flag(in_containers(EXTRA_S
 paging :: proc(on := true) -> Prop {return area_flag(in_containers(EXTRA_SCROLL_PAGING), on)}
 // An interactive scrollbar over its edge.
 scrollbar :: proc(on := true) -> Prop {return area_flag(in_containers(EXTRA_SCROLL_BAR), on)}
-// Kept clear on every side as what it holds scrolls into view.
-// A number, or a number state followed (a composer growing).
+// Kept clear as what it holds scrolls into view: points on every side, a
+// number state followed (a composer growing), or what `f` gives
+// (`ui.scroll_padding_sides`, or points), asked again as the states it
+// reads change.
 scroll_padding :: proc {
 	scroll_padding_points,
 	scroll_padding_state,
+	scroll_padding_followed,
 }
 scroll_padding_points :: proc(points: f32) -> Prop {return area_num(in_containers(EXTRA_SCROLL_PADDING), points)}
 scroll_padding_state :: proc(points: Num) -> Prop {
 	return {prop = in_containers(EXTRA_SCROLL_PADDING), tag = TAG_STATE_NUM, a = u64(uintptr(points))}
+}
+scroll_padding_followed :: proc(f: Style_Fn, data: rawptr = nil) -> Prop {
+	return {prop = in_containers(EXTRA_SCROLL_PADDING), tag = TAG_FN, a = u64(uintptr(rawptr(call_follow))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
+}
+// Kept clear by side (a title bar's height at the top, a composer's at the
+// bottom): `ui.scroll_padding_sides(top = 44, bottom = 80)`.
+scroll_padding_sides :: proc(top: f32 = 0, right: f32 = 0, bottom: f32 = 0, left: f32 = 0) -> Prop {
+	return {
+		prop = in_containers(EXTRA_SCROLL_PADDING),
+		tag = TAG_CORNERS,
+		a = u64(transmute(u32)top) | u64(transmute(u32)right) << 32,
+		b = u64(transmute(u32)bottom) | u64(transmute(u32)left) << 32,
+	}
 }
 
 // A vertical scrollbar drawn apart from its scroll view: place it over the

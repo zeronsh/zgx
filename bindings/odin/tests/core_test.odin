@@ -78,6 +78,39 @@ a_list_keeps_its_scroll_padding_clear_as_focus_moves :: proc(t: ^testing.T) {
 	}
 }
 
+// As above, by side: only the bottom's 40 moves the fourth row, and a
+// proc's sides follow the state it reads. A scroll view's as a list's.
+@(test)
+a_scroll_padding_is_kept_by_side_and_followed :: proc(t: ^testing.T) {
+	@(thread_local)
+	bottom: ui.Num
+	sides_of :: proc(_: rawptr) -> ui.Prop {return ui.scroll_padding_sides(top = 10, bottom = f32(ui.get(bottom)))}
+	for padding, i in ([?]ui.Prop{ui.scroll_padding_sides(top = 40), ui.scroll_padding_sides(bottom = 40), ui.scroll_padding(sides_of)}) {
+		for in_list in ([?]bool{true, false}) {
+			h := ui.headless(300, 100)
+			defer ui.destroy(h)
+			bottom = ui.state(f64(0))
+			defer ui.release_state(bottom)
+			offset := ui.scroll()
+			button_row :: proc(r: ui.Row) -> ui.Node {return ui.button({ui.h(20), fmt.tprintf("line %d", r.index)})}
+			if in_list {
+				options := [?]ui.Arg{ui.h(100), padding}
+				ui.mount(h, ui.list({count = 50, height = 20, offset = offset, row = button_row}, options[:]))
+			} else {
+				rows := make([dynamic]ui.Arg, context.temp_allocator)
+				append(&rows, ui.h(100), ui.offset(offset), padding)
+				for r in 0 ..< 50 {append(&rows, button_row({index = r}))}
+				ui.mount(h, ui.scroll(rows[:]))
+			}
+			ui.set(bottom, 40)
+			testing.expect(t, ui.click(h, "line 0"))
+			for _ in 0 ..< 3 {testing.expect(t, ui.press_key(h, "Tab"))}
+			ui.wait(h, 100)
+			testing.expect_value(t, ui.get(offset), 0 if i == 0 else 20)
+		}
+	}
+}
+
 // Its own: tests run on threads at once, and containers_test's switch
 // test counts `presses`.
 @(thread_local)
