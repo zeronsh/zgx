@@ -520,6 +520,18 @@ Recipe :: struct($A: typeid) {
 Recipe2 :: struct($A, $B: typeid) {
 	handle: rawptr,
 }
+Recipe3 :: struct($A, $B, $C: typeid) {
+	handle: rawptr,
+}
+Recipe4 :: struct($A, $B, $C, $D: typeid) {
+	handle: rawptr,
+}
+// An option of a recipe's axis: one of its members, or an `Int` state
+// holding one's place, followed (`ui.variant(r, .Large, tone, .Round)`).
+Choice :: union($E: typeid) {
+	E,
+	Int,
+}
 // A compound rule: styles where each axis's option is among those given.
 Compound :: struct {
 	matches: [4]u32,
@@ -598,26 +610,73 @@ variants2 :: proc($A, $B: typeid, base: []Arg, a: [A][]Arg, b: [B][]Arg, compoun
 	recipe_layer(&r, LAYER_BASE, 0, base)
 	options_of(&r, 0, a)
 	options_of(&r, 1, b)
+	compounds_of(&r, compound)
+	return {made_recipe(&r, {u16(len(A)), u16(len(B)), 0, 0})}
+}
+
+// A recipe of three axes, and the rules where several decide.
+variants3 :: proc($A, $B, $C: typeid, base: []Arg, a: [A][]Arg, b: [B][]Arg, c: [C][]Arg, compound: []Compound = nil) -> Recipe3(A, B, C) {
+	r := Recipe_Builder {
+		layers = make([dynamic]Raw_Layer, context.temp_allocator),
+		props  = make([dynamic]Raw_Prop, context.temp_allocator),
+	}
+	recipe_layer(&r, LAYER_BASE, 0, base)
+	options_of(&r, 0, a)
+	options_of(&r, 1, b)
+	options_of(&r, 2, c)
+	compounds_of(&r, compound)
+	return {made_recipe(&r, {u16(len(A)), u16(len(B)), u16(len(C)), 0})}
+}
+
+// A recipe of four axes (as many as a recipe has), and the rules where
+// several decide.
+variants4 :: proc($A, $B, $C, $D: typeid, base: []Arg, a: [A][]Arg, b: [B][]Arg, c: [C][]Arg, d: [D][]Arg, compound: []Compound = nil) -> Recipe4(A, B, C, D) {
+	r := Recipe_Builder {
+		layers = make([dynamic]Raw_Layer, context.temp_allocator),
+		props  = make([dynamic]Raw_Prop, context.temp_allocator),
+	}
+	recipe_layer(&r, LAYER_BASE, 0, base)
+	options_of(&r, 0, a)
+	options_of(&r, 1, b)
+	options_of(&r, 2, c)
+	options_of(&r, 3, d)
+	compounds_of(&r, compound)
+	return {made_recipe(&r, {u16(len(A)), u16(len(B)), u16(len(C)), u16(len(D))})}
+}
+
+@(private)
+compounds_of :: proc(r: ^Recipe_Builder, compound: []Compound) {
 	waiting := builder().staged[:]
 	for rule in compound {
 		start := u32(len(r.props))
 		append(&r.props, ..waiting[rule.styles.start:rule.styles.start + rule.styles.len])
 		append(&r.layers, Raw_Layer{LAYER_COMPOUND, 0, start, u32(len(r.props)) - start, rule.matches})
 	}
-	return {made_recipe(&r, {u16(len(A)), u16(len(B)), 0, 0})}
 }
 
 // A compound rule of a two-axis recipe.
 when2 :: proc(a: bit_set[$A], b: bit_set[$B], styles: []Arg) -> Compound {
 	return {{mask(a), mask(b), 0, 0}, staged(styles, 0)}
 }
+// A compound rule of a three-axis recipe (an empty set: any option).
+when3 :: proc(a: bit_set[$A], b: bit_set[$B], c: bit_set[$C], styles: []Arg) -> Compound {
+	return {{mask(a), mask(b), mask(c), 0}, staged(styles, 0)}
+}
+// A compound rule of a four-axis recipe (an empty set: any option).
+when4 :: proc(a: bit_set[$A], b: bit_set[$B], c: bit_set[$C], d: bit_set[$D], styles: []Arg) -> Compound {
+	return {{mask(a), mask(b), mask(c), mask(d)}, staged(styles, 0)}
+}
 
 release_recipe :: proc {
 	release_recipe1,
 	release_recipe2,
+	release_recipe3,
+	release_recipe4,
 }
 release_recipe1 :: proc(r: Recipe($A)) {zgx_recipe_release(r.handle)}
 release_recipe2 :: proc(r: Recipe2($A, $B)) {zgx_recipe_release(r.handle)}
+release_recipe3 :: proc(r: Recipe3($A, $B, $C)) {zgx_recipe_release(r.handle)}
+release_recipe4 :: proc(r: Recipe4($A, $B, $C, $D)) {zgx_recipe_release(r.handle)}
 
 @(private)
 picked :: proc(handle: rawptr, picks: ..Raw_Prop) -> Group {
@@ -652,6 +711,22 @@ variant_2sb :: proc(r: Recipe2($A, $B), a: A, b: Int) -> Group {
 variant_2ss :: proc(r: Recipe2($A, $B), a: Int, b: Int) -> Group {
 	return picked(r.handle, pick_state(0, a), pick_state(1, b))
 }
+variant_3 :: proc(r: Recipe3($A, $B, $C), a: Choice(A), b: Choice(B), c: Choice(C)) -> Group {
+	return picked(r.handle, pick_of(0, a), pick_of(1, b), pick_of(2, c))
+}
+variant_4 :: proc(r: Recipe4($A, $B, $C, $D), a: Choice(A), b: Choice(B), c: Choice(C), d: Choice(D)) -> Group {
+	return picked(r.handle, pick_of(0, a), pick_of(1, b), pick_of(2, c), pick_of(3, d))
+}
+@(private)
+pick_of :: #force_inline proc(axis: u32, c: Choice($E)) -> Raw_Prop {
+	switch v in c {
+	case E:
+		return pick_fixed(axis, place(v))
+	case Int:
+		return pick_state(axis, v)
+	}
+	return pick_fixed(axis, 0)
+}
 // The recipe's styles for these options (each an option of its axis, or
 // an `Int` state holding one's place), under the element's own.
 variant :: proc {
@@ -661,6 +736,8 @@ variant :: proc {
 	variant_2sa,
 	variant_2sb,
 	variant_2ss,
+	variant_3,
+	variant_4,
 }
 
 // Elements.
