@@ -392,8 +392,33 @@ fn a_select_chooses_from_its_menu_and_by_typing_while_closed() {
     assert_eq!(value.get(), "b");
     key(&mut ui, Key::Character("b".into()));
     assert_eq!(value.get(), "d", "Blueberry can't be chosen");
-    key(&mut ui, Key::ArrowDown);
-    assert_eq!(read(&ui).2, Some(true), "Down opens it");
+    if cfg!(target_os = "windows") {
+        // Closed, the arrows, Home and End choose, as a Win32 and a WPF
+        // combo box's do, past the disabled one and stopping at the ends;
+        // Alt+Down opens it.
+        key(&mut ui, Key::ArrowUp);
+        assert_eq!(value.get(), "b");
+        key(&mut ui, Key::ArrowDown);
+        assert_eq!(value.get(), "d");
+        key(&mut ui, Key::ArrowDown);
+        assert_eq!(value.get(), "d");
+        key(&mut ui, Key::Home);
+        assert_eq!(value.get(), "a");
+        key(&mut ui, Key::End);
+        assert_eq!(value.get(), "d");
+        assert_eq!(read(&ui).2, Some(false), "the arrows leave it closed");
+        key(&mut ui, Key::Space);
+        assert_eq!(read(&ui).2, Some(false), "Space leaves it closed");
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        key_with(&mut ui, Key::ArrowDown, alt);
+        assert_eq!(read(&ui).2, Some(true), "Alt+Down opens it");
+    } else {
+        key(&mut ui, Key::ArrowDown);
+        assert_eq!(read(&ui).2, Some(true), "Down opens it");
+    }
 }
 
 #[test]

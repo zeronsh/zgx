@@ -150,4 +150,12 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
     it and answer none, as an element that is gone does; the panic hook
     still reports it.
 
+16. A tree's row expanding or collapsing (`src/event.rs`, `node_updated`)
+    posts `AXRowExpanded` or `AXRowCollapsed` on itself and
+    `AXRowCountChanged` on its outline, as an NSOutlineView's do; before,
+    only its expanded state changed, unannounced. The row (`src/node.rs`,
+    `is_disclosed`) has an outline row's `AXDisclosing`, settable, which
+    opens and closes it, and `AXDisclosureLevel` from 0, where it had
+    `AXExpanded`, which an NSOutlineView's row hasn't.
+
 Drop the patch when an upstream release does the same.

@@ -2,7 +2,9 @@
 //! over itself, the chosen one under the pointer, as AppKit's pop-up button
 //! (and WAI-ARIA's select-only combobox). Closed, typing chooses the next
 //! option starting with what was typed, Up and Down and Enter and Space
-//! open it; open, it is a menu (arrows, typeahead, Enter, Escape).
+//! open it; open, it is a menu (arrows, typeahead, Enter, Escape). On
+//! Windows, closed, Up, Down, Home and End choose as a Win32 or WPF combo
+//! box's do, Alt+Down, Alt+Up or F4 open it, and Space does nothing.
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -145,10 +147,39 @@ fn build(label: String, value: Signal<String>, options: Options, placeholder: St
                 let InputEvent::KeyDown { key, modifiers, .. } = &cx.event else {
                     return;
                 };
+                let windows = cfg!(target_os = "windows");
                 match key {
+                    Key::ArrowDown | Key::ArrowUp | Key::Home | Key::End
+                        if windows && !modifiers.alt =>
+                    {
+                        let current = key_value.with_untracked(Clone::clone);
+                        let found = key_options.with_untracked(|options| {
+                            let enabled = || options.iter().filter(|o| !o.disabled);
+                            let at = options.iter().position(|o| o.value == current);
+                            match (key, at) {
+                                (Key::Home, _) | (Key::ArrowDown, None) => enabled().next(),
+                                (Key::End, _) | (_, None) => enabled().next_back(),
+                                // The next one that can be chosen, stopping at the
+                                // ends, as Win32's does.
+                                (Key::ArrowDown, Some(at)) => {
+                                    options[at + 1..].iter().find(|o| !o.disabled)
+                                }
+                                (_, Some(at)) => options[..at].iter().rev().find(|o| !o.disabled),
+                            }
+                            .map(|o| o.value.clone())
+                        });
+                        if let Some(found) = found {
+                            key_value.set(found);
+                        }
+                    }
                     Key::ArrowDown | Key::ArrowUp => {
                         key_open.set(true);
                     }
+                    Key::Function(4) if windows && !modifiers.alt => {
+                        key_open.set(true);
+                    }
+                    // Space opens no Win32 or WPF combo box.
+                    Key::Space if windows => {}
                     // Typing chooses, closed, as a native select does.
                     Key::Character(typed)
                         if !(modifiers.meta || modifiers.control || modifiers.alt) =>

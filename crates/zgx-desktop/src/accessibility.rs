@@ -198,6 +198,9 @@ struct Walk {
     /// by paragraph: most trees have none.
     inline: HashMap<NodeId, Vec<(NodeId, AccessibleId)>>,
     list_items: HashMap<NodeId, (usize, usize)>,
+    /// A select's open menu and its options, as the platform's own list
+    /// (`select_list_role`): most trees have none.
+    select_lists: HashMap<NodeId, accesskit::Role>,
     /// Nodes painted at no opacity: shown again, the tree has more in it.
     faded_out: HashSet<NodeId>,
     scale: f64,
@@ -853,6 +856,7 @@ impl AccessibilityTree {
             None => self.walk_scene(scene, semantics, scale),
         };
         let (visible, children, list_items) = (&walk.visible, &walk.children, &walk.list_items);
+        let select_lists = &walk.select_lists;
         let inline = &walk.inline;
         // Fields saying what is wrong with them, and the text that shows it
         // (most trees have none: no node is looked up for one).
@@ -895,6 +899,7 @@ impl AccessibilityTree {
             let revision = semantics
                 .node_revision(id)
                 .expect("projected semantic node");
+            let role = (select_lists.get(&id).copied()).unwrap_or_else(|| semantic_role(semantic));
             // The controls inline in its text, where each stands in it:
             // none but in a paragraph with a citation or the like.
             let cuts: Vec<(std::ops::Range<usize>, AccessibleId)> = match inline.get(&id) {
@@ -923,7 +928,8 @@ impl AccessibilityTree {
                 && self.projection_revisions.get(&id) == Some(&revision)
                 && self.cache.get(&native).is_some_and(|cached| {
                     let runs = self.text_runs.get(&id).map_or(&[][..], Vec::as_slice);
-                    cached.is_disabled() == disabled
+                    (select_lists.is_empty() || cached.role() == role)
+                        && cached.is_disabled() == disabled
                         && cached.controls() == controls.as_slice()
                         && if cuts.is_empty() {
                             cached.children().iter().eq(children
@@ -1036,6 +1042,7 @@ impl AccessibilityTree {
                 && self.cache.get(&native).is_some_and(|cached| {
                     let counted = list_items.get(&id);
                     (far || cached.bounds() == Some(bounds))
+                        && (select_lists.is_empty() || cached.role() == role)
                         && cached.transform() == transform.as_ref()
                         && cached.is_disabled() == disabled
                         && cached.controls() == controls.as_slice()
@@ -1057,7 +1064,7 @@ impl AccessibilityTree {
                 continue;
             }
             let mut native_children = kids.to_vec();
-            let mut n = Node::new(semantic_role(semantic));
+            let mut n = Node::new(role);
             if !controls.is_empty() {
                 n.set_controls(controls);
             }
@@ -1148,6 +1155,11 @@ impl AccessibilityTree {
             if let Some(selected) = semantic.selected {
                 n.set_selected(selected);
             }
+            // A select's option is chosen, not checked.
+            let option = role == accesskit::Role::ListBoxOption && semantic.role == Role::MenuItem;
+            if let Some(chosen) = semantic.checked.filter(|_| option) {
+                n.set_selected(chosen);
+            }
             // A status is politely live unless it says otherwise, and an
             // alert assertively, as ARIA's are.
             let implicit = match semantic.role {
@@ -1199,7 +1211,7 @@ impl AccessibilityTree {
             if let Some(placeholder) = &semantic.placeholder {
                 n.set_placeholder(placeholder.clone());
             }
-            if let Some(v) = semantic.checked {
+            if let Some(v) = semantic.checked.filter(|_| !option) {
                 n.set_toggled(if semantic.mixed {
                     accesskit::Toggled::Mixed
                 } else if v {
@@ -1240,9 +1252,14 @@ impl AccessibilityTree {
                 n.set_max_numeric_value(v);
             }
             // What it moves by: UIA's RangeValue SmallChange, AT-SPI's
-            // minimum increment.
+            // minimum increment. A slider's and a spin button's Page Up and
+            // Down move ten steps: UIA's LargeChange says so, as Win32's
+            // trackbar and WPF's slider say what theirs move.
             if let Some(step) = scene.numeric_step(id) {
                 n.set_numeric_value_step(step);
+                if matches!(semantic.role, Role::Slider | Role::SpinButton) {
+                    n.set_numeric_value_jump(step * 10.);
+                }
             }
             if matches!(
                 semantic.role,
@@ -1789,19 +1806,24 @@ impl AccessibilityTree {
             }
         }
         // Where each list's items are in it ("3 of 5", as a browser's
-        // `<li>` reads), for items the app doesn't say it of: only a tree
-        // with a list counts.
+        // `<li>` reads), and each menu's or menu bar's items (as Win32's
+        // menus say, separators uncounted), for items the app doesn't say it
+        // of: only a tree with a list or a menu counts.
         let mut list_items: HashMap<NodeId, (usize, usize)> = HashMap::default();
-        if ordered.iter().any(|(_, s)| s.role == Role::List) {
+        let counts_items = |role: Role| matches!(role, Role::List | Role::Menu | Role::MenuBar);
+        if ordered.iter().any(|(_, s)| counts_items(s.role)) {
             let mut counts: HashMap<NodeId, usize> = HashMap::default();
             let mut lists: Vec<(NodeId, NodeId, usize)> = Vec::new();
             for (id, semantic) in &ordered {
                 let Some(&list) = parents.get(id) else {
                     continue;
                 };
-                if semantic.role == Role::ListItem
-                    && semantics.get(list).is_some_and(|s| s.role == Role::List)
-                {
+                let in_set = |parent: Role| match semantic.role {
+                    Role::ListItem => parent == Role::List,
+                    Role::MenuItem => matches!(parent, Role::Menu | Role::MenuBar),
+                    _ => false,
+                };
+                if semantics.get(list).is_some_and(|s| in_set(s.role)) {
                     let count = counts.entry(list).or_default();
                     *count += 1;
                     lists.push((*id, list, *count));
@@ -1809,6 +1831,35 @@ impl AccessibilityTree {
             }
             for (item, list, position) in lists {
                 list_items.insert(item, (position, counts[&list]));
+            }
+        }
+        // A select's open menu: off macOS, the platform's own list of its
+        // options, as a Win32 and a WPF combo box's drop-down list is
+        // (`select_list_role`).
+        let mut select_lists: HashMap<NodeId, accesskit::Role> = HashMap::default();
+        if select_list_role(Role::Menu).is_some()
+            && ordered.iter().any(|(_, s)| s.role == Role::ComboBox)
+        {
+            let parent_role = |id: &NodeId| {
+                let parent = parents.get(id)?;
+                Some(semantics.get(*parent)?.role)
+            };
+            for (id, semantic) in &ordered {
+                if semantic.role == Role::Menu && parent_role(id) == Some(Role::ComboBox) {
+                    select_lists.insert(*id, select_list_role(Role::Menu).expect("checked"));
+                }
+            }
+            if !select_lists.is_empty() {
+                for (id, semantic) in &ordered {
+                    if let Some(role) = select_list_role(semantic.role)
+                        && semantic.role == Role::MenuItem
+                        && parents
+                            .get(id)
+                            .is_some_and(|p| select_lists.contains_key(p))
+                    {
+                        select_lists.insert(*id, role);
+                    }
+                }
             }
         }
         self.text_runs.retain(|owner, _| visible.contains(owner));
@@ -1832,6 +1883,7 @@ impl AccessibilityTree {
                 children,
                 inline,
                 list_items,
+                select_lists,
                 faded_out,
                 scale,
                 holders,
@@ -2514,6 +2566,17 @@ fn within_control(scene: &Scene, semantics: &Semantics, id: NodeId) -> bool {
     }
     false
 }
+/// What a select's open menu (`Role::Menu` under a `ComboBox`) and its
+/// items are: off macOS a list of options, as a Win32 and a WPF combo box's
+/// drop-down list of ListItems is; on macOS a menu, as an NSPopUpButton's.
+fn select_list_role(role: Role) -> Option<accesskit::Role> {
+    match role {
+        _ if cfg!(target_os = "macos") => None,
+        Role::Menu => Some(accesskit::Role::ListBox),
+        Role::MenuItem => Some(accesskit::Role::ListBoxOption),
+        _ => None,
+    }
+}
 fn semantic_role(semantic: &zgx::semantics::SemanticNode) -> accesskit::Role {
     if semantic.role == Role::MenuItem && semantic.checked.is_some() && semantic.radio {
         accesskit::Role::MenuItemRadio
@@ -2564,6 +2627,7 @@ fn role(r: Role) -> accesskit::Role {
         Role::ListBox => accesskit::Role::ListBox,
         Role::ListBoxOption => accesskit::Role::ListBoxOption,
         Role::Toolbar => accesskit::Role::Toolbar,
+        Role::MenuBar => accesskit::Role::MenuBar,
         Role::Status => accesskit::Role::Status,
         Role::TabList => accesskit::Role::TabList,
         Role::Tab => accesskit::Role::Tab,
@@ -5540,6 +5604,119 @@ mod vocabulary_tests {
         assert!(after.contains(&(Some(3), Some(4))), "{after:?}");
     }
 
+    /// A select's open menu is the platform's own list of options off macOS,
+    /// as a Win32 and a WPF combo box's drop-down list of ListItems is, its
+    /// chosen option selected rather than checked; on macOS a menu, as an
+    /// NSPopUpButton's.
+    #[test]
+    fn a_selects_open_menu_is_a_list_of_options_off_macos() {
+        use zgx_components::{SelectOption, select};
+        let mut ui = Ui::new(400., 300.);
+        let value = ui.signal("b".to_owned());
+        let options = vec![
+            SelectOption::new("a", "Apple"),
+            SelectOption::new("b", "Banana"),
+        ];
+        ui.mount(column().child(select("Fruit", value, options, "Choose")));
+        ui.prepare_frame();
+        let trigger = {
+            let scene = ui.scene.borrow();
+            let semantics = ui.semantics.borrow();
+            let mut pending = vec![scene.root()];
+            let mut found = None;
+            while let Some(node) = pending.pop() {
+                if semantics
+                    .get(node)
+                    .is_some_and(|s| s.role == Role::ComboBox)
+                {
+                    found = Some(node);
+                }
+                pending.extend(scene.children(node).iter().copied());
+            }
+            found.expect("the select")
+        };
+        ui.input
+            .dispatch_to(&ui.scene, trigger, zgx::input::InputEvent::Activate);
+        let nodes = project(&mut ui);
+        let options: Vec<_> = nodes
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.role(),
+                    accesskit::Role::ListBoxOption | accesskit::Role::MenuItemRadio
+                )
+            })
+            .map(|n| {
+                (
+                    n.role(),
+                    n.label().map(str::to_owned),
+                    n.is_selected(),
+                    n.toggled(),
+                )
+            })
+            .collect();
+        let banana = options
+            .iter()
+            .find(|(_, label, ..)| label.as_deref() == Some("Banana"))
+            .unwrap_or_else(|| panic!("open: {options:?}"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(banana.0, accesskit::Role::MenuItemRadio);
+            assert_eq!(banana.3, Some(accesskit::Toggled::True));
+            assert!(find(&nodes, accesskit::Role::ListBox).is_empty());
+        } else {
+            assert_eq!(options.len(), 2, "{options:?}");
+            assert_eq!(banana.0, accesskit::Role::ListBoxOption);
+            assert_eq!((banana.2, banana.3), (Some(true), None));
+            assert_eq!(options.iter().filter(|o| o.2 == Some(false)).count(), 1);
+            assert_eq!(find(&nodes, accesskit::Role::ListBox).len(), 1);
+        }
+    }
+
+    /// A menu bar's items and a menu's say where they are in it ("1 of 2"),
+    /// as Win32's menus do; a separator isn't one of them.
+    #[test]
+    fn menu_items_say_where_they_are_in_their_menu() {
+        let mut ui = Ui::new(400., 300.);
+        ui.mount(
+            column()
+                .child(
+                    row()
+                        .role(Role::MenuBar)
+                        .child(button().role(Role::MenuItem).child("File"))
+                        .child(button().role(Role::MenuItem).child("Edit")),
+                )
+                .child(
+                    column()
+                        .role(Role::Menu)
+                        .child(button().role(Role::MenuItem).child("Undo"))
+                        .child(row().h(1.))
+                        .child(button().role(Role::MenuItem).child("Redo")),
+                ),
+        );
+        let nodes = project(&mut ui);
+        assert_eq!(find(&nodes, accesskit::Role::MenuBar).len(), 1);
+        let places: Vec<_> = find(&nodes, accesskit::Role::MenuItem)
+            .iter()
+            .map(|n| {
+                (
+                    n.label().map(str::to_owned),
+                    n.position_in_set(),
+                    n.size_of_set(),
+                )
+            })
+            .collect();
+        let at = |label: &str| {
+            places
+                .iter()
+                .find(|(l, ..)| l.as_deref() == Some(label))
+                .map(|(_, position, size)| (*position, *size))
+        };
+        assert_eq!(at("File"), Some((Some(0), Some(2))), "{places:?}");
+        assert_eq!(at("Edit"), Some((Some(1), Some(2))), "{places:?}");
+        assert_eq!(at("Undo"), Some((Some(0), Some(2))), "{places:?}");
+        assert_eq!(at("Redo"), Some((Some(1), Some(2))), "{places:?}");
+    }
+
     #[test]
     fn headings_say_their_level_and_are_named_by_their_text() {
         let mut ui = Ui::new(400., 300.);
@@ -6193,6 +6370,109 @@ mod atspi_tests {
         };
         assert_eq!(level("Alpha").as_deref(), Some("1"));
         assert_eq!(level("Apple").as_deref(), Some("2"));
+        // And where among its own siblings, as a GTK tree's rows: the two
+        // roots, Alpha's one leaf (before, the roots had no size and Apple
+        // took its parent's 2).
+        let place = |name| {
+            let attributes = named(AtspiRole::TreeItem, name).attributes().unwrap();
+            (
+                attributes.get("posinset").cloned(),
+                attributes.get("setsize").cloned(),
+            )
+        };
+        assert_eq!(place("Alpha"), (Some("1".into()), Some("2".into())));
+        assert_eq!(place("Beta"), (Some("2".into()), Some("2".into())));
+        assert_eq!(place("Apple"), (Some("1".into()), Some("1".into())));
+    }
+
+    /// A data grid's Selection is its rows chosen, as a GtkColumnView's is
+    /// (AccessKit counted item-like children alone, which a grid's rows are
+    /// not: Orca heard nothing chosen), and a row chosen tells its grid's
+    /// `selection-changed`.
+    #[test]
+    fn a_grids_selection_is_its_rows_chosen() {
+        use accesskit_atspi_common::{Interface, ObjectEvent};
+        use std::sync::{Arc, Mutex};
+        use zgx_components::GridSelection;
+        struct Log(Arc<Mutex<usize>>);
+        impl AdapterCallback for Log {
+            fn register_interfaces(
+                &self,
+                _: &Adapter,
+                _: accesskit_atspi_common::NodeId,
+                _: InterfaceSet,
+            ) {
+            }
+            fn unregister_interfaces(
+                &self,
+                _: &Adapter,
+                _: accesskit_atspi_common::NodeId,
+                _: InterfaceSet,
+            ) {
+            }
+            fn emit_event(&self, _: &Adapter, event: Event) {
+                if let Event::Object {
+                    event: ObjectEvent::SelectionChanged,
+                    ..
+                } = event
+                {
+                    *self.0.lock().unwrap() += 1;
+                }
+            }
+        }
+        let mut ui = Ui::new(600., 400.);
+        let columns = ui.signal(vec![GridColumn::new("name", "Name", 160.)]);
+        let (sort, current) = (ui.signal(None), ui.signal(None));
+        let selection = ui.signal(GridSelection::from_rows([1, 3]));
+        let source =
+            GridSource::new(|| 20, |r, _| format!("Fruit {r}")).selection(selection.clone());
+        ui.mount(
+            column()
+                .w(300.)
+                .h(300.)
+                .child(data_grid("Fruits", columns, sort, current, source)),
+        );
+        ui.prepare_frame();
+        let mut tree = AccessibilityTree::new();
+        let update = tree.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.);
+        let changes = Arc::new(Mutex::new(0));
+        let mut adapter = Adapter::new(
+            &AppContext::new(None),
+            Log(changes.clone()),
+            update,
+            true,
+            WindowBounds::default(),
+            Ignore,
+        );
+        let chosen = |adapter: &Adapter| {
+            let mut nodes = Vec::new();
+            walk(
+                adapter,
+                adapter.platform_node(adapter.root_id()),
+                &mut nodes,
+            );
+            let grid = nodes
+                .into_iter()
+                .find(|n| n.role().unwrap() == AtspiRole::Table && n.name().unwrap() == "Fruits")
+                .expect("the grid");
+            assert!(grid.interfaces().unwrap().contains(Interface::Selection));
+            (0..grid.n_selected_children().unwrap() as usize)
+                .map(|i| {
+                    let row = adapter.platform_node(grid.selected_child(i).unwrap().unwrap());
+                    assert_eq!(row.role().unwrap(), AtspiRole::TableRow);
+                    // Its cell's row in the table, the header's 0.
+                    let cell =
+                        adapter.platform_node(row.child_at_index(0).unwrap().expect("its cell"));
+                    cell.table_cell_position().unwrap().0 - 1
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(chosen(&adapter), [1, 3]);
+        selection.set(GridSelection::from_rows([2]));
+        ui.prepare_frame();
+        adapter.update(tree.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.));
+        assert_eq!(chosen(&adapter), [2]);
+        assert!(*changes.lock().unwrap() > 0, "selection-changed told");
     }
 
     /// A list a person moves through by its rows is a list to AT-SPI, as a
@@ -6863,12 +7143,14 @@ mod slider_tests {
         let (_, drop_down) = find(&nodes, accesskit::Role::ComboBox).unwrap();
         assert_eq!(drop_down.is_expanded(), Some(true));
         assert!(drop_down.supports_action(Action::Collapse));
-        let (menu, list) = find(&nodes, accesskit::Role::Menu).expect("its menu, open");
+        // Its menu: a list off macOS (`select_list_role`).
+        let menu_role = select_list_role(Role::Menu).unwrap_or(accesskit::Role::Menu);
+        let (menu, list) = find(&nodes, menu_role).expect("its menu, open");
         assert!(list.supports_action(Action::Collapse));
         // The open menu closed, as Escape closes it.
         expand_action(&ui, menu, false);
         let nodes = sent(&mut ui);
-        assert!(find(&nodes, accesskit::Role::Menu).is_none());
+        assert!(find(&nodes, menu_role).is_none());
         let expanded = |ui: &Ui, node| ui.semantics.borrow().get(node).and_then(|n| n.expanded);
         assert_eq!(expanded(&ui, trigger), Some(false));
         // The drop-down opened and closed by its own expand and collapse.
@@ -6919,6 +7201,8 @@ mod slider_tests {
         assert!(!spin.supports_action(Action::Click));
         assert_eq!(spin.numeric_value(), Some(3.));
         assert_eq!(spin.numeric_value_step(), Some(1.));
+        // Page Up and Down move ten steps: UIA's LargeChange.
+        assert_eq!(spin.numeric_value_jump(), Some(10.));
         assert_eq!(
             (spin.min_numeric_value(), spin.max_numeric_value()),
             (Some(0.), Some(10.))
@@ -6992,6 +7276,9 @@ mod slider_tests {
         // A slider's own step, told as well.
         let volume = sent("volume");
         assert_eq!(volume.numeric_value_step(), Some(5.));
+        // Page Up and Down move ten (UIA's LargeChange), as Win32's
+        // trackbar and WPF's slider tell what theirs move.
+        assert_eq!(volume.numeric_value_jump(), Some(50.));
         assert_eq!(volume.numeric_value(), Some(20.));
     }
 }
