@@ -133,8 +133,19 @@ menu_radio :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_RADIO
 // A menu item's keys, shown beside it ("cmd+shift+z").
 shortcut :: proc(keys: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_SHORTCUT), keys))}
 
-// Text shown as the pointer rests on it (any element).
-tooltip :: proc(text: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_TOOLTIP), text))}
+// Shown as the pointer rests on it (any element): text in the theme's
+// tooltip look, or what `build` returns, made as it first shows (its
+// procs run with `context.user_ptr` set to `data`), as Luau's
+// `tooltip = ui.row { … }`. A built tip is the app's to name to assistive
+// technology (`ui.description`); a text tip describes it.
+tooltip :: proc {
+	tooltip_text,
+	tooltip_view,
+}
+tooltip_text :: proc(text: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_TOOLTIP), text))}
+tooltip_view :: proc(build: proc() -> Node, data: rawptr = nil) -> Prop {
+	return {prop = in_overlays(EXTRA_TOOLTIP), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(build))), c = u64(uintptr(data))}
+}
 // The menu a secondary click on it opens (any element): `items` returns an
 // element whose children are the menu's items, made as it opens, with
 // `context.user_ptr` set to `data` if given (which row, of many sharing
