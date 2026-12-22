@@ -436,6 +436,14 @@ fn downcast_ref<T: ClassType>(obj: &NSObject) -> Option<&T> {
         .then(|| unsafe { &*(obj as *const NSObject).cast::<T>() })
 }
 
+// zgx patch: an answer AppKit asked for, or none if working it out
+// panicked. AppKit calls these through Objective-C, which a panic cannot
+// unwind through: it would abort the app (`panic_cannot_unwind`). The
+// panic is still reported by the hook; the element answers as one gone.
+fn answer<T>(f: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
+}
+
 pub(crate) struct PlatformNodeIvars {
     context: Weak<Context>,
     node_id: NodeId,
@@ -1531,7 +1539,7 @@ impl PlatformNode {
         let tree = context.tree.borrow();
         let state = tree.state();
         let node = state.node_by_id(self.ivars().node_id)?;
-        Some(f(&node, &tree, &context))
+        answer(|| f(&node, &tree, &context))
     }
 
     fn resolve<F, T>(&self, f: F) -> Option<T>
@@ -1548,7 +1556,7 @@ impl PlatformNode {
         let tree = context.tree.try_borrow().ok()?;
         let state = tree.state();
         let node = state.node_by_id(self.ivars().node_id)?;
-        Some(f(&node))
+        answer(|| f(&node))
     }
 
     fn children_internal(&self) -> Option<Id<NSArray<PlatformNode>>> {
