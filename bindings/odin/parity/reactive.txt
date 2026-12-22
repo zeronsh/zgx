@@ -82,7 +82,7 @@ State.index_of                    index_of
 State.insert                      insert_at
 # State.len: `len` is Odin's builtin (a proc of that name would shadow it), so `count_items`, as State.count.
 State.len                         count_items
-State.patch                       luau-only: Odin's states each hold one value (Int, Num, Bool, Str, Items), never a table of fields to merge into; an app's struct of states sets each
+State.patch                       edit_record
 State.peek                        peek
 State.push                        push
 State.remove                      remove_at
