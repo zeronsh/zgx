@@ -77,6 +77,12 @@ pub(super) struct Words {
     pub words: Vec<(usize, Arc<Shape>)>,
     pub font_size: f32,
     align: Option<Align>,
+    /// Whether its runs differ in size or line height, so each line is
+    /// CSS's line box (`css_line_box`): `crate::text::mixes_inline_boxes`.
+    css: bool,
+    /// Whether its `lines` hold CSS's line boxes, laid out when `css` was:
+    /// taken off again, apart from the loop placing glyphs, once it isn't.
+    css_laid: bool,
     /// Its words' glyphs, all told (`bytes`).
     glyphs: usize,
     /// Laid out at this wrap width (`lay_out`), into `lines`.
@@ -540,6 +546,8 @@ impl WordCache {
                     words: Vec::new(),
                     font_size: size,
                     align: None,
+                    css: false,
+                    css_laid: false,
                     glyphs: 0,
                     laid: None,
                     laid_lines: usize::MAX,
@@ -608,8 +616,9 @@ impl WordCache {
             kept.words.push((start, shape));
         }
         let align = crate::text::alignment(base);
+        let css = runs.len() > 1 && mixes_sizes(runs);
         if let Some(stream) = &mut kept.stream {
-            let same = resumed && kept.font_size == size;
+            let same = resumed && kept.font_size == size && kept.css == css;
             // Its lines kept only where laid out as it would lay them out,
             // and its measures where they were in this size: from the
             // fewer of the words they still hold, a chunk since not laid out
@@ -636,6 +645,7 @@ impl WordCache {
         }
         kept.font_size = size;
         kept.align = align;
+        kept.css = css;
         kept.laid = None;
         // A word before a space, ending in a glyph its face kerns into one,
         // is shaped with it, and one ending in a break its face kerns with
@@ -649,6 +659,73 @@ impl WordCache {
         }
         Some((kept, taken))
     }
+}
+
+/// Whether `runs` differ in size or line height (`Words::css`): asked of
+/// texts of several runs alone, apart from `WordCache::words`.
+#[cold]
+#[inline(never)]
+fn mixes_sizes(runs: &[Run<'_>]) -> bool {
+    let first = &runs[0];
+    runs[1..]
+        .iter()
+        .any(|run| run.size != first.size || run.font.line_height != first.font.line_height)
+}
+
+/// CSS's line box for `line`, its words `start` to `end` of `words`, as
+/// cosmic-text's `inline_line_box` takes it for text holding no box: each
+/// glyph's run reaches its ascent and descent, each with half its line
+/// height's leading, above and below the shared baseline, and the line as
+/// far as any does, and its strut the run's reaching highest. Apart from
+/// the loop placing glyphs: few texts mix sizes.
+#[cold]
+#[inline(never)]
+fn css_line_box(
+    words: &[(usize, Arc<Shape>)],
+    start: At,
+    end: At,
+    font_size: f32,
+    line: &mut LayoutLine,
+) {
+    let (above, below, strut) = css_extent(words, start, end, font_size);
+    line.css = cosmic_text::CssStrut::new(strut[0], strut[1]);
+    line.max_ascent = above;
+    line.max_descent = below;
+    line.line_height_opt = Some(above + below);
+}
+
+/// How far CSS's line box of words `start` to `end` reaches above and below
+/// its baseline, and its strut (`css_line_box`).
+#[inline(always)]
+fn css_extent(
+    words: &[(usize, Arc<Shape>)],
+    start: At,
+    end: At,
+    font_size: f32,
+) -> (f32, f32, [f32; 2]) {
+    let (mut above, mut below, mut strut) = (0.0f32, 0.0f32, [0.0f32; 2]);
+    let last = end.0 + usize::from(end.1 != 0);
+    for (i, (_, word)) in words.iter().enumerate().take(last).skip(start.0) {
+        let all = &word.glyphs[..];
+        let included = match (i == start.0, i == end.0) {
+            (false, false) => all,
+            (true, false) => &all[start.1..],
+            (false, true) => &all[..end.1],
+            (true, true) => &all[start.1..end.1],
+        };
+        for glyph in included {
+            let size = glyph.metrics_opt.map_or(font_size, |m| m.font_size);
+            let (a, d) = (glyph.ascent * size, glyph.descent * size);
+            let line_height = glyph.metrics_opt.map_or(a + d, |m| m.line_height);
+            let half = (line_height - a - d) / 2.0;
+            if a + half > above || strut[1] == 0.0 {
+                strut = [a, line_height];
+            }
+            above = above.max(a + half);
+            below = below.max(d + half);
+        }
+    }
+    (above, below, strut)
 }
 
 /// A word list not used after all (a text that doesn't qualify), kept for
@@ -710,6 +787,50 @@ impl Line {
 }
 
 impl Words {
+    /// Whether its lines are CSS's line boxes (its runs differ in size or
+    /// line height): measured laid out (`css_size`), not by arithmetic.
+    pub fn css(&self) -> bool {
+        self.css
+    }
+    /// Its size at `width` from its lines' bounds (`css_size`, not laid
+    /// out), then laid out: the two to compare.
+    #[cfg(test)]
+    pub fn css_sizes(&mut self, width: Option<f32>, line_height: f32) -> [(f32, f32); 2] {
+        self.laid = None;
+        let bounds = self.css_size(width, line_height);
+        self.lay_out(width);
+        [bounds, self.css_size(width, line_height)]
+    }
+    /// Its size laid out at wrap width `width` (`css`): its widest line, and
+    /// its lines' heights added, as `LayoutRunIter` stacks them. A stream's
+    /// lines its new words don't change are kept (`lay_out`).
+    #[cold]
+    #[inline(never)]
+    pub fn css_size(&mut self, width: Option<f32>, line_height: f32) -> (f32, f32) {
+        // Laid out at `width` already, or a stream's, kept where its new
+        // words don't change them: from its lines. Otherwise from its
+        // lines' bounds, no glyph placed (a text is measured at widths it
+        // isn't drawn at).
+        if self.laid == Some(width) || self.stream.is_some() {
+            self.lay_out(width);
+            return self.lines.iter().fold((0_f32, 0_f32), |(w, h), line| {
+                (
+                    w.max(line.w),
+                    h + line.line_height_opt.unwrap_or(line_height),
+                )
+            });
+        }
+        let visual = self.visual_lines(width, 0);
+        if visual.is_empty() {
+            return (0., line_height);
+        }
+        visual
+            .iter()
+            .fold((0_f32, 0_f32), |(w, h), &(start, end, line_w)| {
+                let (above, below, _) = css_extent(&self.words, start, end, self.font_size);
+                (w.max(line_w), h + above + below)
+            })
+    }
     /// The word of these, `text`'s (or a text `text` starts with), from
     /// which a text continuing `text` is read again: the last after spaces
     /// that follow a letter or digit. Before it, its words, and where its
@@ -1074,13 +1195,17 @@ impl Words {
         if lines.capacity() < wanted {
             lines.reserve_exact(wanted - lines.len());
         }
-        // Where its lines start and end, kept for a long paragraph only.
-        let mut bounds = (self.words.len() >= STREAM_WORDS).then(|| {
-            let stream = self.stream.get_or_insert_with(Default::default);
-            let mut bounds = std::mem::take(&mut stream.bounds);
-            bounds.truncate(kept);
-            bounds
-        });
+        // Where its lines start and end, kept for a long paragraph only
+        // (and taken for CSS's line boxes, `css_line_boxes`).
+        let long = self.words.len() >= STREAM_WORDS;
+        let mut bounds = long
+            .then(|| {
+                let stream = self.stream.get_or_insert_with(Default::default);
+                let mut bounds = std::mem::take(&mut stream.bounds);
+                bounds.truncate(kept);
+                bounds
+            })
+            .or_else(|| self.css.then(Vec::new));
         let mut made = kept;
         for (start, end, w) in visual.into_iter().take(count) {
             if let Some(bounds) = &mut bounds {
@@ -1101,7 +1226,7 @@ impl Words {
                     line_height_opt: None,
                     glyphs: Vec::new(),
                     decorations: Vec::new(),
-                    css_box: false,
+                    css: cosmic_text::CssStrut::NONE,
                 });
             }
             let line = &mut lines[made];
@@ -1152,6 +1277,9 @@ impl Words {
             line.max_ascent = max_ascent;
             line.max_descent = max_descent;
         }
+        if self.css || self.css_laid {
+            self.css_line_boxes(&mut lines[..made], bounds.as_deref(), kept);
+        }
         if made == 0 {
             // No visual line: one empty, as `layout_to_buffer` gives.
             if lines.is_empty() {
@@ -1162,7 +1290,7 @@ impl Words {
                     line_height_opt: None,
                     glyphs: Vec::new(),
                     decorations: Vec::new(),
-                    css_box: false,
+                    css: cosmic_text::CssStrut::NONE,
                 });
             }
             let line = &mut lines[0];
@@ -1173,6 +1301,7 @@ impl Words {
                 line.max_descent,
                 line.line_height_opt,
             ) = (0., 0., 0., None);
+            line.css = cosmic_text::CssStrut::NONE;
             made = 1;
             if let Some(bounds) = &mut bounds {
                 bounds.clear();
@@ -1182,7 +1311,34 @@ impl Words {
         lines.truncate(made);
         self.lines = lines;
         if let Some(stream) = &mut self.stream {
-            stream.bounds = bounds.unwrap_or_default();
+            stream.bounds = bounds.filter(|_| long).unwrap_or_default();
+        }
+    }
+    /// `lines`, laid out from `bounds` (each one's first and last words and
+    /// glyphs), as CSS's line boxes where its runs differ in size or line
+    /// height (`css`): each from `kept` on, those before kept as they were.
+    /// Where they don't, lines that were taken back to their glyphs' own
+    /// heights. Apart from `lay_out`'s loop: few texts mix sizes.
+    #[cold]
+    #[inline(never)]
+    fn css_line_boxes(
+        &mut self,
+        lines: &mut [LayoutLine],
+        bounds: Option<&[(At, At)]>,
+        kept: usize,
+    ) {
+        self.css_laid = self.css;
+        match bounds.filter(|_| self.css) {
+            Some(bounds) => {
+                for (line, &(start, end)) in lines.iter_mut().zip(bounds).skip(kept) {
+                    css_line_box(&self.words, start, end, self.font_size, line);
+                }
+            }
+            None => {
+                for line in lines {
+                    line.css = cosmic_text::CssStrut::NONE;
+                }
+            }
         }
     }
     /// Keep its lists for another text (`WordCache::words`): its words let
