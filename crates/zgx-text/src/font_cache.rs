@@ -149,15 +149,22 @@ fn platform_families(fonts: &mut FontSystem) {
     // monospaced text searched every fixed-width face for each word it
     // shaped anew (a terminal's every line), to settle on Menlo for Latin
     // text. Menlo, on every Mac, is now the family's face; characters it
-    // lacks fall back to other faces as on Windows and Linux.
+    // lacks fall back to other faces as on Windows and Linux. Nor DejaVu
+    // Serif: serif text fell back to the interface's sans face, where
+    // Chrome on macOS draws `serif` in Times (its default serif font).
     #[cfg(target_os = "macos")]
     {
         let db = fonts.db_mut();
-        if db
-            .faces()
-            .any(|face| face.families.iter().any(|(family, _)| family == "Menlo"))
-        {
+        let installed = |name: &str| {
+            db.faces()
+                .any(|face| face.families.iter().any(|(family, _)| family == name))
+        };
+        let (mono, serif) = (installed("Menlo"), installed("Times"));
+        if mono {
             db.set_monospace_family("Menlo");
+        }
+        if serif {
+            db.set_serif_family("Times");
         }
     }
     // cosmic-text's monospace is Noto Sans Mono, which few Linux systems
