@@ -86,7 +86,7 @@ zgx-components = { path = "../zgx-components", version = "0.4.1", optional = tru
 zgx-3d = { path = "../zgx-3d", version = "0.4.1", optional = true }
 zgx-audio = { path = "../zgx-audio", version = "0.4.1", optional = true }
 # Image decoding for `ui.image` (PNG, JPEG).
-mlua = { package = "zgx-mlua", version = "0.12.11", path = "../../vendor/mlua", features = ["luau"] }
+mlua = { package = "zgx-mlua", version = "0.12.13", path = "../../vendor/mlua", features = ["luau"] }
 # Named so build.rs reads whether Luau was built without its asserts (its
 # `ndebug` metadata reaches only the crates depending on it themselves).
 mlua-sys = { package = "zgx-mlua-sys", version = "0.13.2", path = "../../vendor/mlua-sys", features = ["luau"] }
