@@ -1131,7 +1131,7 @@ impl Node {
             id: None,
             label: None,
             a11y: None,
-            classes: Rc::new([]),
+            classes: no_classes(),
             refs: Vec::new(),
             events: None,
             focusable: None,
@@ -3140,6 +3140,19 @@ pub(crate) fn env(lua: &Lua) -> mlua::Result<mlua::AppDataRef<'_, Env>> {
     lua.app_data_ref::<Env>()
         .ok_or_else(|| mlua::Error::runtime("ui library used outside a script host"))
 }
+thread_local! {
+    static NO_CLASSES: Rc<[Rc<str>]> = Rc::new([]);
+    static NO_PATH: Rc<[Box<str>]> = Rc::new([]);
+}
+/// No classes, shared: an `Rc` of nothing still allocates its counts, one
+/// for every node made.
+fn no_classes() -> Rc<[Rc<str>]> {
+    NO_CLASSES.with(Rc::clone)
+}
+/// No field path (a template's `{count}`), shared as `no_classes` is.
+fn no_path() -> Rc<[Box<str>]> {
+    NO_PATH.with(Rc::clone)
+}
 pub(crate) fn node_ud(lua: &Lua, mut node: Node) -> mlua::Result<mlua::AnyUserData> {
     if node.owner.upgrade().is_some_and(|vm| vm.locate.get()) {
         node.source = location(lua);
@@ -4252,7 +4265,7 @@ fn template(lua: &Lua, text: &str) -> mlua::Result<Text> {
         };
         let (name, path) = match name.split_once('.') {
             Some((key, path)) => (key, path.split('.').map(Box::from).collect::<Rc<[_]>>()),
-            None => (name, Rc::from([])),
+            None => (name, no_path()),
         };
         // A module's `ui.state` and `ui.persist` keys are its own (see
         // `module_key`): its templates name those first.
@@ -4307,11 +4320,10 @@ fn template(lua: &Lua, text: &str) -> mlua::Result<Text> {
 /// `to_string_lossy`): valid text (nearly every string) read where it lies,
 /// not scanned for invalid sequences into a `String` first.
 fn lossy<R>(string: &mlua::LuaString, f: impl FnOnce(&str) -> R) -> R {
-    let bytes = string.as_bytes();
-    match std::str::from_utf8(&bytes) {
+    string.with_bytes(|bytes| match std::str::from_utf8(bytes) {
         Ok(text) => f(text),
         Err(_) => f(&string.to_string_lossy()),
-    }
+    })
 }
 /// `literal`: a string is shown as it is, braces and all (data: code,
 /// titles, messages), not read as a template.
@@ -4319,7 +4331,7 @@ fn text_of(lua: &Lua, value: mlua::Value, what: &str, literal: bool) -> mlua::Re
     // A state given as it is (a component's `ui.use_state`, which no
     // template can name): its value as text, followed without the script.
     if let Some(state) = state_of(&value) {
-        return Ok(Text::Template(vec![Segment::State(state, Rc::from([]))]));
+        return Ok(Text::Template(vec![Segment::State(state, no_path())]));
     }
     Ok(match value {
         mlua::Value::String(s) if literal => Text::Literal(lossy(&s, zgx::TextStr::new)),
@@ -4400,9 +4412,13 @@ impl Child {
     }
 }
 
+/// A table's indexed children with their indices, as read: a few kept on
+/// the stack (an element's own, while its node is made), not in a list
+/// made and dropped for every element.
+type ChildItems = smallvec::SmallVec<[(i64, Child); 4]>;
 /// A table's indexed children, sorted when they are consumed.
-fn child_items(table: &Table) -> mlua::Result<Vec<(i64, Child)>> {
-    let mut items = Vec::with_capacity(table.raw_len());
+fn child_items(table: &Table) -> mlua::Result<ChildItems> {
+    let mut items = ChildItems::with_capacity(table.raw_len());
     table.for_each_borrowed(|key, value| {
         if let mlua::Value::Integer(i) = key.to_value()?
             && i >= 1
@@ -4421,13 +4437,14 @@ fn child_items(table: &Table) -> mlua::Result<Vec<(i64, Child)>> {
 fn children(
     lua: &Lua,
     owner: &Weak<Vm>,
-    mut items: Vec<(i64, Child)>,
+    items: &mut ChildItems,
     out: &mut Vec<Rc<Node>>,
 ) -> mlua::Result<()> {
     if !items.is_sorted_by_key(|(i, _)| *i) {
         items.sort_unstable_by_key(|(i, _)| *i);
     }
-    for (_, child) in items {
+    // Drained where they lie, not moved out whole: the list is large.
+    for (_, child) in items.drain(..) {
         let child = match child {
             Child::Node(node) => {
                 out.push(node);
@@ -4447,7 +4464,7 @@ fn children(
                 owner.clone(),
                 Kind::Text(Text::Computed(Computed::Script(f))),
             ))),
-            mlua::Value::Table(nested) => children(lua, owner, child_items(&nested)?, out)?,
+            mlua::Value::Table(nested) => children(lua, owner, &mut child_items(&nested)?, out)?,
             mlua::Value::Nil | mlua::Value::Boolean(false) => {}
             other => out.push(Rc::new(uncommon_child(owner, other)?)),
         }
@@ -5485,7 +5502,7 @@ fn fill_from(
     let mut variants = None;
     // One walk over the table: properties as they come, children kept to
     // put in order after.
-    let mut items = Vec::new();
+    let mut items = ChildItems::new();
     let lint = Some(lint);
     // Keys are read where they lie on the stack (a string key's identity
     // finds its property): no reference is made for them.
@@ -6092,7 +6109,7 @@ fn fill_from(
     // border_sides = …` keeps the per-side widths `border` would reset.
     node.props.sort_by_key(|(prop, _)| specificity(*prop));
     let mut kids = Vec::with_capacity(items.len());
-    children(lua, &node.owner, items, &mut kids)?;
+    children(lua, &node.owner, &mut items, &mut kids)?;
     if !kids.is_empty() && !node.kind.takes_children() {
         return Err(mlua::Error::runtime(format!(
             "`{}` does not take children",

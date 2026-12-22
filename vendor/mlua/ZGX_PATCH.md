@@ -170,3 +170,28 @@ the collector's work for that many kilobytes, as if the VM had allocated
 them. zgx-script's nodes keep most of their bytes in Rust behind a
 pointer-sized userdata, which Luau's pacing doesn't count; it steps the
 collector by what they hold.
+
+## A string's bytes without a shared reference (zgx-mlua 0.12.12)
+
+`LuaString::with_bytes` (`src/string.rs`) passes a string's bytes to a
+closure, borrowed for the call, where `as_bytes` returns a `BorrowedBytes`
+holding a clone of the string's reference. A first clone allocates the
+reference's shared count (16 bytes): zgx-script read each text a script
+gives a node this way, one allocation per text node mounted.
+
+## Protected calls without new C functions (zgx-mlua 0.12.13)
+
+`protect_lua_closure` (`src/util/error.rs`) runs Lua API calls that may
+raise in a protected call. It pushed two C functions for every one: the
+error handler and a `do_call` generic over the closure. In Luau each push
+allocates a closure, later collected. zgx-script's state conversions make
+one such call per table, so a list of rows made two closures per row.
+
+Under Luau the call now runs `protected_call`, one C function for every
+closure type, which calls the closure's own `run::<F, R>` through a fn
+pointer given as light userdata (as `do_call` read its parameters).
+`ExtraData::init` keeps it on the ref thread beside `error_traceback`
+(`PROTECTED_CALL_IDX`), and both are copied from there (`lua_xpush`). A
+state without `ExtraData` yet, or one closing (`ExtraData::closing`, set
+before `lua_close`, when the ref thread may be freed before a destructor
+runs), pushes new ones as before.

@@ -7,6 +7,7 @@ use crate::error::{Error, Result};
 
 pub(crate) use error::{
     WrappedFailure, error_traceback, error_traceback_thread, init_error_registry, pop_error,
+    protected_call,
     protect_lua_call, protect_lua_closure,
 };
 pub(crate) use path::parse_path as parse_lookup_path;
