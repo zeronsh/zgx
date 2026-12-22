@@ -1957,6 +1957,16 @@ struct TextRunData {
     /// It ends where its line wraps: the next run is on the next line.
     wraps: bool,
 }
+impl TextRunData {
+    /// Where character `index` starts in `value`: by the characters'
+    /// lengths, not their `offsets` into the text, as a block's break is
+    /// in `value` but not in the text.
+    fn byte(&self, index: usize) -> usize {
+        (self.lengths[..index].iter())
+            .map(|length| *length as usize)
+            .sum()
+    }
+}
 #[cfg(test)]
 thread_local! {
     /// Texts whose runs were placed from their shaping: none for a text
@@ -2025,11 +2035,11 @@ fn fold_units(runs: Vec<TextRunData>, units: &[zgx::semantics::TextUnit]) -> Vec
                 wraps: run.wraps,
             };
             let mut places: Vec<(f32, f32)> = Vec::with_capacity(count);
-            let base = run.offsets[0];
+            let bytes: Vec<usize> = (0..=count).map(|i| run.byte(i)).collect();
             let mut i = 0;
             while i < count {
                 let start = run.offsets[i];
-                let text = &run.value[start - base..run.offsets[i + 1] - base];
+                let text = &run.value[bytes[i]..bytes[i + 1]];
                 // The rest of an atom this character begins (or is in),
                 // within this run.
                 let mut end = i + 1;
@@ -2039,7 +2049,7 @@ fn fold_units(runs: Vec<TextRunData>, units: &[zgx::semantics::TextUnit]) -> Vec
                         end += 1;
                     }
                 }
-                let whole = &run.value[start - base..run.offsets[end] - base];
+                let whole = &run.value[bytes[i]..bytes[end]];
                 let first = unit.is_none_or(|unit| unit.range.start == start);
                 let said = match (unit, first) {
                     (Some(unit), true) => unit.label.as_deref().unwrap_or(whole),
@@ -2120,10 +2130,7 @@ fn cut_runs(
 /// its wrap if they end it.
 fn run_piece(run: &TextRunData, chars: std::ops::Range<usize>) -> TextRunData {
     let (start, i) = (chars.start, chars.end);
-    let (from, to) = (
-        run.offsets[start] - run.offsets[0],
-        run.offsets[i] - run.offsets[0],
-    );
+    let (from, to) = (run.byte(start), run.byte(i));
     let geometry = run.geometry.as_ref().map(|g| {
         let (first, last) = (g.positions[start], g.positions[i - 1] + g.widths[i - 1]);
         let (x0, x1) = if g.rtl {
@@ -3291,6 +3298,49 @@ mod editor_text_tests {
         assert_eq!(recoloured.foreground_color().map(|c| c.blue), Some(200));
     }
 
+    /// Selectable rich text is a block, its runs ending in its break; split
+    /// where its looks change, each run's characters are still its text, so
+    /// a reader counting them (macOS's `AXNumberOfCharacters`) reads to its
+    /// end rather than past it.
+    #[test]
+    fn selectable_rich_text_split_by_its_looks_keeps_each_runs_text() {
+        let mut ui = Ui::new(400., 200.);
+        ui.mount(column().selectable(true).child(rich_text_signal(|| {
+            vec![
+                text_span("Plain "),
+                text_span("bold").font_bold(),
+                text_span(" end"),
+            ]
+        })));
+        ui.prepare_frame();
+        let mut adapter = AccessibilityTree::new();
+        let update = adapter.update(&ui.scene.borrow(), &ui.semantics.borrow(), None, "Test", 1.);
+        let runs: Vec<_> = (update.nodes.iter())
+            .filter(|(_, n)| n.role() == accesskit::Role::TextRun)
+            .map(|(_, n)| n.clone())
+            .collect();
+        let values: Vec<&str> = runs.iter().map(|n| n.value().unwrap()).collect();
+        assert_eq!(values, ["Plain ", "bold", " end\n"]);
+        for run in &runs {
+            let lengths: usize = run.character_lengths().iter().map(|l| *l as usize).sum();
+            assert_eq!(lengths, run.value().unwrap().len(), "{run:?}");
+        }
+        let tree = accesskit_consumer::Tree::new(update, true);
+        fn label(node: accesskit_consumer::Node<'_>) -> Option<accesskit_consumer::Node<'_>> {
+            if node.supports_text_ranges() {
+                return Some(node);
+            }
+            node.children().find_map(label)
+        }
+        let label = label(tree.state().root()).expect("a text");
+        let range = label.document_range();
+        assert_eq!(range.text(), "Plain bold end\n");
+        assert_eq!(
+            range.end().to_global_utf16_index(),
+            "Plain bold end\n".len()
+        );
+    }
+
     /// A field shows its context menu by assistive technology, as the Menu
     /// key does (macOS's AXShowMenu); a one-line one confirms as Return in
     /// it does (AXConfirm, AT-SPI's activate), a text area not.
@@ -4187,6 +4237,33 @@ mod editor_text_tests {
         let node = tree.state().focus().unwrap();
         assert!(node.supports_text_ranges());
         assert_eq!(node.document_range().text(), "same");
+    }
+
+    /// A block's runs, cut or split or with its atoms folded, keep its
+    /// break: each run's characters are its text, to the byte.
+    #[test]
+    fn a_blocks_break_stays_in_its_runs_cut_split_or_folded() {
+        let value = "see @file.pdf now";
+        let whole = |runs: &[TextRunData]| {
+            for run in runs {
+                let lengths: usize = run.lengths.iter().map(|n| *n as usize).sum();
+                assert_eq!(lengths, run.value.len(), "{:?}", run.value);
+            }
+            runs.iter().map(|r| r.value.as_str()).collect::<String>()
+        };
+        let runs = || text_run_data(value, true).unwrap();
+        assert_eq!(whole(&runs()), "see @file.pdf now\n");
+        let piece = run_piece(&runs()[0], 14..18);
+        assert_eq!(whole(&[piece]), "now\n");
+        let cut = cut_runs(runs(), &[(4..13, AccessibleId(1))]);
+        assert_eq!(whole(&cut), "see  now\n");
+        let units = [zgx::semantics::TextUnit {
+            range: 4..13,
+            label: Some("file.pdf".into()),
+        }];
+        let folded = fold_units(runs(), &units);
+        assert_eq!(whole(&folded), "see file.pdf now\n");
+        assert_eq!(folded[0].lengths.last(), Some(&1));
     }
 
     #[test]
