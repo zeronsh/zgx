@@ -188,6 +188,12 @@ SCENES = [
                                                                 'WARMUP': '50', 'RENDER': '0', 'IDS': 'named',
                                                                 'READS': 'IDS'}),
     ('mount', 'zgx-script', 'mount_bench', {}),
+    # The same rows built through zgx-c (compose_c_bench), as the Odin
+    # bindings build them: alone, and with an owner adding at an element
+    # nothing has (every element where owners add, none named). Its
+    # `SIDE=rust` is the same rows in Rust, for C against Rust per row.
+    ('mount-c', 'zgx-c', 'compose_c_bench', {'SCENE': 'mount', 'N': '1000'}),
+    ('mount-composed-c', 'zgx-c', 'compose_c_bench', {'SCENE': 'composed', 'N': '1000'}),
     # The same, 1,000 rows, with a native owner adding at an element the
     # script lacks: every element built where owners add, none matching
     # (each checks its origin and path), as an app with a plugin pays.

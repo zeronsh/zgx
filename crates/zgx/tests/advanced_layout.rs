@@ -231,6 +231,46 @@ fn hidden_layout_and_invisible_paint_preserve_owned_identity() {
     assert!(ui.scene.borrow().visible_bounds(node).is_none());
 }
 
+/// A hidden node (`display: none`) is laid out as nothing once, not again
+/// each time its parent is: what it holds is walked no more for twenty
+/// children than for one box of twenty, as what is beside it grows.
+#[test]
+fn a_hidden_node_is_not_laid_out_again_with_its_parent() {
+    let walked = |boxed: bool| {
+        let mut ui = Ui::new(300., 400.);
+        let (tall, gone) = (ui.signal(20_f32), ui.signal(false));
+        let (read_tall, read_gone) = (tall.clone(), gone.clone());
+        let items = (0..20).map(|_| div().h(10.).child(div().h(5.)));
+        let held = match boxed {
+            true => column().child(column().children(items)),
+            false => column().children(items),
+        };
+        ui.mount(
+            column()
+                .child(div().reactive_style(move || Styles::new().h(read_tall.get())))
+                .child(held.reactive_style(move || match read_gone.get() {
+                    true => Styles::new().hidden(),
+                    false => Styles::new(),
+                }))
+                .child(div().h(10.)),
+        );
+        ui.prepare_frame();
+        gone.set(true);
+        ui.prepare_frame();
+        let mut counts = Vec::new();
+        for h in [40., 60.] {
+            tall.set(h);
+            let before = ui.scene.borrow().nodes_walked();
+            ui.prepare_frame();
+            counts.push(ui.scene.borrow().nodes_walked() - before);
+        }
+        counts
+    };
+    let (twenty, one) = (walked(false), walked(true));
+    assert!(one.iter().all(|n| *n > 0), "a debug build counts");
+    assert_eq!(twenty, one, "laid out again, walked");
+}
+
 #[test]
 fn percentage_padding_consumers_use_containing_width() {
     let mut ui = Ui::new(400., 300.);
