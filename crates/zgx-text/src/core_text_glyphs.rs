@@ -199,14 +199,19 @@ impl Drop for Owned {
 struct Cache {
     /// Each face's descriptor (none: Core Text can't read it), with the font
     /// it was read from: an id is one database's, and another's (a second
-    /// window's, a replaced face's) can be the same.
-    faces: FxHashMap<cosmic_text::fontdb::ID, (Weak<cosmic_text::Font>, Option<Owned>)>,
+    /// window's, a replaced face's) can be the same. And its bold instance's
+    /// other axes (`bold_axes`).
+    faces: FxHashMap<cosmic_text::fontdb::ID, (Weak<cosmic_text::Font>, Option<Owned>, BoldAxes)>,
     /// Fonts made from them, by face, size, slant, weight and optical size.
     fonts: FxHashMap<FontSlot, Owned>,
     /// The last font asked for and the face it was read from: a run's glyphs
     /// ask for one font after another, so each asks no map.
     last: Option<(FontSlot, Weak<cosmic_text::Font>, CFTypeRef)>,
 }
+/// The axes, other than its weight and optical size, at which a variable
+/// face's bold named instance (`wght` 700) is not at their defaults: SF's
+/// italic (`.SFNS-BoldItalic`) has its `YAXS` at 430, its regular at 400.
+type BoldAxes = Box<[(i32, f64)]>;
 /// A Core Text font's face, size, slant, weight and optical size.
 type FontSlot = (cosmic_text::fontdb::ID, u32, bool, u16, u16);
 thread_local! {
@@ -559,20 +564,22 @@ fn font_for(
     }
     let normal = fonts.get_font(key.font_id, cosmic_text::fontdb::Weight::NORMAL)?;
     let read = (cache.faces.get(&key.font_id))
-        .is_some_and(|(from, _)| Weak::as_ptr(from) == Arc::as_ptr(&normal));
+        .is_some_and(|(from, _, _)| Weak::as_ptr(from) == Arc::as_ptr(&normal));
     if !read {
         cache.fonts.retain(|slot, _| slot.0 != key.font_id);
         cache.last = None;
         let read = descriptor(fonts, key.font_id);
+        let bold = bold_axes(&normal);
         cache
             .faces
-            .insert(key.font_id, (Arc::downgrade(&normal), read));
+            .insert(key.font_id, (Arc::downgrade(&normal), read, bold));
     }
     if let Some(font) = cache.fonts.get(&slot) {
         cache.last = Some((slot, Arc::downgrade(face), font.0));
         return Some(font.0);
     }
-    let descriptor = cache.faces[&key.font_id].1.as_ref()?;
+    let (_, descriptor, bold) = &cache.faces[&key.font_id];
+    let descriptor = descriptor.as_ref()?;
     let skew = CGAffineTransform {
         a: 1.,
         b: 0.,
@@ -599,10 +606,23 @@ fn font_for(
             ))
         };
         let weighted = vary(descriptor.0, WGHT, f64::from(key.font_weight.0));
-        let at = match weighted.0.is_null() {
+        let mut at = match weighted.0.is_null() {
             true => descriptor.0,
             false => weighted.0,
         };
+        // Bold (600 and up), its bold instance's other axes, as Chrome's
+        // Core Text font of a bold system-ui italic has them at any bold
+        // weight (`bold_axes`): SF's italic strokes are heavier there.
+        let mut emboldened = Vec::new();
+        if key.font_weight.0 >= 600 {
+            for &(tag, value) in bold.iter() {
+                let varied = vary(at, tag, value);
+                if !varied.0.is_null() {
+                    at = varied.0;
+                    emboldened.push(varied);
+                }
+            }
+        }
         let sized = (key.font_optical > 0).then(|| vary(at, OPSZ, f64::from(key.font_optical)));
         let at = match &sized {
             Some(sized) if !sized.0.is_null() => sized.0,
@@ -619,6 +639,35 @@ fn font_for(
     cache.fonts.insert(slot, Owned(font));
     cache.last = Some((slot, Arc::downgrade(face), font));
     Some(font)
+}
+
+/// `font`'s `BoldAxes`: the axes of its first named instance at weight
+/// 700 that aren't its weight or optical size and aren't at their default.
+/// Chrome makes a bold system-ui italic by Core Text's italic of the bold
+/// system font (`CTFontCreateCopyWithSymbolicTraits`), and Core Text takes
+/// that instance's axes for every bold weight, its weight the text's: SF's
+/// italic at 600 to 900 matches Chrome's to the byte with `YAXS` at 430, and
+/// is lighter at its default 400 (at 400 and 500 it matches at 400).
+fn bold_axes(font: &cosmic_text::Font) -> BoldAxes {
+    let swash = font.as_swash();
+    let axes: Vec<_> = swash.variations().collect();
+    let tag = |name: &[u8; 4]| u32::from_be_bytes(*name);
+    let Some(weight) = axes.iter().position(|axis| axis.tag() == tag(b"wght")) else {
+        return Box::default();
+    };
+    let Some(bold) = swash
+        .instances()
+        .find(|instance| instance.values().nth(weight) == Some(700.))
+    else {
+        return Box::default();
+    };
+    (axes.iter().zip(bold.values()))
+        .filter(|(axis, value)| {
+            !matches!(&axis.tag().to_be_bytes(), b"wght" | b"opsz")
+                && *value != axis.default_value()
+        })
+        .map(|(axis, value)| (axis.tag() as i32, f64::from(value)))
+        .collect()
 }
 
 fn draw(
