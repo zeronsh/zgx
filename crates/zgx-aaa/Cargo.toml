@@ -1,0 +1,21 @@
+[package]
+name = "zgx-aaa"
+version.workspace = true
+edition.workspace = true
+license = "BSD-3-Clause"
+repository.workspace = true
+rust-version.workspace = true
+description = "Internal to zgx (zgx-gpu's SVG path coverage), with no stable API: a path's coverage as Chrome rasters it."
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+core_maths = "0.1.1"
+
+[dev-dependencies]
+png = "0.18.1"
+svgtypes = "0.16.1"
+tiny-skia = "0.11.4"
+serde_json = "1"
