@@ -99,6 +99,49 @@ fn wrapping_rows_have_independent_axis_gaps() {
     near(third.y, 25.);
     near(ui.scene.borrow().bounds(view.node()).height, 45.);
 }
+/// `start` and `end` are flexbox's `flex-start` and `flex-end`: a reversed
+/// row packs from its right, a reversed column from its bottom, and `end`
+/// packs a reversed row at its left.
+#[test]
+fn a_reversed_line_packs_from_its_own_start() {
+    let mut ui = Ui::new(400., 300.);
+    let chip = |id: &str, w: f32| div().id(id).w(w).h(16.).shrink_0();
+    let view = ui.mount(
+        column()
+            .child(
+                row()
+                    .size(280., 16.)
+                    .flex_row_reverse()
+                    .gap(5.)
+                    .child(chip("a", 40.))
+                    .child(chip("b", 55.5))
+                    .child(chip("c", 30.)),
+            )
+            .child(
+                row()
+                    .size(280., 16.)
+                    .flex_row_reverse()
+                    .justify_end()
+                    .child(chip("d", 40.))
+                    .child(chip("e", 30.)),
+            )
+            .child(
+                column()
+                    .size(50., 100.)
+                    .flex_col_reverse()
+                    .child(chip("f", 50.))
+                    .child(chip("g", 50.)),
+            ),
+    );
+    ui.prepare_frame();
+    near(bounds(&ui, &view, "a").x, 240.);
+    near(bounds(&ui, &view, "b").x, 179.5);
+    near(bounds(&ui, &view, "c").x, 144.5);
+    near(bounds(&ui, &view, "d").x, 30.);
+    near(bounds(&ui, &view, "e").x, 0.);
+    near(bounds(&ui, &view, "f").y, 32. + 84.);
+    near(bounds(&ui, &view, "g").y, 32. + 68.);
+}
 #[test]
 fn reverse_basis_grow_and_self_alignment() {
     let mut ui = Ui::new(400., 200.);
