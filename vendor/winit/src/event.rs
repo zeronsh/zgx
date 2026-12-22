@@ -793,6 +793,18 @@ pub enum Ime {
     /// Right before this event winit will send empty [`Self::Preedit`] event.
     Commit(String),
 
+    /// zgx patch: the input method deletes text around the caret (Wayland's
+    /// `delete_surrounding_text`): `before_bytes` before it and `after_bytes`
+    /// after it, UTF-8 bytes of the editor's text, the preedit aside. It
+    /// comes after the empty [`Preedit`][Self::Preedit] and before the
+    /// [`Commit`][Self::Commit] of the same update. Only Wayland sends it.
+    DeleteSurrounding {
+        /// Bytes before the caret.
+        before_bytes: usize,
+        /// Bytes after it.
+        after_bytes: usize,
+    },
+
     /// Notifies when the IME was disabled.
     ///
     /// After receiving this event you won't get any more [`Preedit`][Self::Preedit] or

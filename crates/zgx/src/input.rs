@@ -986,6 +986,9 @@ struct State {
     hover_told: Vec<NodeId>,
     /// Where the pointer last was over the window (None: outside it).
     pointer: Option<(f32, f32)>,
+    /// Whether the enters and leaves being told are layout's, the pointer
+    /// resting (`refresh_hover`), not its moving.
+    hover_by_layout: bool,
     /// What files dragged in from outside are over (the hit target), then
     /// its ancestors as they were: their leave goes to the first of them
     /// still in the scene, so a zone round a node made again meanwhile
@@ -1071,6 +1074,8 @@ struct State {
     navigating: bool,
     /// Tab stops at text fields and lists alone (`set_tab_reaches_text_only`).
     tab_text_only: bool,
+    /// A list's page keys, Home and End scroll it (`set_list_keys_scroll`).
+    list_keys_scroll: bool,
     /// The node the pointer is locked to (`lock_pointer`): every pointer
     /// event goes to it, the mouse's own motion as `PointerMotion`.
     pointer_lock: Option<NodeId>,
@@ -1963,7 +1968,18 @@ impl InputDispatcher {
             return;
         };
         let hit = self.hit_target(&scene.borrow(), x, y);
+        let was = std::mem::replace(&mut self.state.borrow_mut().hover_by_layout, true);
         self.set_hover(scene, hit);
+        self.state.borrow_mut().hover_by_layout = was;
+    }
+    /// Whether the `PointerEnter` or `PointerLeave` being told came from
+    /// layout moving under a resting pointer (`refresh_hover`), not from
+    /// the pointer moving: a menu opened from the keyboard under the pointer
+    /// opens none of its submenus, as Win32's and WPF's don't until the
+    /// pointer moves.
+    #[doc(hidden)]
+    pub fn hover_by_layout(&self) -> bool {
+        self.state.borrow().hover_by_layout
     }
     /// Hover where the pointer passed (`Ui::try_pointer_passed`): what a
     /// move to `x, y` does to hover, its enters and leaves, and nothing more.
@@ -2773,6 +2789,20 @@ impl InputDispatcher {
     #[doc(hidden)]
     pub fn set_tab_reaches_text_only(&self, on: bool) {
         self.state.borrow_mut().tab_text_only = on;
+    }
+    /// A list navigated by its rows scrolls with Page Up, Page Down, Home
+    /// and End, the row focused and chosen staying where it is, as an
+    /// NSTableView's do; else they move to a row, as a Win32 list view's,
+    /// a WPF list's and a GTK4 list view's do. A host on macOS sets it.
+    #[doc(hidden)]
+    pub fn set_list_keys_scroll(&self, on: bool) {
+        self.state.borrow_mut().list_keys_scroll = on;
+    }
+    /// Whether a list's page keys, Home and End scroll it
+    /// (`set_list_keys_scroll`).
+    #[doc(hidden)]
+    pub fn list_keys_scroll(&self) -> bool {
+        self.state.borrow().list_keys_scroll
     }
     /// Whether Tab stops at `id` with keyboard navigation off: it takes
     /// text (an entry, a password, an editable combo box, a spin field), or

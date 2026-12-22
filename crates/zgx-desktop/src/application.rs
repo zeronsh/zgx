@@ -2595,6 +2595,10 @@ struct Host {
     /// Windows' system caret, at the focused editor's (`sync_ime_area`).
     #[cfg(windows)]
     system_caret: crate::system_caret::SystemCaret,
+    /// The editor, text revision and selection Wayland's input method was
+    /// last told the text around (`sync_ime_surrounding`).
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    ime_surrounding: Option<(NodeId, u64, usize, usize)>,
     ime_target: Option<NodeId>,
     /// A password field has the keyboard (`native_ime::password_focused`):
     /// on macOS, secure keyboard entry is on meanwhile.
@@ -3065,6 +3069,8 @@ impl Host {
             ime_marked: None,
             #[cfg(windows)]
             system_caret: Default::default(),
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            ime_surrounding: None,
             ime_target: None,
             password: false,
             native,
@@ -3507,6 +3513,14 @@ impl Host {
             if target.is_some() {
                 crate::native_ime::set_ime_spellcheck(window, spellcheck);
                 window.set_ime_purpose(purpose);
+                // Told with the enable, or the compositor drops it.
+                #[cfg(all(target_os = "linux", zgx_winit_patched))]
+                if !self.x11 {
+                    let editor =
+                        crate::native_ime::editable_editor(&self.context.ui, self.native_focused);
+                    self.ime_surrounding =
+                        crate::native_ime::tell_surrounding(window, editor.as_ref(), None);
+                }
                 window.set_ime_allowed(true);
             }
             #[cfg(windows)]
@@ -3534,6 +3548,13 @@ impl Host {
             if let Some(window) = &self.window {
                 window.set_ime_allowed(false);
                 crate::native_ime::discard_native_composition(window);
+                #[cfg(all(target_os = "linux", zgx_winit_patched))]
+                if !self.x11 {
+                    let editor =
+                        crate::native_ime::editable_editor(&self.context.ui, self.native_focused);
+                    self.ime_surrounding =
+                        crate::native_ime::tell_surrounding(window, editor.as_ref(), None);
+                }
                 window.set_ime_allowed(true);
             }
         }
@@ -4483,6 +4504,12 @@ impl Host {
                 (self.pointer_scale.0 / factor, self.pointer_scale.1 / factor),
             );
         }
+        // What the input method was told is forgotten with the area (focus,
+        // the input method turned off or on): told again.
+        #[cfg(all(target_os = "linux", zgx_winit_patched))]
+        if self.ime_geometry.is_none() {
+            self.ime_surrounding = None;
+        }
         let ui = &self.context.ui;
         // Windows' system caret at any focused editor's caret, read-only
         // and password fields too, as a Win32 edit has it.
@@ -4550,17 +4577,22 @@ impl Host {
                 // height; Wayland/macOS consume the actual caret rectangle.
                 let y = if self.x11 { r.y + r.height } else { r.y };
                 zgx_gpu::present_log::log(|| format!("ime area {r:?}"));
+                // In winit's logical units: its physical position is whole
+                // pixels, and a popup's caret a fraction off the window's
+                // pixels would lose the fraction before Wayland encloses it.
                 // A caret none wide, as GTK tells Wayland's text input (its
                 // GtkEntry and GtkTextView, `scripts/linux_ime_survey.py`).
                 #[cfg(target_os = "linux")]
                 let width = if r.width <= 1. { 0. } else { r.width };
                 #[cfg(not(target_os = "linux"))]
                 let width = r.width.max(1.);
+                let p = self.logical_to_pointer(r.x, y);
+                let scale = window.scale_factor();
                 window.set_ime_cursor_area(
-                    self.logical_to_pointer(r.x, y),
-                    PhysicalSize::new(
-                        f64::from(width) * self.pointer_scale.0,
-                        f64::from(r.height) * self.pointer_scale.1,
+                    LogicalPosition::new(p.x / scale, p.y / scale),
+                    LogicalSize::new(
+                        f64::from(width) * self.pointer_scale.0 / scale,
+                        f64::from(r.height) * self.pointer_scale.1 / scale,
                     ),
                 );
                 // winit's X11 sends the spot when it next handles an event.
@@ -4607,6 +4639,11 @@ impl Host {
                 ibus.cursor(cursor);
                 self.ibus_cursor = Some(cursor);
             }
+        }
+        #[cfg(all(target_os = "linux", zgx_winit_patched))]
+        if !self.x11 {
+            self.ime_surrounding =
+                crate::native_ime::tell_surrounding(window, editor.as_ref(), self.ime_surrounding);
         }
     }
     /// AppKit's text view tells its input context its characters moved

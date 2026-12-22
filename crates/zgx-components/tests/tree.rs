@@ -199,6 +199,35 @@ fn right_to_left_left_opens() {
 }
 
 #[test]
+fn assistive_technology_opens_and_closes_a_branch_without_choosing_it() {
+    let mut f = fixture(3);
+    let ask = |f: &mut Fixture, row: NodeId, open: bool| {
+        let asked = InputEvent::Action(zgx::actions::Action::new(zgx::actions::SetExpanded(open)));
+        let taken =
+            f.ui.input
+                .dispatch_to(&f.ui.scene, row, asked)
+                .default_prevented;
+        f.ui.prepare_frame();
+        taken
+    };
+    let alpha = with_role(&f.ui, Role::TreeItem)[0];
+    assert!(ask(&mut f, alpha, true));
+    assert_eq!(f.open.get(), ["a"]);
+    assert_eq!(
+        labels(&f.ui),
+        ["Alpha", "Apple", "Avocado", "Beta", "Charlie"]
+    );
+    assert_eq!(f.selected.get(), None, "opening chooses nothing");
+    let alpha = with_role(&f.ui, Role::TreeItem)[0];
+    assert!(ask(&mut f, alpha, false));
+    assert!(f.open.get().is_empty());
+    // A leaf has nothing to open: the ask is left to the host.
+    let charlie = *with_role(&f.ui, Role::TreeItem).last().unwrap();
+    assert!(!ask(&mut f, charlie, true));
+    assert!(f.activated.borrow().is_empty());
+}
+
+#[test]
 fn the_chevron_opens_a_click_chooses_and_a_double_click_activates() {
     let mut f = fixture(3);
     let rows = with_role(&f.ui, Role::TreeItem);

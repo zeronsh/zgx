@@ -355,6 +355,32 @@ impl TreeChangeHandler for EventGenerator {
         {
             self.enqueue_selected_rows_change_if_needed(new_node);
         }
+        // zgx patch: a row expanding or collapsing says so, and its outline
+        // that its rows changed, as an NSOutlineView's do (`AXRowExpanded`,
+        // `AXRowCollapsed`, `AXRowCountChanged`): VoiceOver says
+        // "expanded" and reads the rows anew (ZGX_PATCH.md).
+        let expanded = new_node.data().is_expanded();
+        if old_node.data().is_expanded() != expanded
+            && let Some(expanded) = expanded
+            && matches!(new_node.role(), Role::TreeItem | Role::Row)
+        {
+            self.events.push(QueuedEvent::Generic {
+                node_id,
+                notification: unsafe {
+                    if expanded {
+                        NSAccessibilityRowExpandedNotification
+                    } else {
+                        NSAccessibilityRowCollapsedNotification
+                    }
+                },
+            });
+            if let Some(outline) = new_node.selection_container(&filter) {
+                self.events.push(QueuedEvent::Generic {
+                    node_id: outline.id(),
+                    notification: unsafe { NSAccessibilityRowCountChangedNotification },
+                });
+            }
+        }
     }
 
     fn focus_moved(&mut self, _old_node: Option<&Node>, new_node: Option<&Node>) {

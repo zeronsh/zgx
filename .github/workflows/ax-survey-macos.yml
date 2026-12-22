@@ -3,8 +3,9 @@ name: Accessibility survey (macOS)
 # against AppKit's own, the tree, real keys in each field and the Tab order
 # (scripts/macos_ax_survey.py, docs/validation.md), on the runner rather
 # than a desk Mac: its windows take focus. The surveys and their comparison
-# are the run's `ax-survey-macos` artifact. Not a check: nothing fails on a
-# difference, only on a survey that couldn't run.
+# are the run's `ax-survey-macos` artifact. Nothing fails on a difference,
+# only on a survey that couldn't run, or on a fixed behaviour its `--check`
+# step asserts.
 on:
   workflow_dispatch:
 permissions:
@@ -29,10 +30,14 @@ jobs:
           prefix: macos
       - run: cargo build -p zgx-desktop --example atspi_text --locked
       - name: Survey
+        shell: bash -eo pipefail {0}
         run: |
           mkdir -p "$RUNNER_TEMP/survey"
           python3 scripts/macos_ax_survey.py target/debug/examples/atspi_text --output "$RUNNER_TEMP/survey" --on-ci \
             | tee "$RUNNER_TEMP/survey/compare.txt"
+      - name: Checks
+        shell: bash -eo pipefail {0}
+        run: python3 scripts/macos_ax_survey.py target/debug/examples/atspi_text --output "$RUNNER_TEMP/checks" --check rows
       - uses: actions/upload-artifact@v4
         if: always()
         with:
