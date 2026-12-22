@@ -46,6 +46,9 @@ impl Face {
     fn color(self, color: Color) -> Self {
         Face { color, ..self }
     }
+    fn line(self, line: f32) -> Self {
+        Face { line, ..self }
+    }
     fn family(self, family: &'static str) -> Self {
         Face {
             family: Some(family),
@@ -225,6 +228,39 @@ fn sizes(name: &'static str, face: fn(f32, u16) -> Face) -> Scene {
         .collect();
     scene(name, "text", (460., y + 6.), PAPER, items)
 }
+/// Line heights set to exactly a size's ascent and descent rounded in CSS
+/// pixels (Geist's 1.005 and 0.295 em: 14 px in 18, 13 in 17), which a
+/// normal line's height can equal: Chrome lays a line height in pixels
+/// out at the scale, its half-leading from the ascent and descent rounded
+/// there, so at 1.25x a 14 px line in 18 has its baseline 17 below its
+/// top, not the 18 a normal line has.
+fn tight(name: &'static str) -> Scene {
+    let mut y = 6.;
+    let items = [
+        (12., 16.),
+        (13., 17.),
+        (14., 18.),
+        (15., 19.),
+        (16., 21.),
+        (18., 23.),
+        (20., 26.),
+    ]
+    .iter()
+    .map(|&(size, line)| {
+        let f = geist(size, 400).line(line);
+        let item = plain(
+            10.,
+            y,
+            440.,
+            &format!("{size} px in {line}: Sphinx of black quartz, judge my vow"),
+            f,
+        );
+        y += line;
+        item
+    })
+    .collect();
+    scene(name, "text", (460., y + 6.), PAPER, items)
+}
 /// Display sizes, 28 to 72 px, at 600.
 fn display(name: &'static str, face: fn(f32, u16) -> Face) -> Scene {
     let mut y = 4.;
@@ -259,6 +295,7 @@ pub(super) fn scenes() -> Vec<Scene> {
         weights("text_weights_system", system),
         sizes("text_sizes_geist", geist),
         sizes("text_sizes_system", system),
+        tight("text_tight_lines_geist"),
         display("text_display_geist", geist),
         display("text_display_system", system),
         // Geist has no italic: Chrome slants it (synthetic oblique), as
