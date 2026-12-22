@@ -1732,6 +1732,32 @@ pub(crate) fn forget_streamed_edits() {
 fn joined(was: &str, text: &str) -> Str {
     Str::joined(was, text)
 }
+/// The length `was` grows to with `text`, if a string that would take it
+/// where it is (`Str::push_in_place`), not becoming a long one: for
+/// what a metered script's state then holds, asked before it grows.
+fn grows_in_place(was: &Value, text: &str) -> Option<usize> {
+    let Value::Str(was) = was else {
+        return None;
+    };
+    let grown = was.len() + text.len();
+    (!text.is_empty() && was.len() >= crate::counted::GROWN && grown <= zgx::text::LONG)
+        .then_some(grown)
+}
+/// `text` added to the string `state` holds where it is (`state:append`),
+/// if it can be (`grows_in_place`, and nothing else holds it): whether it
+/// was, what reads it then told. A reply streamed into a state grows as a
+/// `String` does, not copied whole for each token.
+fn appended_in_place(state: &Signal<Value>, text: &str) -> bool {
+    state.mutate(|value| {
+        if grows_in_place(value, text).is_none() {
+            return false;
+        }
+        match value {
+            Value::Str(was) => was.push_in_place(text),
+            _ => false,
+        }
+    })
+}
 /// `text` added to `was` (`state:append`): a long string takes it where it
 /// ends, its chunks shared and the edit kept, so an editor bound to it
 /// applies the token alone; a string growing past a long one's size
@@ -3281,6 +3307,9 @@ impl Shared {
     /// ends, and what follows it (an editor, `ui.markdown_view`) reads the
     /// edit alone. An error if it holds something else.
     pub fn append(&self, text: &str) -> Result<(), String> {
+        if appended_in_place(&self.0, text) {
+            return Ok(());
+        }
         let next = self
             .0
             .with_untracked(|was| appended(Some(was), text))
@@ -3499,8 +3528,23 @@ impl UserData for State {
                     let mlua::Value::String(text) = first else {
                         return Err(fail("append", "takes the text to add".into()));
                     };
+                    let text = text.to_str()?;
+                    // Where it is, while nothing else holds it.
+                    if let Some(grown) = s.0.with_untracked(|was| grows_in_place(was, &text)) {
+                        s.charge(lua, |_| 16 + grown)?;
+                        let vm = lua
+                            .app_data_ref::<crate::node::Env>()
+                            .and_then(|env| env.vm.upgrade());
+                        let grew = match vm {
+                            Some(vm) => vm.write_off_clock(|| appended_in_place(&s.0, &text)),
+                            None => appended_in_place(&s.0, &text),
+                        };
+                        if grew {
+                            return Ok(());
+                        }
+                    }
                     let was = s.0.with_untracked(Clone::clone);
-                    let joined = appended(Some(&was), &text.to_str()?)?;
+                    let joined = appended(Some(&was), &text)?;
                     s.charge(lua, |_| joined.weight())?;
                     let long = matches!(joined, Value::Text(_));
                     s.write(lua, joined);

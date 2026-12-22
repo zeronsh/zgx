@@ -68,3 +68,46 @@ return ui.textarea { id = "reply", value = reply, w = 400, h = 300 }
     let editor = h.ui.editor(node).unwrap();
     assert_eq!(editor.editor.borrow().len(), 100_000);
 }
+
+/// A reply under a long text's size streamed into a string state, a token
+/// at a time (each taken where the string ends while nothing else holds
+/// it): what reads it shows every token, and a script that kept the reply
+/// as it was keeps that text.
+#[test]
+fn a_string_reply_streamed_in_shows_every_token_and_what_was_kept_stays() {
+    let mut h = Harness::inline(
+        r##"
+local reply = ui.state("reply", "")
+local kept = ui.state("kept", "")
+local n = 0
+ui.command { id = "token", run = function()
+    n += 1
+    reply:append(if n % 30 == 0 then "\n" else "tok" .. n .. " ")
+    if n == 3000 then kept:set(reply:get()) end
+end }
+return ui.column {
+    ui.text { id = "reply", reply },
+    ui.text { id = "kept", kept },
+}
+"##,
+    );
+    h.frames(1);
+    assert_eq!(h.error(), None);
+    let mut expected = String::new();
+    let mut kept = String::new();
+    for n in 1..=6_000 {
+        assert!(h.host.run_command("token"));
+        expected.push_str(&if n % 30 == 0 {
+            "\n".to_string()
+        } else {
+            format!("tok{n} ")
+        });
+        if n == 3000 {
+            kept = expected.clone();
+        }
+    }
+    h.frames(1);
+    assert!(expected.len() > 16 * 1024 && expected.len() < zgx::text::LONG);
+    assert_eq!(h.text("reply"), expected);
+    assert_eq!(h.text("kept"), kept);
+}
