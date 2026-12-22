@@ -433,8 +433,12 @@ pub fn skia_scaled(
     offset: zeno::Vector,
     out: &mut Vec<u8>,
 ) -> zeno::Placement {
-    // The bitmap premultiplied, then halved down to the nearest level:
-    // log2 of the downscale, rounded (Skia's `kNearest`).
+    // The bitmap premultiplied, then halved down to the nearest level as
+    // Skia picks it (`SkMipmapAccessor`, `kNearest`): log2 of the downscale
+    // less half a level (`SkMipmap::ComputeLevel`'s bias, as a GPU's
+    // sharpening), rounded, which is log2 of the downscale floored. Rounded
+    // without the bias, Noto Color Emoji's 109 ppem strike took a level
+    // smaller than Chrome's at 16 and 32 px (blurrier: 3 halvings, Chrome 2).
     let mut level: Vec<[f32; 4]> = image
         .chunks_exact(4)
         .map(|p| {
@@ -450,7 +454,7 @@ pub fn skia_scaled(
     let (mut lw, mut lh) = (width as usize, height as usize);
     let mut texel = 1.;
     if scale < 1. {
-        let levels = (1. / scale).log2().round() as u32;
+        let levels = (1. / scale).log2().floor() as u32;
         for _ in 0..levels {
             if lw < 2 && lh < 2 {
                 break;

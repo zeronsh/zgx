@@ -89,6 +89,8 @@ mod rtl_word_runs;
 mod span_box;
 #[path = "../span_corners.rs"]
 mod span_corners;
+#[path = "../strike_mip_level.rs"]
+mod strike_mip_level;
 #[path = "../strike_scaled.rs"]
 mod strike_scaled;
 #[cfg(target_os = "macos")]
