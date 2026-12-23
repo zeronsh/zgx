@@ -3,7 +3,8 @@
 //! patched), text through the glyph atlas, rounded borders, a list scrolled
 //! inside a rounded clip (scroll copies, clip regions), and heavy's
 //! continuous geometry (bars and a progress bar with fractional edges),
-//! isolated layers (translucent, nested, and turning inside), and images
+//! isolated layers (translucent, nested, and turning inside), an opacity
+//! group fading (a layer for what overlaps in it), and images
 //! (a picture with straight alpha and a gradient's ramp), and canvas
 //! polylines (a moving sparkline, a translucent stroke over itself), and
 //! a truncated text's blurred shadow reaching past its box, and a counter
@@ -50,6 +51,7 @@ const CHILD: &str = "ZGX_D3D11_PARITY_CHILD";
 fn view(live: Signal<u32>, offset: Signal<f32>) -> View {
     let (spark, progress, turn, wave) = (live.clone(), live.clone(), live.clone(), live.clone());
     let counted = live.clone();
+    let fading = live.clone();
     let card = move |index: u32| {
         let (value, bars) = (live.clone(), live.clone());
         div()
@@ -185,6 +187,35 @@ fn view(live: Signal<u32>, offset: Signal<f32>) -> View {
                         .reactive_style(move || Styles::new().rotate(turn.get() as f32 * 0.13)),
                 ),
         );
+    // An opacity group (not isolated: made one by what overlaps in it, #2641):
+    // a label over its own box and a square over both, fading each frame, so
+    // the box never shows through the label nor the square.
+    let grouped = div()
+        .absolute()
+        .ml(20.)
+        .mt(236.)
+        .size(100., 40.)
+        .rounded(6.)
+        .bg(Color(230, 230, 236, 255))
+        .reactive_style(move || Styles::new().opacity(0.35 + (fading.get() % 5) as f32 * 0.12))
+        .child(
+            text("group")
+                .text_size(13.)
+                .text_color(Color(20, 24, 40, 255))
+                .absolute()
+                .ml(8.)
+                .mt(4.)
+                .size(60., 16.),
+        )
+        .child(
+            div()
+                .absolute()
+                .ml(52.)
+                .mt(12.)
+                .size(36., 24.)
+                .rounded(4.)
+                .bg(Color(255, 120, 40, 255)),
+        );
     // Images: a picture with straight alpha, scaled between pixels, and a
     // gradient (its ramp an image too), over the second card.
     let pixels: Vec<u8> = (0..16 * 12)
@@ -310,6 +341,7 @@ fn view(live: Signal<u32>, offset: Signal<f32>) -> View {
         .child(list)
         .child(continuous)
         .child(layered)
+        .child(grouped)
         .child(pictured)
         .child(lines)
         .child(shadowed)
