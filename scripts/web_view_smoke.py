@@ -217,15 +217,37 @@ class Session:
         idle machine): one taking it late took it back from a copy the page
         made meanwhile, and the probe read its own text."""
         if self.wayland:
-            command = ["wl-copy"] if text is not None else ["wl-paste", "--no-newline"]
+            # Its text: what it held before may be the page's image (PNG).
+            command = ["wl-copy"] if text is not None else ["wl-paste", "--no-newline", "--type", "text"]
             env = self.wayland
         else:
             command = ["xclip", "-selection", "clipboard"] + (["-i"] if text is not None else ["-o"])
             env = self.env
-        found = subprocess.run(command, env=env, input=text, capture_output=text is None, text=True, timeout=5)
-        if text is None:
-            return found.stdout
-        self.wait(lambda: self.clipboard() == text, f"the clipboard never held {text!r}")
+        if text is not None:
+            subprocess.run(command, env=env, input=text, text=True, timeout=5)
+            self.wait(lambda: self.clipboard() == text, f"the clipboard never held {text!r}")
+            return None
+        # Read, it says what it holds now: none (None) or not yet what a wait
+        # wants is asked again, never an end to the wait.
+        try:
+            found = subprocess.run(command, env=env, capture_output=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            return None
+        return found.stdout.decode(errors="replace") if found.returncode == 0 else None
+
+    def open_menu(self, x, y, button):
+        """Click at (`x`, `y`) to open a zgx menu there (WebKit's context
+        menu, a select's popup), and wait until it shows: keys sent before
+        then go to the page. The menu's window is drawn beside the point,
+        above or below it, where nothing else changes with the click."""
+        self.xdo("mousemove", "--window", self.window, x, y)
+        time.sleep(.5)
+        points = [(x + dx, y + dy) for dx in (24, 60, 96) for dy in (-48, -28, 28, 48)]
+        before = self.grab()
+        old = [before(*point) for point in points]
+        self.xdo("click", button)
+        self.wait(lambda: (lambda now: any(now(*point) != was for point, was in zip(points, old)))(self.grab()),
+                  f"no menu showed at ({x}, {y})")
 
     def lines(self, prefix):
         log = self.stderr if prefix.startswith("WEB_") else self.log
@@ -622,7 +644,7 @@ def page_checks(session, ime, transparent=False, unaccelerated=False):
     if session.wayland:
         checks["rich clipboard"] = rich_clipboard_checks(session)
     # The select's popup, a zgx menu: Down to Beta, Return chooses it.
-    session.click(500, 75)
+    session.open_menu(500, 75, 1)
     session.key("Down")
     session.key("Return")
     session.wait(lambda: any(m[0].get("chose") == "Beta" for m in session.messages()), "the select's popup never chose")
@@ -847,11 +869,10 @@ def context_menu_checks(session):
     """A right click on the page's link: WebKit's menu for it, as a zgx
     menu, whose Copy Link Location copies the link's address."""
     before = len(session.lines("WEB_MENU "))
-    session.click(70, 290, 3)
+    session.open_menu(70, 290, 3)
     menu = session.wait(lambda: session.lines("WEB_MENU ")[before:], "a right click showed no context menu")[0].split("|")
     if "Copy Link Location" not in menu:
         raise AssertionError(f"the link's context menu: {menu}")
-    time.sleep(.5)
     # The menu opens on its first item.
     for _ in range(menu.index("Copy Link Location")):
         session.key("Down")
