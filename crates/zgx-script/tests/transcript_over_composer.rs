@@ -37,14 +37,14 @@ return ui.column {{
         end,
     }},
     ui.div {{ id = "composer", w = {W}, h = composer, {fill} }},
-    ui.button {{ id = "step", absolute = true, top = 0, right = 0, w = 2, h = 2,
+    ui.button {{ id = "step", absolute = true, top = 0, right = 0, w = 2, h = 2, p = 0,
         on_click = function()
             local m = moves[(step:get() % #moves) + 1]
             step:set(step:get() + 1)
             if m[1] ~= 0 then composer:set(composer:get() + m[1]) end
             for _ = 1, m[2] do items:push({{ id = #items:get() + 1 }}) end
         end }},
-    ui.button {{ id = "far", absolute = true, top = 0, right = 4, w = 2, h = 2,
+    ui.button {{ id = "far", absolute = true, top = 0, right = 4, w = 2, h = 2, p = 0,
         on_click = function() offset:set(100000) end }},
     ui.text {{ id = "offset", absolute = true, top = 0, left = 0, w = 1, h = 1,
         function() return tostring(offset:get()) end }},
