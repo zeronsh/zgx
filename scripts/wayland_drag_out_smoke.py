@@ -238,10 +238,16 @@ def main():
             time.sleep(.2)
             pointer.button(True)
             time.sleep(.05)
+            # The first step passes the threshold: zgx hands the move to
+            # the compositor (xdg_toplevel.move), which follows the pointer
+            # from where it is as it starts, and ends its own drag
+            # (TAB_END). The rest waits for that: a busy runner's app
+            # handing it over a step later lost that step too.
+            pointer.move_to(start[0] + (end[0] - start[0]) // 15, start[1] + (end[1] - start[1]) // 15, *OUTPUT)
+            until("the move handed to the compositor", lambda: "TAB_END solo" in app_log.read_text())
             glide(start, end)
             time.sleep(.3)
             pointer.button(False)
-            until("the tab's end", lambda: "TAB_END solo" in app_log.read_text())
             time.sleep(.3)
             after = solo()
             moved = (after[0] - before[0], after[1] - before[1])
