@@ -92,6 +92,21 @@ def main():
             lines = [line for line in log.read_text().splitlines() if line.startswith("OPEN ")]
             return lines[-1] if lines else ""
 
+        def drawn(name, point, seconds=10):
+            """The screen once its `point` is drawn, not the black of a window
+            nothing has shown in yet (or as it is after `seconds`): a menu's
+            window is moved into its place as its first frame is presented,
+            which a loaded X server can show a moment later."""
+            from PIL import Image
+            shot = args.output / f"{name}.png"
+            deadline = time.monotonic() + seconds
+            while True:
+                run("import", "-window", "root", str(shot))
+                image = Image.open(shot).convert("RGB")
+                if image.getpixel(point) != (0, 0, 0) or time.monotonic() > deadline:
+                    return image
+                time.sleep(.1)
+
         until("READY", lambda: "READY" in log.read_text())
         main_window = until("the window", lambda: (windows(True) or [None])[0])
         run("xdotool", "windowactivate", "--sync", main_window)
@@ -118,10 +133,7 @@ def main():
                                                                            "_NET_WM_WINDOW_TYPE")
         # A row past the window's edge is drawn: not the desktop's black.
         below = (px + pw // 2, y + h + (py + ph - y - h) // 2)
-        shot = args.output / "open.png"
-        run("import", "-window", "root", str(shot))
-        from PIL import Image
-        checks["drawn past the window"] = Image.open(shot).convert("RGB").getpixel(below) != (0, 0, 0)
+        checks["drawn past the window"] = drawn("open", below).getpixel(below) != (0, 0, 0)
         # The last item, past the window's edge, is chosen there.
         run("xdotool", "mousemove", px + pw // 2, py + ph - 20)
         time.sleep(.3)
@@ -207,10 +219,9 @@ def main():
             time.sleep(.3)
             run("xdotool", "click", 1)
             popup, place = until(f"the menu's window {name} in its place", lambda: placed(main_window))
-            time.sleep(.5)
-            shot = args.output / f"{name}.png"
-            run("import", "-window", "root", str(shot))
-            return app, log, popup, place, shot
+            # Its panel's middle drawn: what is round it is then as it stays.
+            drawn(name, (place[0] + place[2] // 2, place[1] + place[3] // 2))
+            return app, log, popup, place, args.output / f"{name}.png"
 
         from PIL import Image
         run("xsetroot", "-solid", "#3060c0")
@@ -290,9 +301,8 @@ def main():
         checks["2x: the menu's window in the screen's pixels, where the scene put it"] = (
             [px - x, py - y, pw, ph] == expected)
         # Drawn to its far corner, not into a quarter of it at a scale of 1.
-        shot = args.output / "open-2x.png"
-        run("import", "-window", "root", str(shot))
-        corner = Image.open(shot).convert("RGB").getpixel((px + pw - 12, py + ph - 12))
+        far = (px + pw - 12, py + ph - 12)
+        corner = drawn("open-2x", far).getpixel(far)
         checks["2x: corner"] = corner
         checks["2x: drawn to its far corner"] = corner != (0, 0, 0)
         run("xdotool", "mousemove", px + pw // 2, py + ph - 20 * 2)
