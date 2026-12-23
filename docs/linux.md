@@ -44,8 +44,8 @@ XSETTINGS `Net/CursorBlink`, `Net/CursorBlinkTime` and
 `cursor-blink-time` and `cursor-blink-timeout` through the settings portal:
 shown two thirds of the cycle and hidden one, solid after the timeout (10 s
 by default) until the next key or click. KDE's `CursorBlinkRate` is half
-each way, with no timeout. `caret_blink_smoke.py` times it from screen
-captures on X11.
+each way, with no timeout. `caret_blink_smoke.py` times it from the frames
+the app draws on X11 and checks the screen shows them.
 ## The interface font
 
 Text in the theme's generic family (`sans-serif`, which the default themes
