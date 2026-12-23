@@ -295,6 +295,46 @@ fn a_large_removal_stops_its_effects_at_once_and_frees_them_over_frames() {
     assert_eq!(live.get(), 0, "everything the rows held is freed");
 }
 
+#[test]
+fn large_removals_every_frame_are_freed_as_fast_as_they_go() {
+    // A subtree of 300 rows removed and another mounted every frame (a
+    // list rebuilding rows of hundreds of nodes as it streams): what the
+    // removed rows hold is freed about as fast as they go. Freed a chunk a
+    // frame, the rest piled up to a quarter of a million nodes, and a
+    // script's rows hold a Lua reference per handler and reactive prop,
+    // of which Luau has about a million.
+    let mut ui = Ui::new(800., 600.);
+    let live = Rc::new(Cell::new(0usize));
+    let rows = |n: usize| {
+        let live = live.clone();
+        column().children((0..n).map(move |_| {
+            let lease = Lease::new(live.clone());
+            text_signal(move || {
+                let _held = &lease;
+                String::new()
+            })
+        }))
+    };
+    let mut mounted = ui.mount(rows(300));
+    ui.prepare_frame();
+    let mut most = 0;
+    for _ in 0..400 {
+        mounted.unmount();
+        mounted = ui.mount(rows(300));
+        ui.prepare_frame();
+        most = most.max(live.get());
+    }
+    assert!(
+        most <= 300 * 12,
+        "{most} rows' captures held at once, for 300 rows mounted"
+    );
+    mounted.unmount();
+    while ui.reclaiming() {
+        ui.prepare_frame();
+    }
+    assert_eq!(live.get(), 0, "everything the rows held is freed");
+}
+
 /// Writes its signal when dropped: a listener's or a component's resource
 /// whose destructor changes state.
 struct WriteOnDrop(zgx::reactive::Signal<u32>);
