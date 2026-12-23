@@ -152,7 +152,10 @@ fn main() {
     gpu.set_scale_factor(scale);
     let font = zgx_gpu::text::FontData::new(Arc::<[u8]>::from(zgx_workload::FONT_BYTES))
         .expect("the bundled font");
-    font.install(&mut gpu.text_system().borrow_mut());
+    // Its family's faces alone: installed beside the machine's own DejaVu
+    // Sans (Linux's), the machine's was drawn, and its frames' counts
+    // followed that copy and how the system's fonts are placed.
+    font.replace_in(&mut gpu.text_system().borrow_mut());
     gpu.install_text(&mut ui.scene.borrow_mut());
     let term = Terminal::new(&ui.runtime, TerminalOptions::default());
     let replay = zgx_terminal::replay_terminal(&term, ui.runtime.clone());
