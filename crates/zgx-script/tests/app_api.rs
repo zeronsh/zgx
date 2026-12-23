@@ -616,6 +616,38 @@ fn host_functions_answer_now() {
     assert_eq!(h.host.error().get(), None);
 }
 
+/// A sliced image's nine pieces reach the node drawing its pixels, inside
+/// its view, not only the view's own node.
+#[test]
+fn a_sliced_images_pieces_reach_the_node_drawing_it() {
+    let image =
+        std::sync::Arc::new(zgx::image::ImageData::new(9, 9, vec![255; 9 * 9 * 4]).unwrap());
+    let mut h = Harness::inline(
+        r##"return ui.column { ui.image { id = "i", src = "host:frame", w = 40, h = 20, slice = { 3, 3, 3, 3 } } }"##,
+    );
+    h.host.image("frame", Some(image));
+    h.frame();
+    h.ui.prepare_frame();
+    let node = h.find("i").unwrap();
+    let scene = h.ui.scene.borrow();
+    let mut stack = vec![node];
+    let mut drawing = None;
+    while let Some(n) = stack.pop() {
+        if let zgx::scene::NodeKind::Image(_) = scene.kind(n) {
+            drawing = Some(n);
+        }
+        stack.extend(scene.children(n).iter().copied());
+    }
+    let drawing = drawing.expect("an image node");
+    assert_eq!(scene.image_slice(drawing).map(|s| s.slice), Some([3.; 4]));
+    // Over all of its box, whatever its fit.
+    assert_eq!(
+        (scene.bounds(drawing).width, scene.bounds(drawing).height),
+        (40., 20.)
+    );
+    assert_eq!(h.host.error().get(), None);
+}
+
 #[test]
 fn host_images_show_and_follow_replacement() {
     let image =
