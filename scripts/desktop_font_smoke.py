@@ -106,10 +106,21 @@ def main():
                     if time.monotonic() > deadline or app.poll() is not None:
                         raise RuntimeError("the gallery's window did not appear")
                     time.sleep(.05)
-                time.sleep(1.5)
+                # Its picture once drawn and still: drawn (more than its
+                # background and one colour) and the same 0.3 s on, which a
+                # busy runner's app may take longer than any fixed wait to be.
                 path = args.output / f"{name}.png"
-                subprocess.check_call(["import", "-window", window, str(path)], env=env)
-                return Image.open(path).convert("RGB")
+                last, deadline = None, time.monotonic() + 30
+                while True:
+                    subprocess.check_call(["import", "-window", window, str(path)], env=env)
+                    image = Image.open(path).convert("RGB")
+                    if last is not None and image.getcolors(2) is None and \
+                            ImageChops.difference(image, last).getbbox() is None:
+                        return image
+                    if time.monotonic() > deadline:
+                        raise RuntimeError(f"the gallery's window never drew still; see {path.name}")
+                    last = image
+                    time.sleep(.3)
             finally:
                 for process in reversed(processes):
                     stop(process)
