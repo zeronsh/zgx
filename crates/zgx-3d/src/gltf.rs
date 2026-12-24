@@ -770,7 +770,7 @@ fn surface(value: &Value) -> Surface {
             .get("doubleSided")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        alpha_cutoff: masked.then(|| if factor > 0. { cutoff / factor } else { 2. }),
+        alpha_cutoff: masked.then_some(if factor > 0. { cutoff / factor } else { 2. }),
     }
 }
 

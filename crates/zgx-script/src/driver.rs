@@ -1298,48 +1298,6 @@ fn short(v: f32) -> String {
     }
 }
 
-#[cfg(test)]
-mod modifier_tap_tests {
-    use super::*;
-
-    #[test]
-    fn modifiers_alone_parse_and_others_do_not() {
-        let alt = Modifiers {
-            alt: true,
-            ..Modifiers::default()
-        };
-        assert_eq!(parse_modifiers("alt"), Some(alt));
-        assert_eq!(
-            parse_modifiers("Alt+Shift"),
-            Some(Modifiers { shift: true, ..alt })
-        );
-        assert_eq!(parse_modifiers("alt+f"), None);
-        assert_eq!(parse_modifiers("Enter"), None);
-    }
-
-    /// What watches the modifiers sees them held, then let go.
-    #[test]
-    fn a_tap_is_seen_held_then_let_go() {
-        let mut ui = Ui::new(100., 100.);
-        let held = zgx::input::held_modifiers(&ui.runtime);
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let heard = seen.clone();
-        let _effect = ui
-            .runtime
-            .effect(move || heard.borrow_mut().push(held.get()));
-        let alt = Modifiers {
-            alt: true,
-            ..Modifiers::default()
-        };
-        tap_modifiers(&mut ui, alt);
-        ui.runtime.flush();
-        assert_eq!(
-            seen.borrow().as_slice(),
-            [Modifiers::default(), alt, Modifiers::default()]
-        );
-    }
-}
-
 /// One live control of a window as `controls` lists it.
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq)]
@@ -1506,5 +1464,47 @@ fn popup_name(kind: zgx::semantics::PopupKind) -> &'static str {
     match kind {
         PopupKind::Menu => "menu",
         PopupKind::Dialog => "dialog",
+    }
+}
+
+#[cfg(test)]
+mod modifier_tap_tests {
+    use super::*;
+
+    #[test]
+    fn modifiers_alone_parse_and_others_do_not() {
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(parse_modifiers("alt"), Some(alt));
+        assert_eq!(
+            parse_modifiers("Alt+Shift"),
+            Some(Modifiers { shift: true, ..alt })
+        );
+        assert_eq!(parse_modifiers("alt+f"), None);
+        assert_eq!(parse_modifiers("Enter"), None);
+    }
+
+    /// What watches the modifiers sees them held, then let go.
+    #[test]
+    fn a_tap_is_seen_held_then_let_go() {
+        let mut ui = Ui::new(100., 100.);
+        let held = zgx::input::held_modifiers(&ui.runtime);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = seen.clone();
+        let _effect = ui
+            .runtime
+            .effect(move || heard.borrow_mut().push(held.get()));
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        tap_modifiers(&mut ui, alt);
+        ui.runtime.flush();
+        assert_eq!(
+            seen.borrow().as_slice(),
+            [Modifiers::default(), alt, Modifiers::default()]
+        );
     }
 }

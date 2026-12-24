@@ -213,42 +213,6 @@ pub(crate) fn mipmaps(width: u32, height: u32, pixels: &[u8]) -> Vec<(u32, u32, 
     levels
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A 2 by 1 PNG: red, then blue.
-    #[cfg(feature = "gltf")]
-    const RED_BLUE: &[u8] = &[
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 1, 8, 6,
-        0, 0, 0, 244, 34, 127, 138, 0, 0, 0, 14, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0,
-        66, 255, 1, 15, 249, 3, 253, 133, 17, 153, 118, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
-        130,
-    ];
-
-    #[cfg(feature = "gltf")]
-    #[test]
-    fn a_decoded_texture_keeps_its_file_not_its_pixels() {
-        let texture = Texture::decode(RED_BLUE).unwrap();
-        assert!(texture.holds_pixels(), "until a renderer has it");
-        texture.uploaded();
-        assert!(!texture.holds_pixels());
-        // Decoded again, the same, as often as an upload asks.
-        let pixels = [255, 0, 0, 255, 0, 0, 255, 255];
-        assert_eq!(texture.pixels().unwrap().pixels(), pixels);
-        assert_eq!(texture.pixels().unwrap().pixels(), pixels);
-        assert!(!texture.holds_pixels(), "and not kept");
-    }
-
-    #[test]
-    fn a_texture_keeps_pixels_it_was_given() {
-        // They're all it has.
-        let made = Texture::from_rgba8(2, 1, vec![255; 8]).unwrap();
-        made.uploaded();
-        assert!(made.holds_pixels());
-    }
-}
-
 /// How a texture repeats past its edges (`MapPlacement::wrap`).
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -351,5 +315,41 @@ impl MapPlacement {
         let [wu, wv] = self.wrap.map(|wrap| wrap as u32);
         let set = u32::from(self.uv_set == 1);
         [ou, ov, self.rotation.to_bits(), su, sv, set, wu, wv]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 2 by 1 PNG: red, then blue.
+    #[cfg(feature = "gltf")]
+    const RED_BLUE: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 1, 8, 6,
+        0, 0, 0, 244, 34, 127, 138, 0, 0, 0, 14, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0,
+        66, 255, 1, 15, 249, 3, 253, 133, 17, 153, 118, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+        130,
+    ];
+
+    #[cfg(feature = "gltf")]
+    #[test]
+    fn a_decoded_texture_keeps_its_file_not_its_pixels() {
+        let texture = Texture::decode(RED_BLUE).unwrap();
+        assert!(texture.holds_pixels(), "until a renderer has it");
+        texture.uploaded();
+        assert!(!texture.holds_pixels());
+        // Decoded again, the same, as often as an upload asks.
+        let pixels = [255, 0, 0, 255, 0, 0, 255, 255];
+        assert_eq!(texture.pixels().unwrap().pixels(), pixels);
+        assert_eq!(texture.pixels().unwrap().pixels(), pixels);
+        assert!(!texture.holds_pixels(), "and not kept");
+    }
+
+    #[test]
+    fn a_texture_keeps_pixels_it_was_given() {
+        // They're all it has.
+        let made = Texture::from_rgba8(2, 1, vec![255; 8]).unwrap();
+        made.uploaded();
+        assert!(made.holds_pixels());
     }
 }
