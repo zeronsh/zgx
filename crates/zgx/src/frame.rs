@@ -255,6 +255,7 @@ impl Drop for NextFrame {
 mod tests {
     use super::*;
     use std::{
+        pin::pin,
         sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -411,17 +412,17 @@ mod tests {
         let clock = FrameClock::new();
         let start = Instant::now();
         let mut cx = Context::from_waker(Waker::noop());
-        let mut a = Box::pin(clock.next().max_rate(40.));
-        let mut b = Box::pin(clock.next().max_rate(40.));
-        let mut full = Box::pin(clock.next());
+        let mut a = pin!(clock.next().max_rate(40.));
+        let mut b = pin!(clock.next().max_rate(40.));
+        let mut full = pin!(clock.next());
         assert!(a.as_mut().poll(&mut cx).is_pending());
         assert!(b.as_mut().poll(&mut cx).is_pending());
         assert!(full.as_mut().poll(&mut cx).is_pending());
         assert_eq!(clock.demanded_rate(120.), Some(120.));
         assert_eq!(clock.deliver(frame(start, 0, 120.)), 3);
         let _ = (a.as_mut().poll(&mut cx), b.as_mut().poll(&mut cx));
-        let mut a = Box::pin(clock.next().max_rate(40.));
-        let mut b = Box::pin(clock.next().max_rate(40.));
+        let mut a = pin!(clock.next().max_rate(40.));
+        let mut b = pin!(clock.next().max_rate(40.));
         assert!(a.as_mut().poll(&mut cx).is_pending());
         assert!(b.as_mut().poll(&mut cx).is_pending());
         assert_eq!(clock.demanded_rate(120.), Some(40.));

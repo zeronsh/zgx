@@ -537,7 +537,7 @@ fn border_imaged(
     let vs = [0., ct, ih - cb, ih];
     // A piece's scale along a side: the dest's over the cut's, or of the
     // other edge, or none (its points as its pixels).
-    let ratio = |dest: f32, cut: f32| (cut > 0. && dest > 0.).then(|| dest / cut);
+    let ratio = |dest: f32, cut: f32| (cut > 0. && dest > 0.).then_some(dest / cut);
     let across = ratio(top, ct).or(ratio(bottom, cb)).unwrap_or(1. / unit);
     let down = ratio(left, cl).or(ratio(right, cr)).unwrap_or(1. / unit);
     for row in 0..3 {

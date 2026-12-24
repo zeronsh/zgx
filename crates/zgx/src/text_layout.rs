@@ -145,7 +145,7 @@ impl LetterSpacing {
     /// The grid's cell width in logical pixels, if it is one.
     pub fn cell(self) -> Option<f32> {
         (self.0 & !GRID_UNITS == GRID && self.0 & GRID_UNITS != 0)
-            .then(|| (self.0 & GRID_UNITS) as f32 / 1024.)
+            .then_some((self.0 & GRID_UNITS) as f32 / 1024.)
     }
     /// No extra spacing.
     pub const ZERO: Self = Self(0);

@@ -1666,6 +1666,31 @@ impl EffectHandle {
     }
 }
 
+/// A bus's gain, set from any thread at any rate without a command: see
+/// [`Bus::drive`].
+#[derive(Clone)]
+pub struct BusDrive {
+    meter: Arc<Meter>,
+    index: usize,
+}
+
+impl std::fmt::Debug for BusDrive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BusDrive")
+            .field("bus", &self.index)
+            .finish()
+    }
+}
+
+impl BusDrive {
+    /// The gain the bus glides to, kept from 0 to [`MAX_GAIN`] (not a
+    /// number: 0).
+    pub fn set(&self, gain: f32) {
+        let gain = self::gain(gain);
+        self.meter.drives[self.index].store(gain.to_bits(), Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1913,30 +1938,5 @@ mod tests {
         let click = Sound::from_samples(&[0., 1., 0.5], 1, 1_000).unwrap();
         audio.play(&click, Play::new()).unwrap();
         assert_eq!(mixer.frames(64).len(), 64 * 64);
-    }
-}
-
-/// A bus's gain, set from any thread at any rate without a command: see
-/// [`Bus::drive`].
-#[derive(Clone)]
-pub struct BusDrive {
-    meter: Arc<Meter>,
-    index: usize,
-}
-
-impl std::fmt::Debug for BusDrive {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BusDrive")
-            .field("bus", &self.index)
-            .finish()
-    }
-}
-
-impl BusDrive {
-    /// The gain the bus glides to, kept from 0 to [`MAX_GAIN`] (not a
-    /// number: 0).
-    pub fn set(&self, gain: f32) {
-        let gain = self::gain(gain);
-        self.meter.drives[self.index].store(gain.to_bits(), Ordering::Relaxed);
     }
 }
