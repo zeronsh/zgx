@@ -284,7 +284,11 @@ pub fn disclosure(open: Signal<bool>, summary: View, content: impl Fn() -> View 
                         .reactive_style(move || {
                             // Down when open; it points along the line
                             // when closed, the start's way right to left.
-                            Styles::new().rotate(if turned.get() { 90. } else { 0. })
+                            Styles::new().rotate(if turned.get() {
+                                std::f32::consts::FRAC_PI_2
+                            } else {
+                                0.
+                            })
                         }),
                 )
                 .child(div().grow().child(summary)),

@@ -151,6 +151,25 @@ fn a_stepper_steps_by_key_and_button_and_takes_what_is_typed() {
     assert!(ui.semantics.borrow().get(buttons[0]).unwrap().disabled);
 }
 
+/// A disclosure's chevron lies along its line closed and points straight
+/// down open: a quarter turn, in the radians `rotate` takes.
+#[test]
+fn a_disclosures_chevron_turns_a_quarter() {
+    let mut ui = Ui::new(400., 300.);
+    let open = ui.signal(false);
+    let view = ui.mount(disclosure(open.clone(), text("Details"), || text("Body")));
+    ui.prepare_frame();
+    let button = with_role(&ui, &view, Role::Button)[0];
+    let chevron = ui.scene.borrow().children(button)[0];
+    let turn = |ui: &Ui| ui.scene.borrow().local_transform(chevron).rotate;
+    assert_eq!(turn(&ui), 0.);
+    click(&mut ui, button);
+    assert!(open.get());
+    assert_eq!(turn(&ui), std::f32::consts::FRAC_PI_2);
+    click(&mut ui, button);
+    assert_eq!(turn(&ui), 0.);
+}
+
 #[test]
 fn a_disclosure_shows_its_content_and_an_accordion_one_section() {
     let mut ui = Ui::new(400., 300.);
