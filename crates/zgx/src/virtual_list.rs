@@ -180,6 +180,7 @@ pub struct HeightIndex {
     /// Whether a row may be under `THINNEST_ROW`: a list with none looks at no
     /// row's height for it.
     thin: bool,
+    exact_total: Option<f64>,
 }
 /// A row given less height than this shows nothing, and isn't built.
 pub(crate) const THINNEST_ROW: f32 = 0.01;
@@ -199,9 +200,14 @@ impl HeightIndex {
             estimate,
             minimum: 0.,
             thin: false,
+            exact_total: Some(0.),
         };
         index.resize(count)?;
         Ok(index)
+    }
+    fn checked_total(total: f64, height: f32) -> Option<f64> {
+        const LIMIT: f64 = (1u64 << f64::MANTISSA_DIGITS) as f64 * f32::EPSILON as f64;
+        (height >= 1. && total < LIMIT).then_some(total)
     }
     fn validate(height: f32) -> Result<(), HeightError> {
         if height.is_finite() && height > 0. {
@@ -241,10 +247,18 @@ impl HeightIndex {
         let previous = *old;
         *old = height;
         self.thin |= height < THINNEST_ROW;
+        let delta = f64::from(height) - f64::from(previous);
+        self.exact_total = self
+            .exact_total
+            .and_then(|total| Self::checked_total(total + delta, height));
         let mut node = index + 1;
         while node < self.tree.len() {
-            self.tree[node].add(-f64::from(previous));
-            self.tree[node].add(f64::from(height));
+            if self.exact_total.is_some() {
+                self.tree[node].sum += delta;
+            } else {
+                self.tree[node].add(-f64::from(previous));
+                self.tree[node].add(f64::from(height));
+            }
             node = node.saturating_add(node & node.wrapping_neg());
         }
         Ok(true)
@@ -284,15 +298,22 @@ impl HeightIndex {
         Ok(())
     }
     fn rebuild(&mut self) {
+        self.exact_total = Some(0.);
         self.tree.clear();
         self.tree.resize(self.count() + 1, HeightSum::default());
         for index in 1..=self.count() {
-            self.tree[index].add(f64::from(self.heights[index - 1]));
+            let height = self.heights[index - 1];
+            self.exact_total = self
+                .exact_total
+                .and_then(|total| Self::checked_total(total + f64::from(height), height));
+            if self.exact_total.is_some() {
+                self.tree[index].sum += f64::from(height);
+            } else {
+                self.tree[index].add(f64::from(height));
+            }
             let parent = index.saturating_add(index & index.wrapping_neg());
             if parent <= self.count() {
-                let value = self.tree[index];
-                self.tree[parent].add(value.sum);
-                self.tree[parent].add(value.correction);
+                self.tree[parent] = self.add_node(self.tree[parent], index);
             }
         }
     }
@@ -315,19 +336,30 @@ impl HeightIndex {
         self.thin |= self.estimate < THINNEST_ROW;
         if count < previous {
             self.tree.truncate(slots);
+            if self.exact_total.is_some() {
+                self.exact_total = Some(self.prefix(count));
+            }
         } else {
             if self.tree.is_empty() {
                 self.tree.push(HeightSum::default());
             }
+            let estimate = f64::from(self.estimate);
+            self.exact_total = self.exact_total.and_then(|total| {
+                Self::checked_total(total + (count - previous) as f64 * estimate, self.estimate)
+            });
             for index in previous + 1..=count {
+                let width = index & index.wrapping_neg();
+                let start = index - width;
                 let mut value = HeightSum::default();
-                value.add(f64::from(self.estimate));
-                let start = index - (index & index.wrapping_neg());
-                let mut child = index - 1;
-                while child > start {
-                    value.add(self.tree[child].sum);
-                    value.add(self.tree[child].correction);
-                    child &= child - 1;
+                if start >= previous {
+                    value.sum = width as f64 * estimate;
+                } else {
+                    value.sum = estimate;
+                    let mut child = index - 1;
+                    while child > start {
+                        value = self.add_node(value, child);
+                        child &= child - 1;
+                    }
                 }
                 self.tree.push(value);
             }
@@ -346,8 +378,7 @@ impl HeightIndex {
         let mut index = index.min(self.count());
         let mut sum = HeightSum::default();
         while index > 0 {
-            sum.add(self.tree[index].sum);
-            sum.add(self.tree[index].correction);
+            sum = self.add_node(sum, index);
             index &= index - 1;
         }
         sum.value().max(0.)
@@ -358,7 +389,11 @@ impl HeightIndex {
     }
     /// The height of all the rows together.
     pub fn content_height(&self) -> f32 {
-        self.row_offset(self.count())
+        self.total().min(f64::from(f32::MAX)) as f32
+    }
+    fn total(&self) -> f64 {
+        self.exact_total
+            .unwrap_or_else(|| self.prefix(self.count()))
     }
     /// Row containing an offset, without viewport clamping. Nonfinite or
     /// negative offsets select the first row; offsets at/after the total select
@@ -392,25 +427,19 @@ impl HeightIndex {
                 (start + local, top, height)
             })
     }
+    fn add_node(&self, mut prefix: HeightSum, next: usize) -> HeightSum {
+        if self.exact_total.is_some() {
+            prefix.sum += self.tree[next].sum;
+        } else {
+            prefix.add(self.tree[next].sum);
+            prefix.add(self.tree[next].correction);
+        }
+        prefix
+    }
     // Largest prefix index whose offset is <= value (or < value).
     fn search(&self, value: f64, inclusive: bool) -> usize {
-        let mut index = 0;
-        let mut sum = HeightSum::default();
-        let mut step = 1usize << (usize::BITS - self.count().leading_zeros() - 1);
-        while step > 0 {
-            let next = index + step;
-            if next <= self.count() {
-                let mut candidate = sum;
-                candidate.add(self.tree[next].sum);
-                candidate.add(self.tree[next].correction);
-                if candidate.value() < value || (inclusive && candidate.value() == value) {
-                    index = next;
-                    sum = candidate;
-                }
-            }
-            step >>= 1;
-        }
-        index
+        let step = 1usize << (usize::BITS - self.count().leading_zeros() - 1);
+        self.search_tail(value, inclusive, 0, HeightSum::default(), step)
     }
 
     // Both endpoints walk the same prefix until their decisions differ.
@@ -423,9 +452,7 @@ impl HeightIndex {
         while step > 0 {
             let next = index + step;
             if next <= self.count() {
-                let mut candidate = sum;
-                candidate.add(self.tree[next].sum);
-                candidate.add(self.tree[next].correction);
+                let candidate = self.add_node(sum, next);
                 let value = candidate.value();
                 let a = value <= low;
                 let b = value < high;
@@ -458,9 +485,7 @@ impl HeightIndex {
         while step > 0 {
             let next = index + step;
             if next <= self.count() {
-                let mut candidate = sum;
-                candidate.add(self.tree[next].sum);
-                candidate.add(self.tree[next].correction);
+                let candidate = self.add_node(sum, next);
                 if candidate.value() < value || (inclusive && candidate.value() == value) {
                     index = next;
                     sum = candidate;
@@ -482,7 +507,7 @@ impl HeightIndex {
             return 0..0;
         }
         let viewport = f64::from(viewport_height);
-        let total = self.prefix(self.count());
+        let total = self.total();
         let offset = if offset.is_finite() {
             f64::from(offset.max(0.)).min((total - viewport).max(0.))
         } else {
@@ -513,7 +538,7 @@ impl HeightIndex {
             return (0..0, self.row_at(offset));
         }
         let viewport = f64::from(viewport_height);
-        let total = self.prefix(self.count());
+        let total = self.total();
         let raw = if offset.is_finite() {
             f64::from(offset.max(0.))
         } else {
@@ -761,6 +786,39 @@ mod height_index_tests {
 #[cfg(test)]
 mod height_growth_tests {
     use super::*;
+    #[test]
+    fn fractional_rows_keep_their_boundaries_through_growth_and_replacement() {
+        let mut index = HeightIndex::new(5, 1.25);
+        index.set_height(2, 3.5).unwrap();
+        index.resize(17).unwrap();
+        assert_eq!(index.content_height(), 23.5);
+        assert_eq!(index.visible_range(6., 5., 0), 3..7);
+        index.resize(3).unwrap();
+        assert_eq!(index.content_height(), 6.);
+        index.replace([1.5, 2.25, 1.]).unwrap();
+        index.resize(8).unwrap();
+        assert_eq!(index.content_height(), 11.);
+        assert_eq!(index.row_at(3.75), Some(2));
+        index.set_height(0, 0.25).unwrap();
+        assert_eq!(index.visible_range(0.25, 2.25, 0), 1..2);
+        assert!(index.enforce_minimum(1.));
+        assert_eq!(index.content_height(), 10.5);
+        assert_eq!(index.row_at(3.25), Some(2));
+    }
+
+    #[test]
+    fn crossing_the_exact_sum_limit_keeps_the_smallest_row_increment() {
+        let unit = 1. + f32::EPSILON;
+        let mut index = HeightIndex::new(4, 1.);
+        index.set_height(1, unit).unwrap();
+        index.set_height(0, (1u32 << 30) as f32).unwrap();
+        index.resize(8).unwrap();
+        index.set_height(0, 1.).unwrap();
+        assert_eq!(index.prefix(8), 8. + f64::from(f32::EPSILON));
+        assert_eq!(index.row_at(2.), Some(1));
+        assert_eq!(index.visible_range(2., 1., 0), 1..3);
+    }
+
     #[test]
     fn incremental_growth_and_truncation_match_fresh_prefixes() {
         let mut index = HeightIndex::new(0, 7.);
