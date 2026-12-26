@@ -797,6 +797,12 @@ editor disallows it). 10 of 10 pass on an Apple M5 Max (macOS 26.4); with the
 editor made editable, 7 fail. Copying is not probed: it would write the
 user's pasteboard.
 
+On macOS, `scripts/macos_inserted_text_probe.py` (the `inserted_text_probe`
+example) makes the calls an input method makes with nothing composed, inside a
+key press and outside one, and checks what the field holds after each. 8 of 8
+pass on macOS 27.0; with what is inserted dropped, as winit has it, 4 fail. A
+real input method's own choices are not checked.
+
 ## Initial binding ownership and disposal
 
 Failed initial bindings now clean up their public mount even after an outer

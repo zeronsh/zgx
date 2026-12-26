@@ -15,6 +15,7 @@ use objc2_foundation::{
     NSMutableAttributedString, NSNotFound, NSNotificationCenter, NSObject, NSObjectProtocol,
     NSPoint, NSRange, NSRect, NSSize, NSString, NSUInteger,
 };
+use smol_str::SmolStr;
 
 use super::app_state::ApplicationDelegate;
 use super::cursor::{default_cursor, invisible_cursor};
@@ -132,6 +133,10 @@ pub struct ViewState {
     forward_key_to_app: Cell<bool>,
 
     marked_text: RefCell<Retained<NSMutableAttributedString>>,
+    /// zgx patch: while `keyDown:` runs `interpretKeyEvents:`, the text an
+    /// input method inserted with nothing composed (`Some`, empty until it
+    /// does). `None` outside a key press.
+    inserted_text: RefCell<Option<String>>,
     accepts_first_mouse: bool,
 
     // Weak reference because the window keeps a strong reference to the view
@@ -584,6 +589,22 @@ declare_class!(
                 self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
                 self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
                 self.ivars().ime_state.set(ImeState::Committed);
+            } else if self.ivars().ime_allowed.get() && !is_control {
+                // zgx patch: text with nothing composed. In a key press
+                // (Pinyin's "\u{3002}", its "." after a digit) it is what the
+                // key types, not the layout's character: `keyDown:` puts it
+                // in the key's event. Outside one (the Character Viewer,
+                // dictation) no key follows, so it is a commit.
+                let typed = match &mut *self.ivars().inserted_text.borrow_mut() {
+                    Some(text) => {
+                        text.push_str(&string);
+                        true
+                    }
+                    None => false,
+                };
+                if !typed {
+                    self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
+                }
             }
         }
 
@@ -720,6 +741,7 @@ declare_class!(
             // `doCommandBySelector`. (doCommandBySelector means that the keyboard input
             // is not handled by IME and should be handled by the application)
             if self.ivars().ime_allowed.get() {
+                *self.ivars().inserted_text.borrow_mut() = Some(String::new());
                 let events_for_nsview = NSArray::from_slice(&[&*event]);
                 unsafe { self.interpretKeyEvents(&events_for_nsview) };
 
@@ -730,6 +752,9 @@ declare_class!(
                 }
             }
 
+            // zgx patch: what the input method typed for this key, if anything.
+            let inserted =
+                self.ivars().inserted_text.borrow_mut().take().filter(|text| !text.is_empty());
             self.update_modifiers(&event, false);
 
             let had_ime_input = match self.ivars().ime_state.get() {
@@ -744,12 +769,25 @@ declare_class!(
             };
 
             if !had_ime_input || self.ivars().forward_key_to_app.get() {
-                let key_event = create_key_event(&event, true, unsafe { event.isARepeat() });
+                let mut key_event = create_key_event(&event, true, unsafe { event.isARepeat() });
+                // zgx patch: the key types what the input method inserted for
+                // it. Its logical key stays the layout's, for shortcuts.
+                if !self.ivars().forward_key_to_app.get() {
+                    if let Some(text) = inserted {
+                        let text = SmolStr::new(text);
+                        key_event.text = Some(text.clone());
+                        key_event.platform_specific.text_with_all_modifiers = Some(text);
+                    }
+                }
                 self.queue_event(WindowEvent::KeyboardInput {
                     device_id: DEVICE_ID,
                     event: key_event,
                     is_synthetic: false,
                 });
+            } else if let Some(text) = inserted {
+                // zgx patch: inserted as the same key ended a composition or
+                // corrected committed text, so no key event carries it.
+                self.queue_event(WindowEvent::Ime(Ime::Commit(text)));
             }
         }
 
@@ -1098,6 +1136,7 @@ impl WinitView {
             ime_allowed: Default::default(),
             forward_key_to_app: Default::default(),
             marked_text: Default::default(),
+            inserted_text: Default::default(),
             accepts_first_mouse,
             _ns_window: WeakId::new(&window.retain()),
             option_as_alt: Cell::new(option_as_alt),

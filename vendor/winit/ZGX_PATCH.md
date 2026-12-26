@@ -360,6 +360,18 @@ Answered nothing (`{NSNotFound, 0}`, nil), Pinyin asked where its
 characters were at a composition's first key only, and its candidates
 stayed there (`view.rs`, `platform/macos.rs`).
 
+## macOS: what an input method inserts with nothing composed is typed
+
+winit takes `insertText:` as a commit only with marked text, and dropped it
+otherwise: the key's event then typed the layout's character. Pinyin's
+punctuation comes that way ("。" for the "." key, "." after a digit), so it
+arrived as ASCII. `keyDown:` now keeps what is inserted while it runs
+`interpretKeyEvents:` (`inserted_text`) and the key's event carries it as its
+text, its logical key still the layout's, for shortcuts; where the key's event
+is not sent (it ended a composition too), it is an `Ime::Commit`. Text
+inserted outside a key press (the Character Viewer, dictation) is an
+`Ime::Commit` (`view.rs`).
+
 ## macOS: where an input method asks, logged
 
 With `ZGX_PRESENT_LOG` set, `firstRectForCharacterRange:actualRange:`
